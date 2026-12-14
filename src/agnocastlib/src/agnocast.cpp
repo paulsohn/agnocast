@@ -131,9 +131,29 @@ void * map_area(
   return ret;
 }
 
+// Set during process initialization, before worker threads start. A forked
+// child inherits the mapping but must register its own pool before using it.
+static pid_t local_pool_pid = -1;
+static uintptr_t local_pool_begin = 0;
+static uint64_t local_pool_size = 0;
+
+bool is_in_local_mempool(const void * data, std::size_t bytes) noexcept
+{
+  const auto address = reinterpret_cast<uintptr_t>(data);
+  // Subtract only after the lower-bound checks so neither endpoint can wrap.
+  return data != nullptr && bytes != 0 && bytes <= local_pool_size && address >= local_pool_begin &&
+         address - local_pool_begin <= local_pool_size - bytes && getpid() == local_pool_pid;
+}
+
 void * map_writable_area(const pid_t pid, const uint64_t shm_addr, const uint64_t shm_size)
 {
-  return map_area(pid, shm_addr, shm_size, true);
+  void * const pool = map_area(pid, shm_addr, shm_size, true);
+  if (pool != nullptr) {
+    local_pool_pid = pid;
+    local_pool_begin = reinterpret_cast<uintptr_t>(pool);
+    local_pool_size = shm_size;
+  }
+  return pool;
 }
 
 void map_read_only_area(const pid_t pid, const uint64_t shm_addr, const uint64_t shm_size)

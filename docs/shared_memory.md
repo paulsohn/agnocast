@@ -56,6 +56,29 @@ This is because it is not possible to determine exactly when, within this interv
 
 The virtual address space resources are managed in [agnocast_kmod/agnocast_memory_allocator.h](https://github.com/autowarefoundation/agnocast/blob/main/agnocast_kmod/agnocast_memory_allocator.h), and the ranges defined in this file are arbitrarily chosen.
 
+### Check a byte range before moving a vector
+
+Moving a vector into a loaned message can transfer its existing storage.
+If that storage was allocated on the private heap, another process cannot read it.
+For a Jazzy image publisher with a fresh loan and a `std::vector<uint8_t>` named `pixels`,
+check the storage before deciding whether to move it.
+
+```cpp
+auto image = publisher->borrow_loaned_message();
+// Fill the image metadata here.
+if (agnocast::is_in_local_mempool(pixels.data(), pixels.capacity())) {
+  image->data = std::move(pixels);
+} else {
+  image->data.assign(pixels.begin(), pixels.end());
+}
+publisher->publish(std::move(image));
+```
+
+The length is in bytes. The check accepts only nonempty ranges entirely inside the current
+process's writable Agnocast pool. It excludes read-only mappings of other publishers and
+a parent's pool inherited across `fork()`. It cannot establish whether an allocation is
+still live or whether the caller owns it.
+
 ## Mempool size configuration
 
 The mempool size per process can be configured when loading the kernel module. See [Environment Setup](https://autowarefoundation.github.io/agnocast_doc/environment-setup/) on the documentation site for the module parameters (`mempool_num`, `mempool_size_gb`, `mempool_start_addr`) and their defaults.

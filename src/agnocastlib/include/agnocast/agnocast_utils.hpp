@@ -1,8 +1,10 @@
 #pragma once
 
 #include "agnocast/agnocast_ioctl.hpp"
+#include "agnocast/agnocast_public_api.hpp"
 #include "rclcpp/rclcpp.hpp"
 
+#include <cstddef>
 #include <string>
 
 namespace agnocast
@@ -13,6 +15,14 @@ class Node;
 extern rclcpp::Logger logger;
 extern int agnocast_fd;
 extern bool is_bridge_process;
+
+/// @brief Check whether a nonempty byte range lies entirely in this process's writable pool.
+/// @param data First byte of the range. The memory is never dereferenced.
+/// @param bytes Number of bytes to check.
+/// @return False for null, empty or inherited ranges and before local registration.
+/// @note This only checks the mapping. It cannot establish allocation lifetime or ownership.
+AGNOCAST_PUBLIC
+bool is_in_local_mempool(const void * data, std::size_t bytes) noexcept;
 
 namespace detail
 {

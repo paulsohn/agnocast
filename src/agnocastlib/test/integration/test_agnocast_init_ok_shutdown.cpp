@@ -1,14 +1,19 @@
+#include "agnocast/agnocast_publisher.hpp"
+#include "agnocast/agnocast_utils.hpp"
 #include "agnocast/node/agnocast_context.hpp"
 #include "agnocast/node/agnocast_only_callback_isolated_executor.hpp"
 #include "agnocast/node/agnocast_only_multi_threaded_executor.hpp"
 #include "agnocast/node/agnocast_only_single_threaded_executor.hpp"
 
 #include <gtest/gtest.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <atomic>
 #include <chrono>
 #include <csignal>
+#include <cstdint>
+#include <cstdlib>
 #include <ctime>
 #include <thread>
 
@@ -134,6 +139,38 @@ void expect_spin_runs_again_after_cancel(const std::string & executor_name)
 }
 
 }  // namespace
+
+// The preload hook registers the pool before main, independently of agnocast::init().
+TEST(LocalMempoolTest, checks_the_whole_range_and_rejects_inherited_mappings)
+{
+  constexpr std::size_t bytes = 64;
+  void * private_data = std::malloc(bytes);
+  ASSERT_NE(private_data, nullptr);
+  EXPECT_FALSE(agnocast::is_in_local_mempool(private_data, bytes));
+  std::free(private_data);
+
+  agnocast::increment_borrowed_publisher_num();
+  void * shared_data = std::malloc(bytes);
+  agnocast::decrement_borrowed_publisher_num();
+  ASSERT_NE(shared_data, nullptr);
+  EXPECT_TRUE(agnocast::is_in_local_mempool(shared_data, bytes));
+  EXPECT_TRUE(agnocast::is_in_local_mempool(static_cast<char *>(shared_data) + 1, bytes - 1));
+  EXPECT_FALSE(agnocast::is_in_local_mempool(nullptr, bytes));
+  EXPECT_FALSE(agnocast::is_in_local_mempool(shared_data, 0));
+  EXPECT_FALSE(agnocast::is_in_local_mempool(shared_data, SIZE_MAX));
+
+  const pid_t child = fork();
+  if (child == 0) {
+    _exit(agnocast::is_in_local_mempool(shared_data, bytes) ? 1 : 0);
+  }
+  ASSERT_GT(child, 0);
+  int status = 0;
+  const pid_t waited = waitpid(child, &status, 0);
+  std::free(shared_data);
+  ASSERT_EQ(waited, child);
+  ASSERT_TRUE(WIFEXITED(status));
+  EXPECT_EQ(WEXITSTATUS(status), 0);
+}
 
 class InitOkShutdownTest : public ::testing::Test
 {
