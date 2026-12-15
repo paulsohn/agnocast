@@ -158,6 +158,11 @@ void test_case_receive_msg_receive_one(struct kunit * test)
   struct publisher_shm_info pub_shm_infos[KUNIT_PUB_SHM_BUF_SIZE] = {0};
 
   // Act
+  // Without mapping storage the first attempt must leave the sample available.
+  int probe = agnocast_ioctl_receive_msg(
+    TOPIC_NAME, current->nsproxy->ipc_ns, subscriber_id, NULL, KUNIT_PUB_SHM_BUF_SIZE,
+    &ioctl_receive_msg_ret);
+  KUNIT_ASSERT_EQ(test, probe, -EAGAIN);
   int ret2 = agnocast_ioctl_receive_msg(
     TOPIC_NAME, current->nsproxy->ipc_ns, subscriber_id, pub_shm_infos, KUNIT_PUB_SHM_BUF_SIZE,
     &ioctl_receive_msg_ret);
@@ -173,6 +178,14 @@ void test_case_receive_msg_receive_one(struct kunit * test)
   KUNIT_EXPECT_EQ(test, ioctl_receive_msg_ret.ret_pub_shm_num, 1);
   KUNIT_EXPECT_EQ(test, pub_shm_infos[0].pid, publisher_pid);
   KUNIT_EXPECT_EQ(test, pub_shm_infos[0].shm_addr, ret_addr);
+
+  // Steady state needs no output buffer and must not deliver the sample twice.
+  probe = agnocast_ioctl_receive_msg(
+    TOPIC_NAME, current->nsproxy->ipc_ns, subscriber_id, NULL, KUNIT_PUB_SHM_BUF_SIZE,
+    &ioctl_receive_msg_ret);
+  KUNIT_EXPECT_EQ(test, probe, 0);
+  KUNIT_EXPECT_EQ(test, ioctl_receive_msg_ret.ret_pub_shm_num, 0);
+  KUNIT_EXPECT_EQ(test, ioctl_receive_msg_ret.ret_entry_num, 0);
 }
 
 void test_case_receive_msg_sub_qos_smaller_than_publish_num_smaller_than_pub_qos(

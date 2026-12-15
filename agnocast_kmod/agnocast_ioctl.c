@@ -1314,6 +1314,13 @@ int agnocast_ioctl_receive_msg(
   //
   // 3. The reference bitmap update here is a single atomic test_and_set_bit. (bitmap_empty
   //    elsewhere is NOT atomic; every one of its callers holds a write lock.)
+  // The namespace read lock prevents a publisher from setting need_mmap_update
+  // until we finish. Ask the caller for storage before claiming any entries.
+  if (!pub_shm_infos && sub_info->need_mmap_update) {
+    ret = -EAGAIN;
+    goto unlock_only_ns;
+  }
+
   down_read(&wrapper->topic->rwsem);
 
   ret = receive_msg_core(ns, wrapper, sub_info, subscriber_id, ioctl_ret);
@@ -1353,6 +1360,13 @@ int agnocast_ioctl_take_msg(
       agnocast_device, "Subscriber (id=%d) for the topic (topic_name=%s) not found. (%s)\n",
       subscriber_id, topic_name, __func__);
     ret = -EINVAL;
+    goto unlock_only_ns;
+  }
+
+  // The namespace read lock prevents a publisher from setting need_mmap_update
+  // until we finish. Ask the caller for storage before claiming any entries.
+  if (!pub_shm_infos && sub_info->need_mmap_update) {
+    ret = -EAGAIN;
     goto unlock_only_ns;
   }
 
@@ -3001,15 +3015,20 @@ static long receive_msg_cmd(union ioctl_receive_msg_args __user * arg)
     return -EINVAL;
   }
 
-  struct publisher_shm_info * pub_shm_infos =
-    kcalloc(pub_shm_info_size, sizeof(struct publisher_shm_info), GFP_KERNEL);
-  if (!pub_shm_infos) {
-    return -ENOMEM;
-  }
-
+  struct publisher_shm_info * pub_shm_infos = NULL;
   ret = agnocast_ioctl_receive_msg(
-    topic_name_buf, ipc_ns, receive_msg_args.subscriber_id, pub_shm_infos, pub_shm_info_size,
+    topic_name_buf, ipc_ns, receive_msg_args.subscriber_id, NULL, pub_shm_info_size,
     &receive_msg_args);
+  if (ret == -EAGAIN) {
+    // Allocate outside the namespace lock and repeat the lookup under the lock.
+    pub_shm_infos = kcalloc(pub_shm_info_size, sizeof(*pub_shm_infos), GFP_KERNEL);
+    if (!pub_shm_infos) {
+      return -ENOMEM;
+    }
+    ret = agnocast_ioctl_receive_msg(
+      topic_name_buf, ipc_ns, receive_msg_args.subscriber_id, pub_shm_infos, pub_shm_info_size,
+      &receive_msg_args);
+  }
 
   if (ret == 0 && receive_msg_args.ret_pub_shm_num > 0) {
     if (copy_to_user(
@@ -3072,15 +3091,20 @@ static long take_msg_cmd(union ioctl_take_msg_args __user * arg)
     return -EINVAL;
   }
 
-  struct publisher_shm_info * pub_shm_infos =
-    kcalloc(pub_shm_info_size, sizeof(struct publisher_shm_info), GFP_KERNEL);
-  if (!pub_shm_infos) {
-    return -ENOMEM;
-  }
-
+  struct publisher_shm_info * pub_shm_infos = NULL;
   ret = agnocast_ioctl_take_msg(
-    topic_name_buf, ipc_ns, take_args.subscriber_id, take_args.allow_same_message, pub_shm_infos,
+    topic_name_buf, ipc_ns, take_args.subscriber_id, take_args.allow_same_message, NULL,
     pub_shm_info_size, &take_args);
+  if (ret == -EAGAIN) {
+    // Allocate outside the namespace lock and repeat the lookup under the lock.
+    pub_shm_infos = kcalloc(pub_shm_info_size, sizeof(*pub_shm_infos), GFP_KERNEL);
+    if (!pub_shm_infos) {
+      return -ENOMEM;
+    }
+    ret = agnocast_ioctl_take_msg(
+      topic_name_buf, ipc_ns, take_args.subscriber_id, take_args.allow_same_message, pub_shm_infos,
+      pub_shm_info_size, &take_args);
+  }
 
   if (ret == 0 && take_args.ret_pub_shm_num > 0) {
     if (copy_to_user(
