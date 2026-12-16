@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
 #include "agnocast_internal.h"
 
+#include <linux/uaccess.h>
+
 #ifndef KUNIT_BUILD
 // Kernel module uses global PIDs, whereas user-space and the interface between them use local PIDs.
 // Thus, PIDs must be converted from global to local before they are passed from kernel to user.
@@ -2371,7 +2373,7 @@ unlock:
 
 static int remove_publisher(
   const char * topic_name, const struct ipc_namespace * ipc_ns, topic_local_id_t publisher_id,
-  struct ioctl_remove_publisher_and_release_args * released)
+  struct ioctl_remove_publisher_and_release_args * released, void __user * arg)
 {
   int ret = 0;
 
@@ -2398,6 +2400,7 @@ static int remove_publisher(
 
   // Publisher-side handles do not participate in reference counting, so we don't need
   // to remove publisher references. Just clean up entries that have no subscriber references.
+  struct entry_node * batch[MAX_RELEASE_NUM];
   struct rb_root * root = &wrapper->topic->entries;
   struct rb_node * node = rb_first(root);
   struct rb_node * next_node;
@@ -2414,13 +2417,29 @@ static int remove_publisher(
         if (released->ret_released_num == MAX_RELEASE_NUM) {
           // Keep the ID registered until the caller drains the remaining batches.
           released->ret_more = true;
-          goto unlock;
+          break;
         }
+        batch[released->ret_released_num] = en;
         released->ret_released_addrs[released->ret_released_num++] = en->msg_virtual_address;
+        continue;
       }
       pub_info->entries_num--;
       agnocast_remove_entry_node(wrapper, en);
     }
+  }
+
+  if (released) {
+    // Keep ownership in the tree until the entire batch reaches the caller.
+    // Do not service user page faults while holding the topic write lock.
+    if (copy_to_user_nofault(arg, released, sizeof(*released))) {
+      ret = -EFAULT;
+      goto unlock;
+    }
+    for (uint32_t i = 0; i < released->ret_released_num; ++i) {
+      agnocast_remove_entry_node(wrapper, batch[i]);
+    }
+    pub_info->entries_num -= released->ret_released_num;
+    if (released->ret_more) goto unlock;
   }
 
   if (pub_info->entries_num == 0) {
@@ -2448,7 +2467,7 @@ unlock:
 int agnocast_ioctl_remove_publisher(
   const char * topic_name, const struct ipc_namespace * ipc_ns, topic_local_id_t publisher_id)
 {
-  return remove_publisher(topic_name, ipc_ns, publisher_id, NULL);
+  return remove_publisher(topic_name, ipc_ns, publisher_id, NULL, NULL);
 }
 
 static struct bridge_info * find_bridge_info(const struct agnocast_ns * ns, const char * topic_name)
@@ -3627,9 +3646,14 @@ static long remove_publisher_cmd(void __user * arg, bool release_history)
   }
 
   struct ioctl_remove_publisher_and_release_args result = {.publisher = remove_publisher_args};
-  ret = remove_publisher(topic_name_buf, ipc_ns, remove_publisher_args.publisher_id, &result);
-  if (!ret && copy_to_user(arg, &result, sizeof(result))) return -EFAULT;
-  return ret;
+  ret = remove_publisher(topic_name_buf, ipc_ns, remove_publisher_args.publisher_id, &result, arg);
+  if (ret != -EFAULT) return ret;
+
+  // Fault in writable pages outside the lock using only the original request.
+  // Reader references may have changed, so select the batch again under the lock.
+  result = (struct ioctl_remove_publisher_and_release_args){.publisher = remove_publisher_args};
+  if (copy_to_user(arg, &result, sizeof(result))) return -EFAULT;
+  return remove_publisher(topic_name_buf, ipc_ns, remove_publisher_args.publisher_id, &result, arg);
 }
 
 static long add_bridge_cmd(struct ioctl_add_bridge_args __user * arg)
