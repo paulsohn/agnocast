@@ -65,73 +65,115 @@ Keep both client libraries in the overlay. The patched `rcl` protects the nodeâ€
 
 Use a fresh install prefix. This IPC-only agnocastlib shares a library name with upstream Agnocast. Keep the upstream native C++ library and bundled CIE out of this overlay. Ordinary ROS executors work without CIE.
 
-## 3. Choose a host driver and locate the heap hook
+## 3. Install the host runtime
 
-Build the middleware and kernel module from the same revision. The
-released 2.4.1 heap hook works with both drivers. Building the colcon
-overlay leaves the host driver and heap hook untouched.
+Use the released **2.4.1 heap hook** and the **patched driver** for
+publisher history reclamation. Build the driver and middleware from
+the same checkout. The driver is shared by every container on the host.
+Colcon builds only the ROS overlay.
 
-| Host driver | Expected behavior |
-|---|---|
-| Matching patched module | The driver returns history to the publisher process for destruction. A reader may keep its view after the publisher closes. The first writer reserves a cleanup thread shared by writers in that RMW library. |
-| Stock 2.4.1 | Ordinary communication works. Closing a publisher can leave payloads allocated until the process exits. A view held across teardown can also leave a publisher slot occupied. The RMW skips the cleanup thread and warns once per library load. |
+| Loaded driver | Protocol | Behavior |
+|---|---|---|
+| `2.4.1+rmw.1` | 2.4.1 | Readers can retain views across publisher teardown. A worker returns history after the last reader releases it. |
+| Upstream `2.4.1` | 2.4.1 | Compatibility mode. Retired publishers can retain memory or occupy publisher slots until process exit. Restarting a ROS context in the same process does not clear the pool. |
 
-**Use the matching patched module for long-running systems that recreate
-publishers.** Stock is a compatibility option for short trials. Returning
-views before publisher teardown reduces slot pressure but does not recover
-all allocations on stock. Restarting a ROS context in the same process
-does not clear its pool.
+At initialization the RMW queries the driver capability directly.
+The warning `Driver lacks deferred publisher history reclamation`
+means compatibility mode is active. Other query failures stop initialization.
+If the first publisher reports `start publisher history worker`, check
+process and container thread limits.
 
-Both modules can report `2.4.1`. At initialization rmw_agnocast checks
-the driver directly. The warning `Driver lacks deferred publisher history
-reclamation` means legacy behavior is active. If you expected reclamation,
-verify the loaded host module and its build revision. Changing a container
-image does not replace the host driver. Other query failures stop initialization.
-If the first publisher reports `start publisher history worker`, check the
-process and container thread limits before retrying creation.
+### Build and install on an Ubuntu host
 
-For the patched module, use the matching kernel headers and build on
-the host from the checkout in step 1. Record the source and module
-hashes. These commands only build the module.
+The package was tested on Ubuntu 24.04. Use the upstream Agnocast PPA
+for the hook and for the optional stock driver. Check availability on
+other releases. On Secure Boot hosts, arrange DKMS module signing and
+key enrollment according to the host's policy before activation.
+
+From the checkout root, run each command separately.
 
 ```bash
+apt-cache policy agnocast-heaphook-v2.4.1 agnocast-kmod-v2.4.1
+sudo apt install agnocast-heaphook-v2.4.1
+sudo apt install build-essential debhelper dh-dkms dkms "linux-headers-$(uname -r)"
 git rev-parse HEAD
 cd agnocast_kmod
-make -j1
-sha256sum agnocast.ko
+dpkg-buildpackage -us -uc -b -j1
 cd ..
+sha256sum rmw-agnocast-kmod_2.4.1+rmw.1-1_all.deb
 ```
 
-Deploy the module using your host's module management procedure during
-a maintenance window. Keep the released 2.4.1 heap hook. The package
-commands below install the **stock** driver for the compatibility example.
-
-On the **native host**, check what is already available:
+Keep the commit ID, package hash and previous working package. Schedule
+a maintenance window and stop every Agnocast process, including recorders,
+containers and gateways. Review apt's proposed replacement of the stock
+driver. The two packages provide the same module and cannot coexist.
 
 ```bash
+sudo apt install ./rmw-agnocast-kmod_2.4.1+rmw.1-1_all.deb
+dkms status -m agnocast
+modinfo -F version agnocast
+```
+
+Confirm DKMS reports the expected module installed for the running kernel.
+If compilation failed, reinstall the saved working package and verify it
+before unloading the active driver or rebooting. A working module in memory
+does not guarantee that a working module is installed on disk.
+
+### Activate and verify
+
+If a driver is already loaded, unload it after stopping all users.
+
+```bash
+sudo modprobe -r agnocast
+```
+
+Stop if the device is busy. Never force removal. For a fresh installation
+or after successful removal, load the installed driver.
+
+```bash
+sudo modprobe agnocast
 cat /sys/module/agnocast/version
+cat /sys/module/agnocast/srcversion
 ls -l /dev/agnocast
 test -r /dev/agnocast
 test -w /dev/agnocast
-dpkg-query -L agnocast-heaphook-v2.4.1
 ```
 
-For the compatibility example, if the running module reports 2.4.1, the device checks succeed, and you have the matching hook, skip installation. Otherwise, on an Ubuntu host with the upstream packages available, check the candidates and install the missing components:
+The loaded version should be `2.4.1+rmw.1`. DKMS rebuilds for new kernels
+when headers are installed. Check module loading after reboot. Configure
+the host's module loading policy separately if automatic loading is required.
+
+To return to upstream 2.4.1, stop applications, install the stock package,
+then repeat activation and verification. Confirm compatibility mode in
+the next step.
 
 ```bash
-apt-cache policy agnocast-kmod-v2.4.1 agnocast-heaphook-v2.4.1
-sudo apt install "linux-headers-$(uname -r)" agnocast-kmod-v2.4.1 agnocast-heaphook-v2.4.1
-sudo modprobe agnocast
-cat /sys/module/agnocast/version
-ls -l /dev/agnocast
-dpkg-query -L agnocast-heaphook-v2.4.1
+sudo apt install agnocast-kmod-v2.4.1
 ```
-
-Use a package source supporting your host release. The tested packages came from the upstream `t4-system-software/agnocast` Noble PPA on the host. A candidate for Ubuntu 26.04 was not verified. DKMS may compile the released module for the host kernel during installation. Coordinate replacement of any different loaded version before proceeding.
 
 For Agnocast 2.4.1, the Ubuntu release targeted by the Debian package fixes the heap hook directory at build time. The Jammy (22.04) package uses `/opt/ros/humble/lib/` and the Noble (24.04) package uses `/opt/ros/jazzy/lib/`, even on a host that has never had Humble or Jazzy installed. Keep sourcing Lyrical for the application. The laptop ran Lyrical userspace with the Noble-built hook. As of 2026-11-27, the PPA lists Jammy and Noble for this installation procedure. On Ubuntu 26.04 (Resolute), verify package availability before using it. [Packaging rule](https://github.com/autowarefoundation/agnocast/blob/a6034b52ef9ce798a668fbafba9ce15e46436846/agnocast_heaphook/debian/rules#L15-L22) Â· [PPA distribution index](https://ppa.launchpadcontent.net/t4-system-software/agnocast/ubuntu/dists/)
 
 Use the absolute library path from the package listing in the native terminals below. In a container with a mounted or copied hook, use its path inside the container instead of querying the host package database.
+
+### Check the ROS process
+
+In a sourced Lyrical terminal with the overlay from step 2, run the
+diagnostic with the same environment as the application.
+
+```bash
+export RMW_IMPLEMENTATION=rmw_agnocast
+export AGNOCAST_HOOK="$(dpkg-query -L agnocast-heaphook-v2.4.1 | grep '/libagnocast_heaphook[.]so$')"
+test -f "$AGNOCAST_HOOK"
+LD_PRELOAD="$AGNOCAST_HOOK" ros2 run rmw_agnocast check_runtime
+LD_PRELOAD="$AGNOCAST_HOOK" ros2 run rmw_agnocast check_runtime --json --require-deferred-history
+```
+
+Expect `ready`. Compatibility mode returns success only without the strict
+flag. A missing hook, inaccessible device, failed query or wrong RMW
+selection returns an error. If the preload itself prevents startup,
+unset `LD_PRELOAD` and run the diagnostic to inspect the device alone.
+The tool reports the kernel source fingerprint and the actual hook
+registration in this process. Check all other processes separately.
 
 ## 4. Build your ordinary ROS project once
 
