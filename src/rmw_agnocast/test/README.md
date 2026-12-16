@@ -39,6 +39,13 @@ The `poll_default` test checks direct reception, descriptor lifetime and
 mixed wakeups. The `poll_events` test hands a queued message to an event
 executor, then moves the same subscription to a single-threaded executor.
 
+The `dispatcher` test starts four workers with separate nodes and C message
+handles. Each repeatedly creates and destroys publishers for Point and Image.
+After shutdown, the test checks that both generated C++ libraries remain
+loaded without opening a new copy. It repeats in a fresh ROS context.
+The RMW retains one dispatcher per resolved library path so endpoint churn
+can reuse its backend handles.
+
 The Buffer tests require sensor_msgs and visualization_msgs. Run them
 alone by adding `-R '^buffer_'` to the CTest arguments. Use
 `--repeat until-fail:10` to repeat each case in a fresh process.

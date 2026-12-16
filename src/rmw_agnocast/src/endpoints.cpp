@@ -20,6 +20,8 @@
 #include <cstdlib>
 #include <string_view>
 #include <filesystem>
+#include <mutex>
+#include <unordered_map>
 
 namespace rmw_agnocast::endpoints
 {
@@ -57,6 +59,26 @@ uint32_t transient_history_limit()
   return limit;
 }
 
+/// Keep one generated dispatcher per library path until the RMW unloads.
+/// Dropping the last endpoint would otherwise discard the dispatch table
+/// and cause subsequent lookups to allocate backend handles again.
+std::shared_ptr<rcpputils::SharedLibrary> cpp_dispatcher(const std::string & path)
+{
+  static std::mutex mutex;
+  static std::unordered_map<std::string, std::shared_ptr<rcpputils::SharedLibrary>> libraries;
+  {
+    std::lock_guard lock(mutex);
+    auto it = libraries.find(path);
+    if (it != libraries.end()) return it->second;
+  }
+
+  // Constructors and destructors can reenter the loader. If two callers
+  // race, drop the extra reference only after releasing the cache lock.
+  auto candidate = std::make_shared<rcpputils::SharedLibrary>(path);
+  std::lock_guard lock(mutex);
+  return libraries.try_emplace(path, candidate).first->second;
+}
+
 /// Resolve the generated C++ layout for C clients. The endpoint must keep the library
 /// loaded while it uses the returned handle and its introspection callbacks.
 const rosidl_message_type_support_t * load_cpp_support(
@@ -74,7 +96,7 @@ const rosidl_message_type_support_t * load_cpp_support(
   const auto path = rcpputils::path_for_library(
     (prefix / "lib").string(), package + "__rosidl_typesupport_cpp");
   if (path.empty()) throw std::runtime_error("missing C++ type support for " + type);
-  library = std::make_shared<rcpputils::SharedLibrary>(path);
+  library = cpp_dispatcher(path);
 
   // ROSIDL joins the package, module and type with double underscores in the C symbol.
   const auto symbol = "rosidl_typesupport_cpp__get_message_type_support_handle__" + package +
