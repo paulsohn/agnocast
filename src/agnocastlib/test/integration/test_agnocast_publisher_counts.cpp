@@ -86,3 +86,42 @@ TEST_F(PublisherCountIntegrationTest, counts_drop_when_the_subscriber_is_destroy
   EXPECT_EQ(pub->get_subscription_count(), 0u);
   EXPECT_EQ(pub->get_intra_process_subscription_count(), 0u);
 }
+
+TEST_F(PublisherCountIntegrationTest, released_samples_do_not_exhaust_publisher_slots)
+{
+  auto node = make_node("test_publisher_slots");
+  const std::string topic = "/test_publisher_slots";
+  auto sub = node->create_take_subscription<StringMsg>(topic, 1);
+
+  auto publish = [](const auto & pub, const std::string & value) {
+    auto loan = pub->borrow_loaned_message();
+    loan->data = value;
+    pub->publish(std::move(loan));
+  };
+
+  // Keep both a live publisher and an outstanding sample across the cleanup.
+  auto active = node->create_publisher<StringMsg>(topic, 1);
+  publish(active, "before");
+  ASSERT_TRUE(sub->take());
+  auto first = node->create_publisher<StringMsg>(topic, 1);
+  publish(first, "retained");
+  auto retained = sub->take();
+  ASSERT_TRUE(retained);
+  first.reset();
+
+  // Each sample outlives its publisher but is released before the next registration.
+  for (int i = 0; i < MAX_PUBLISHER_NUM; ++i) {
+    auto pub = node->create_publisher<StringMsg>(topic, 1);
+    publish(pub, std::to_string(i));
+    auto held = sub->take();
+    ASSERT_TRUE(held);
+    pub.reset();
+    ASSERT_EQ(held->data, std::to_string(i));
+  }
+
+  EXPECT_EQ(retained->data, "retained");
+  publish(active, "after");
+  auto last = sub->take();
+  ASSERT_TRUE(last);
+  EXPECT_EQ(last->data, "after");
+}

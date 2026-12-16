@@ -457,13 +457,39 @@ static struct publisher_info * find_publisher_info(
   return NULL;
 }
 
+// A subscriber can release its last reference after REMOVE_PUBLISHER. Revisit
+// those entries only under registration pressure, with the namespace write lock
+// already held. The release path can keep clearing bits under shared locks.
+static bool reclaim_released_publishers(struct topic_wrapper * wrapper)
+{
+  bool reclaimed = false;
+  struct rb_node * node = rb_first(&wrapper->topic->entries);
+
+  while (node) {
+    struct entry_node * en = rb_entry(node, struct entry_node, node);
+    node = rb_next(node);
+
+    struct publisher_info * pub_info = find_publisher_info(wrapper, en->publisher_id);
+    if (!pub_info || !pub_info->removed || agnocast_is_referenced(en)) continue;
+
+    agnocast_remove_entry_node(wrapper, en);
+    if (--pub_info->entries_num == 0) {
+      hash_del(&pub_info->node);
+      free_publisher_info(pub_info);
+      reclaimed = true;
+    }
+  }
+
+  return reclaimed;
+}
+
 static int insert_publisher_info(
   struct topic_wrapper * wrapper, const char * node_name, const char * type_name,
   const pid_t publisher_pid, const uint32_t qos_depth, const bool qos_is_transient_local,
   const bool is_bridge, struct publisher_info ** new_info)
 {
   int count = agnocast_get_size_pub_info_htable(wrapper);
-  if (count == MAX_PUBLISHER_NUM) {
+  if (count == MAX_PUBLISHER_NUM && !reclaim_released_publishers(wrapper)) {
     dev_warn(
       agnocast_device,
       "The number of publishers for the topic (topic_name=%s) reached the upper "
