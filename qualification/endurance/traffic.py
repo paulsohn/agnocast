@@ -46,6 +46,7 @@ def read_bag(path, lower, upper):
 
 def live(role):
     import rclpy
+    from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
     from std_msgs.msg import String
 
     rclpy.init()
@@ -82,11 +83,16 @@ def live(role):
         elif role == "churn":
             count = 0
             while not Path("finish").exists():
-                sub = node.create_subscription(String, "/pilot/churn", lambda msg: None, 1)
-                pub = node.create_publisher(String, "/pilot/churn", 1)
+                # A long-lived rclpy group retains expired weak references.
+                # Scope it to the endpoints so we can measure middleware growth.
+                group = MutuallyExclusiveCallbackGroup()
+                sub = node.create_subscription(
+                    String, "/pilot/churn", lambda msg: None, 1, callback_group=group)
+                pub = node.create_publisher(String, "/pilot/churn", 1, callback_group=group)
                 pub.publish(String(data=payload(count)))
                 if not node.destroy_publisher(pub) or not node.destroy_subscription(sub):
                     raise RuntimeError("endpoint removal failed")
+                del pub, sub, group
                 count += 1
                 save("churned", count)
                 time.sleep(0.1)
