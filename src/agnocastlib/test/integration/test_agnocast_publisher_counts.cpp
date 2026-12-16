@@ -86,3 +86,64 @@ TEST_F(PublisherCountIntegrationTest, counts_drop_when_the_subscriber_is_destroy
   EXPECT_EQ(pub->get_subscription_count(), 0u);
   EXPECT_EQ(pub->get_intra_process_subscription_count(), 0u);
 }
+
+TEST_F(PublisherCountIntegrationTest, teardown_reclaims_history_across_multiple_batches)
+{
+  struct CountedMessage
+  {
+    int * destroyed = nullptr;
+    ~CountedMessage() { ++*destroyed; }
+  };
+
+  auto node = make_node("test_history");
+  constexpr int depth = 2 * MAX_RELEASE_NUM + 1;
+  int destroyed = 0;
+  int other_destroyed = 0;
+  agnocast::Publisher<CountedMessage> other(
+    node.get(), "/test_history", rclcpp::QoS(1), {}, agnocast::PublisherRole::AgnocastOnly);
+  auto other_loan = other.borrow_loaned_message();
+  other_loan->destroyed = &other_destroyed;
+  other.publish(std::move(other_loan));
+
+  for (int round = 0; round < 3; ++round) {
+    {
+      agnocast::Publisher<CountedMessage> publisher(
+        node.get(), "/test_history", rclcpp::QoS(depth), {}, agnocast::PublisherRole::AgnocastOnly);
+      for (int i = 0; i < depth + 1; ++i) {
+        auto loan = publisher.borrow_loaned_message();
+        loan->destroyed = &destroyed;
+        publisher.publish(std::move(loan));
+      }
+      EXPECT_EQ(destroyed, round * (depth + 1) + 1);
+    }
+    EXPECT_EQ(destroyed, (round + 1) * (depth + 1));
+    EXPECT_EQ(other_destroyed, 0);
+  }
+}
+
+TEST_F(PublisherCountIntegrationTest, teardown_preserves_a_taken_message)
+{
+  auto node = make_node("test_held_history");
+  const std::string topic = "/test_held_history";
+  auto sub = node->create_take_subscription<StringMsg>(topic, 1);
+  agnocast::TypeErasedPublisher publisher(
+    node.get(), topic, "std_msgs/msg/String", rclcpp::QoS(2), {},
+    agnocast::PublisherRole::AgnocastOnly);
+  int destroyed = 0;
+  auto release = [&](void * ptr) {
+    ++destroyed;
+    static_cast<StringMsg *>(ptr)->~StringMsg();
+    ::operator delete(ptr);
+  };
+  for (int i = 0; i < 2; ++i) {
+    auto loan = publisher.borrow_loaned_message(sizeof(StringMsg));
+    auto * msg = new (loan.get()) StringMsg();
+    msg->data.assign(128, 'a' + i);
+    publisher.publish(std::move(loan), release);
+  }
+  auto held = sub->take();
+  ASSERT_TRUE(held);
+  publisher.remove_and_release(release);
+  EXPECT_EQ(destroyed, 1);
+  EXPECT_EQ(held->data, std::string(128, 'b'));
+}

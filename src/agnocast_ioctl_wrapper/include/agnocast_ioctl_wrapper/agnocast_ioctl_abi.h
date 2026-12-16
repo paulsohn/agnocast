@@ -280,6 +280,16 @@ struct ioctl_remove_publisher_args
   topic_local_id_t publisher_id;
 };
 
+// Repeat with the same publisher ID while ret_more is set. The final batch
+// unregisters the publisher. Addresses still held by readers are never returned.
+struct ioctl_remove_publisher_and_release_args
+{
+  struct ioctl_remove_publisher_args publisher;
+  uint32_t ret_released_num;
+  uint32_t ret_more;
+  uint64_t ret_released_addrs[MAX_RELEASE_NUM];
+};
+
 struct ioctl_add_bridge_args
 {
   struct
@@ -484,6 +494,8 @@ union ioctl_topic_endpoints_args {
   _IOW(0xA6, 32, struct ioctl_add_domain_bridge_prefix_args)
 #define AGNOCAST_GET_NODE_NAMES_CMD _IOWR(0xA6, 33, union ioctl_get_node_names_args)
 #define AGNOCAST_GET_TOPIC_ENDPOINTS_CMD _IOWR(0xA6, 34, union ioctl_topic_endpoints_args)
+#define AGNOCAST_REMOVE_PUBLISHER_AND_RELEASE_CMD \
+  _IOWR(0xA6, 35, struct ioctl_remove_publisher_and_release_args)
 
 // ================================================
 // Size pins (LP64). The ioctl command number encodes the argument size, so any change here is an
@@ -507,6 +519,7 @@ AGNOCAST_ABI_ASSERT_SIZE(struct ioctl_get_subscriber_qos_args, 32);
 AGNOCAST_ABI_ASSERT_SIZE(struct ioctl_get_publisher_qos_args, 32);
 AGNOCAST_ABI_ASSERT_SIZE(struct ioctl_remove_subscriber_args, 24);
 AGNOCAST_ABI_ASSERT_SIZE(struct ioctl_remove_publisher_args, 24);
+AGNOCAST_ABI_ASSERT_SIZE(struct ioctl_remove_publisher_and_release_args, 56);
 AGNOCAST_ABI_ASSERT_SIZE(struct ioctl_add_bridge_args, 32);
 AGNOCAST_ABI_ASSERT_SIZE(struct ioctl_remove_bridge_args, 24);
 AGNOCAST_ABI_ASSERT_SIZE(struct ioctl_check_and_request_bridge_shutdown_args, 1);

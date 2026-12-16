@@ -2369,8 +2369,9 @@ unlock:
   return ret;
 }
 
-int agnocast_ioctl_remove_publisher(
-  const char * topic_name, const struct ipc_namespace * ipc_ns, topic_local_id_t publisher_id)
+static int remove_publisher(
+  const char * topic_name, const struct ipc_namespace * ipc_ns, topic_local_id_t publisher_id,
+  struct ioctl_remove_publisher_and_release_args * released)
 {
   int ret = 0;
 
@@ -2389,6 +2390,12 @@ int agnocast_ioctl_remove_publisher(
     goto unlock;
   }
 
+  // Returned addresses are meaningful only in the publisher's process.
+  if (released && pub_info->pid != current->tgid) {
+    ret = -EPERM;
+    goto unlock;
+  }
+
   // Publisher-side handles do not participate in reference counting, so we don't need
   // to remove publisher references. Just clean up entries that have no subscriber references.
   struct rb_root * root = &wrapper->topic->entries;
@@ -2403,6 +2410,14 @@ int agnocast_ioctl_remove_publisher(
     if (en->publisher_id != publisher_id) continue;
 
     if (!agnocast_is_referenced(en)) {
+      if (released) {
+        if (released->ret_released_num == MAX_RELEASE_NUM) {
+          // Keep the ID registered until the caller drains the remaining batches.
+          released->ret_more = true;
+          goto unlock;
+        }
+        released->ret_released_addrs[released->ret_released_num++] = en->msg_virtual_address;
+      }
       pub_info->entries_num--;
       agnocast_remove_entry_node(wrapper, en);
     }
@@ -2428,6 +2443,12 @@ int agnocast_ioctl_remove_publisher(
 unlock:
   agnocast_ns_write_unlock(ns);
   return ret;
+}
+
+int agnocast_ioctl_remove_publisher(
+  const char * topic_name, const struct ipc_namespace * ipc_ns, topic_local_id_t publisher_id)
+{
+  return remove_publisher(topic_name, ipc_ns, publisher_id, NULL);
 }
 
 static struct bridge_info * find_bridge_info(const struct agnocast_ns * ns, const char * topic_name)
@@ -3585,7 +3606,7 @@ static long remove_subscriber_cmd(struct ioctl_remove_subscriber_args __user * a
   return ret;
 }
 
-static long remove_publisher_cmd(struct ioctl_remove_publisher_args __user * arg)
+static long remove_publisher_cmd(void __user * arg, bool release_history)
 {
   int ret = 0;
   const struct ipc_namespace * ipc_ns = current->nsproxy->ipc_ns;
@@ -3600,7 +3621,14 @@ static long remove_publisher_cmd(struct ioctl_remove_publisher_args __user * arg
     copy_name_from_user(topic_name_buf, sizeof(topic_name_buf), &remove_publisher_args.topic_name);
   if (ret) return ret;
 
-  ret = agnocast_ioctl_remove_publisher(topic_name_buf, ipc_ns, remove_publisher_args.publisher_id);
+  if (!release_history) {
+    return agnocast_ioctl_remove_publisher(
+      topic_name_buf, ipc_ns, remove_publisher_args.publisher_id);
+  }
+
+  struct ioctl_remove_publisher_and_release_args result = {.publisher = remove_publisher_args};
+  ret = remove_publisher(topic_name_buf, ipc_ns, remove_publisher_args.publisher_id, &result);
+  if (!ret && copy_to_user(arg, &result, sizeof(result))) return -EFAULT;
   return ret;
 }
 
@@ -3823,7 +3851,9 @@ long agnocast_ioctl(struct file * file, unsigned int cmd, unsigned long arg)
     case AGNOCAST_REMOVE_SUBSCRIBER_CMD:
       return remove_subscriber_cmd((struct ioctl_remove_subscriber_args __user *)arg);
     case AGNOCAST_REMOVE_PUBLISHER_CMD:
-      return remove_publisher_cmd((struct ioctl_remove_publisher_args __user *)arg);
+    case AGNOCAST_REMOVE_PUBLISHER_AND_RELEASE_CMD:
+      return remove_publisher_cmd(
+        (void __user *)arg, cmd == AGNOCAST_REMOVE_PUBLISHER_AND_RELEASE_CMD);
     case AGNOCAST_ADD_BRIDGE_CMD:
       return add_bridge_cmd((struct ioctl_add_bridge_args __user *)arg);
     case AGNOCAST_REMOVE_BRIDGE_CMD:

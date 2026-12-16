@@ -78,8 +78,24 @@ enum class PublisherRole : uint8_t {
 class PublisherBase
 {
   void generate_gid();
+  AGNOCAST_PUBLIC
+  bool remove_publisher_batch(ioctl_remove_publisher_and_release_args & batch);
 
 protected:
+  // Run before the derived publisher loses its type support. Readers can
+  // outlive this object, so only destroy payloads returned by the driver.
+  template <typename Deleter>
+  void remove_and_release(Deleter && deleter)
+  {
+    while (id_ >= 0) {
+      ioctl_remove_publisher_and_release_args batch{};
+      if (!remove_publisher_batch(batch)) return;
+      for (uint32_t i = 0; i < batch.ret_released_num; ++i) {
+        deleter(reinterpret_cast<void *>(batch.ret_released_addrs[i]));
+      }
+    }
+  }
+
   topic_local_id_t id_ = -1;
   std::string topic_name_;
   rmw_gid_t gid_;
@@ -204,6 +220,11 @@ class Publisher : public PublisherBase
 public:
   using SharedPtr = std::shared_ptr<Publisher<MessageT>>;
 
+  ~Publisher() override
+  {
+    remove_and_release([](void * ptr) { delete static_cast<MessageT *>(ptr); });
+  }
+
   Publisher(
     rclcpp::Node * node, const std::string & topic_name, const rclcpp::QoS & qos,
     const PublisherOptions & options, const PublisherRole role = PublisherRole::Default)
@@ -322,6 +343,14 @@ public:
 
   ipc_shared_ptr<void> borrow_loaned_message(size_t size);
 
+  /**
+   * @brief Unregister after the last publish and destroy unreferenced history.
+   * Supply the same destruction logic as publish(). Its per-call deleter may
+   * capture local references, so the publisher cannot retain it for teardown.
+   * Do not borrow or publish again after this call.
+   */
+  using PublisherBase::remove_and_release;
+
   template <typename Deleter>
   void cancel_message(ipc_shared_ptr<void> && message, Deleter && deleter)
   {
@@ -389,9 +418,13 @@ class GenericPublisher : public TypeErasedPublisher
   const rosidl_typesupport_introspection_cpp::MessageMembers * members_{nullptr};
 
   void load_type_support(const std::string & topic_type);
+  void destroy_message(void * ptr) const;
 
 public:
   using SharedPtr = std::shared_ptr<GenericPublisher>;
+
+  AGNOCAST_PUBLIC
+  ~GenericPublisher() override;
 
   AGNOCAST_PUBLIC
   GenericPublisher(

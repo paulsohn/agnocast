@@ -217,6 +217,18 @@ void PublisherBase::generate_gid()
   gid_.implementation_identifier = "agnocast";
 }
 
+bool PublisherBase::remove_publisher_batch(ioctl_remove_publisher_and_release_args & batch)
+{
+  batch.publisher.topic_name = {topic_name_.c_str(), topic_name_.size()};
+  batch.publisher.publisher_id = id_;
+  if (ioctl(agnocast_fd, AGNOCAST_REMOVE_PUBLISHER_AND_RELEASE_CMD, &batch) < 0) {
+    // Older drivers only support unregistering in the base destructor.
+    return false;
+  }
+  if (!batch.ret_more) id_ = -1;
+  return true;
+}
+
 PublisherBase::~PublisherBase()
 {
   if (id_ >= 0) {
@@ -307,6 +319,17 @@ GenericPublisher::GenericPublisher(
   load_type_support(topic_type);
 }
 
+GenericPublisher::~GenericPublisher()
+{
+  remove_and_release([this](void * ptr) { destroy_message(ptr); });
+}
+
+void GenericPublisher::destroy_message(void * ptr) const
+{
+  members_->fini_function(ptr);
+  ::operator delete(ptr);
+}
+
 void GenericPublisher::publish(const rclcpp::SerializedMessage & serialized_msg)
 {
   // Mirror the pre-conditions checked by rclcpp::SerializationBase::deserialize_message
@@ -335,10 +358,7 @@ void GenericPublisher::publish(const rclcpp::SerializedMessage & serialized_msg)
   const rmw_ret_t ret =
     rmw_deserialize(&serialized_msg.get_rcl_serialized_message(), type_support_handle_, ptr);
 
-  auto deleter = [this](void * release_ptr) {
-    members_->fini_function(release_ptr);
-    ::operator delete(release_ptr);
-  };
+  auto deleter = [this](void * release_ptr) { destroy_message(release_ptr); };
 
   if (ret != RMW_RET_OK) {
     cancel_message(std::move(message), deleter);
