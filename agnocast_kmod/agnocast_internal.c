@@ -300,6 +300,8 @@ static void pre_handler_publisher_exit(struct topic_wrapper * wrapper, const pid
   {
     if (pub_info->pid != pid) continue;
 
+    // Readers may outlive the publisher. Allow reclamation once their references drain.
+    pub_info->removed = true;
     const topic_local_id_t publisher_id = pub_info->id;
 
     // Publisher-side handles do not participate in reference counting, so we don't need
