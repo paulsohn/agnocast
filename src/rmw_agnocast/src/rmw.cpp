@@ -5,6 +5,7 @@
 
 #include <rosidl_typesupport_introspection_cpp/field_types.hpp>
 #include <optional>
+#include <typeinfo>
 
 #include <rmw/features.h>
 #include <rmw/get_network_flow_endpoints.h>
@@ -120,13 +121,20 @@ void visit_buffers(const MessageMembers & members, void * msg, const Visit & vis
 }
 
 /// Restore a C++ sample. One shared owner pins every field of the same publication.
-rmw_ret_t restore(Reader & reader, const Loan & loan, void * msg, bool borrow)
+rmw_ret_t restore(
+  Reader & reader, const Loan & loan, void * msg, bool borrow,
+  std::vector<Buffer> * retired = nullptr)
 {
   const auto & frame = *static_cast<const BufferFrame *>(loan.get());
-  // Manual take may reuse an object that still contains views from a previous take.
-  visit_buffers(*reader.members, msg, [](Buffer & buffer) {
-    if (buffer.get_backend_type() != "cpu") buffer = Buffer{};
-  });
+  // A reused destination may own a backend with an application-defined deleter.
+  // Move it out before deserializing. The moved-from Buffer has empty CPU storage.
+  if (retired) {
+    visit_buffers(*reader.members, msg, [retired](Buffer & buffer) {
+      const auto * impl = buffer.get_impl();
+      if (typeid(*impl) != typeid(rosidl::CpuBufferImpl<uint8_t>))
+        retired->emplace_back(std::move(buffer));
+    });
+  }
   rmw_serialized_message_t bytes{};
   bytes.buffer = const_cast<uint8_t *>(frame.cdr.data());
   bytes.buffer_length = bytes.buffer_capacity = frame.cdr.size();
@@ -376,11 +384,10 @@ rmw_ret_t rmw_publish(const rmw_publisher_t * p, const void * msg, rmw_publisher
     return RMW_RET_ERROR;
   }
 }
-/// The caller holds the context mutex for the entire take (including a batch).
-/// Caller holds the context mutex across selecting the sample and transferring its ownership.
+/// Keep selection and transfer atomic. Release displaced backends after unlocking.
 static rmw_ret_t take_locked(
   Reader & r, void * msg, void ** loan, bool * taken, rmw_message_info_t * info,
-  const rmw_subscription_allocation_t * allocation = nullptr)
+  const rmw_subscription_allocation_t * allocation, std::vector<Buffer> & retired)
 {
   const CopyPlan * plan = nullptr;
   if (allocation) {
@@ -403,7 +410,7 @@ static rmw_ret_t take_locked(
         ret = serialize_frame(r, sample, &bytes);
         if (ret == RMW_RET_OK) ret = rmw_deserialize(&bytes, r.application_ts, msg);
       } else {
-        ret = restore(r, sample, msg, r.borrow_buffers);
+        ret = restore(r, sample, msg, r.borrow_buffers, &retired);
       }
       if (ret != RMW_RET_OK) return ret;
     } else if (r.library) {
@@ -448,8 +455,9 @@ static rmw_ret_t take(
   if ((!msg && !loan) || !taken) return RMW_RET_INVALID_ARGUMENT;
   auto & r = *static_cast<Reader *>(sub->data);
   r.before_take();
+  std::vector<Buffer> retired;
   std::lock_guard lock(r.context->mutex);
-  return take_locked(r, msg, loan, taken, info, allocation);
+  return take_locked(r, msg, loan, taken, info, allocation, retired);
 }
 /// Prepare a reusable copy plan for a fixed-size C++ message.
 rmw_ret_t rmw_init_subscription_allocation(
@@ -508,12 +516,13 @@ rmw_ret_t rmw_take_sequence(
   }
   auto & reader = *static_cast<Reader *>(sub->data);
   reader.before_take();
+  std::vector<Buffer> retired;
   std::lock_guard lock(reader.context->mutex);
   *taken = 0;
   while (*taken < count) {
     bool received;
     auto result = take_locked(
-      reader, messages->data[*taken], nullptr, &received, &infos->data[*taken], allocation);
+      reader, messages->data[*taken], nullptr, &received, &infos->data[*taken], allocation, retired);
     if (result != RMW_RET_OK) return result;
     if (!received) break;
     ++*taken;

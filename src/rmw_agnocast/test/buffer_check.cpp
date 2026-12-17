@@ -42,6 +42,50 @@ bool roundtrip(rclcpp::Node & node, const std::string & topic, Message message)
   return received.data.get_backend_type() == "cpu" && received == message;
 }
 
+// Replacing a backend can call back into this same context, even on a batch take.
+bool check_reuse(rclcpp::Node & node, const std::string & topic)
+{
+  using Cloud = sensor_msgs::msg::PointCloud2;
+  using Bytes = std::vector<uint8_t>;
+  auto sub = node.create_subscription<Cloud>(topic, 2, [](const Cloud &) {});
+  auto pub = node.create_publisher<Cloud>(topic, 2);
+  rclcpp::GuardCondition wake;
+  size_t releases = 0;
+  Cloud destination;
+  auto release = [&](const Bytes * data) {
+    delete data;
+    wake.trigger();
+    ++releases;
+  };
+  void * slot = &destination;
+  rmw_message_info_t info{};
+  auto allocator = rcutils_get_default_allocator();
+  rmw_message_sequence_t messages{&slot, 0, 1, &allocator};
+  rmw_message_info_sequence_t infos{&info, 0, 1, &allocator};
+  auto handle = rcl_subscription_get_rmw_handle(sub->get_subscription_handle().get());
+  for (size_t i = 1; i <= 2; ++i) {
+    destination.data = rosidl::Buffer<uint8_t>(std::make_unique<agnocast_buffer::AgnocastBufferImpl>(
+      std::shared_ptr<const Bytes>(new Bytes(128), release)));
+    Cloud source;
+    source.data.resize(128, i);
+    pub->publish(source);
+    const auto deadline = std::chrono::steady_clock::now() + 3s;
+    size_t count = 0;
+    while (!count) {
+      if (std::chrono::steady_clock::now() >= deadline) return false;
+      if (i == 1) {
+        rclcpp::MessageInfo metadata;
+        count = sub->take(destination, metadata);
+      } else if (rmw_take_sequence(handle, 1, &messages, &infos, &count, nullptr) != RMW_RET_OK) {
+        return false;
+      }
+      if (!count) std::this_thread::sleep_for(1ms);
+    }
+    if (releases != i || destination.data.size() != 128 || destination.data[0] != i) return false;
+  }
+  return true;
+}
+
 // A reader-side retained view exposes the actual wire allocation in this process.
 bool check_buffer_loans(rclcpp::Node & node, const std::string & topic)
 {
@@ -298,6 +342,7 @@ int main(int argc, char ** argv)
   image.step = 4096;
   if (!roundtrip(*node, std::string(argv[1]) + "/cloud", cloud)) return 2;
   if (!roundtrip(*node, std::string(argv[1]) + "/image", image)) return 3;
+  if (!check_reuse(*node, std::string(argv[1]) + "/reuse")) return 7;
   if (!check_buffer_loans(*node, std::string(argv[1]) + "/loans")) return 4;
   node.reset();
   rclcpp::shutdown();
