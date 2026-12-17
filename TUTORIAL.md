@@ -473,6 +473,12 @@ The source tries one nonblocking write per sample when the channel is free. A wo
 
 For a JSON configuration, use the same format for one or more topics. Put the native-to-network topic names under `exports` and the network-to-native names under `imports` in one JSON file. Start with the installed example and edit the heap hook path for your host. Keep its required `"dynamic_discovery": false` for configured routes only. Set it to `true` on both native islands for additional matching topics. An ordinary network subscriber can trigger a route without installing Agnocast. Keep a configured export for topics a remote stock recorder should discover, including with `ros2 bag record -a`. An optional `discovery_namespace` limits the discovery scope. Use matching discovery namespaces on the participating gateways.
 
+If the local endpoint list exceeds 64 KiB when serialized, the gateway logs
+a pause and withdraws its discovered routes. Configured routes keep running.
+Discovery resumes automatically once the list fits again. Volatile samples
+missed during the gap are lost. Narrow `discovery_namespace` if this happens
+frequently, or configure critical routes explicitly.
+
 ```bash
 cp "$(ros2 pkg prefix --share rmw_agnocast_gateway)/config/cyclonedds.json" ./gateway.json
 export RMW_AGNOCAST_GATEWAY_CONFIG="$PWD/gateway.json"
