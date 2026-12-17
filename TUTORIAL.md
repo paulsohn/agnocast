@@ -276,6 +276,20 @@ If the host device is missing, follow step 3 to install the matching module and 
 
 If both prerequisites are missing, fix the hook first. The device error appears on the next launch.
 
+### Hand a publisher loan to another thread
+
+Keep the publisher alive until the worker publishes or returns the loan.
+Move the loan to one worker and stop using it on the original thread.
+If shutdown starts first, let the loan go out of scope before destroying
+the publisher. Build consumers with the overlay headers because the
+patched LoanedMessage records which allocator owns its storage.
+
+Fixed-size C++ messages can use shared storage directly. For dynamic
+typed messages such as String or Path, the worker fills local storage
+and publication copies the message into the shared pool. A successful
+borrow alone does not establish zero-copy delivery. Byte Buffers have
+a separate transfer path.
+
 ### Fill a byte Buffer through a publisher loan
 
 For a C++ image producer, borrow the message and fill its bytes directly.
