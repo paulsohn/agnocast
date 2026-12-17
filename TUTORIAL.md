@@ -10,7 +10,7 @@ Default subscriptions still receive independent CPU data.
 
 ## 1. Get the middleware sources and build tools
 
-Start in the root of this repository in a fresh Bash shell. The examples for subsequent terminals assume the checkout is at `$HOME/rmw_agnocast`. Substitute your checkout path there. The laptop used Ubuntu 26.04 x86-64 Lyrical userspace with Clang 21 and GCC 15's standard library, running on the host kernel. A native Lyrical installation uses the same overlay steps. Run each command separately.
+Start in the root of this repository in a fresh Bash shell. The examples for subsequent terminals assume the checkout is at `$HOME/rmw_agnocast`. Substitute your checkout path there. The pilot.2 installation was tested on a clean Ubuntu 26.04.1 amd64 VM with ROS 2 Lyrical, Clang 21 and GCC 15’s standard library. Run each command separately.
 
 ```bash
 source /opt/ros/lyrical/setup.bash
@@ -20,8 +20,8 @@ git rev-parse --short HEAD
 Save the commit ID alongside your project's dependencies. The stock driver used for the compatibility example is **2.4.1**. Install the build tools on the development host if missing. These instructions assume your existing ROS apt repository and rosdep initialization.
 
 ```bash
-sudo apt install clang-21 g++-15 curl python3-colcon-common-extensions python3-rosdep ros-lyrical-rmw-zenoh-cpp ros-lyrical-rosbag2-storage-default-plugins
-rosdep update
+sudo apt install clang-21 g++-15 curl python3-colcon-common-extensions python3-rosdep ros-lyrical-rmw-cyclonedds-cpp ros-lyrical-rmw-zenoh-cpp ros-lyrical-ros2bag ros-lyrical-rosbag2-storage-mcap ros-lyrical-rosbag2-storage-default-plugins
+rosdep update --rosdistro lyrical
 rosdep install --rosdistro lyrical --ignore-src -t build -t buildtool -t build_export -t buildtool_export -t exec --from-paths src examples
 ```
 
@@ -83,18 +83,40 @@ means compatibility mode is active. Other query failures stop initialization.
 If the first publisher reports `start publisher history worker`, check
 process and container thread limits.
 
-### Build and install on an Ubuntu host
+### Install the heap hook
 
-The package was tested on Ubuntu 24.04. Use the upstream Agnocast PPA
-for the hook and for the optional stock driver. Check availability on
-other releases. On Secure Boot hosts, arrange DKMS module signing and
-key enrollment according to the host's policy before activation.
+Choose one method for your host. Keep sourcing Lyrical. The hook's
+installation directory is selected when the Debian package is built.
+The Jammy package installs under `/opt/ros/humble/lib` and the Noble
+package under `/opt/ros/jazzy/lib`. Neither requires installing that ROS
+distribution. See the [packaging rule](https://github.com/autowarefoundation/agnocast/blob/a6034b52ef9ce798a668fbafba9ce15e46436846/agnocast_heaphook/debian/rules#L15-L22).
 
-From the checkout root, run each command separately.
+On Ubuntu 24.04 with the Agnocast PPA configured, use apt.
 
 ```bash
 apt-cache policy agnocast-heaphook-v2.4.1 agnocast-kmod-v2.4.1
 sudo apt install agnocast-heaphook-v2.4.1
+```
+
+On Ubuntu 26.04 amd64, the [PPA](https://ppa.launchpadcontent.net/t4-system-software/agnocast/ubuntu/dists/)
+had no Resolute package on 2026-12-17. For this pilot we tested the
+Noble hook on a clean Resolute VM. Download just that package. Leave
+your system's apt sources on Resolute. Stop if checksum verification fails.
+
+```bash
+curl -fL https://ppa.launchpadcontent.net/t4-system-software/agnocast/ubuntu/pool/main/a/agnocast-heaphook-v2.4.1/agnocast-heaphook-v2.4.1_2.4.1-1_amd64.deb -o agnocast-hook.deb
+echo '962cfb7e74c9921a11bae88e54153d1cf9b70da73a5a67888e0bd38b6210cd77  agnocast-hook.deb' | sha256sum -c
+sudo apt install ./agnocast-hook.deb
+```
+
+### Build and install the patched driver
+
+Use headers for your running kernel. On Secure Boot hosts, arrange DKMS
+module signing and key enrollment according to your host's policy.
+
+From the checkout root, run each command separately.
+
+```bash
 sudo apt install build-essential debhelper dh-dkms dkms "linux-headers-$(uname -r)"
 git rev-parse HEAD
 cd agnocast_kmod
@@ -132,6 +154,7 @@ or after successful removal, load the installed driver.
 
 ```bash
 sudo modprobe agnocast
+sudo udevadm settle
 cat /sys/module/agnocast/version
 cat /sys/module/agnocast/srcversion
 ls -l /dev/agnocast
@@ -140,22 +163,24 @@ test -w /dev/agnocast
 ```
 
 The loaded version should be `2.4.1+rmw.1`. DKMS rebuilds for new kernels
-when headers are installed. Check module loading after reboot. Configure
-the host's module loading policy separately if automatic loading is required.
+when headers are installed. After reboot, check for `/dev/agnocast`. If it
+is absent, repeat the load and verification commands above. On a fresh
+Ubuntu 26.04 guest, the module was installed after reboot and required
+manual loading. Automatic loading is a separate host policy.
 
-To return to upstream 2.4.1, stop applications, install the stock package,
-then repeat activation and verification. Confirm compatibility mode in
+If you previously used upstream 2.4.1 and the stock package is available,
+stop applications and install the stock package. Repeat activation and
+verification. Confirm compatibility mode in
 the next step.
 
 ```bash
 sudo apt install agnocast-kmod-v2.4.1
 ```
 
-For Agnocast 2.4.1, the Ubuntu release targeted by the Debian package fixes the heap hook directory at build time. The Jammy (22.04) package uses `/opt/ros/humble/lib/` and the Noble (24.04) package uses `/opt/ros/jazzy/lib/`, even on a host that has never had Humble or Jazzy installed. Keep sourcing Lyrical for the application. The laptop ran Lyrical userspace with the Noble-built hook. As of 2026-11-27, the PPA lists Jammy and Noble for this installation procedure. On Ubuntu 26.04 (Resolute), verify package availability before using it. [Packaging rule](https://github.com/autowarefoundation/agnocast/blob/a6034b52ef9ce798a668fbafba9ce15e46436846/agnocast_heaphook/debian/rules#L15-L22) · [PPA distribution index](https://ppa.launchpadcontent.net/t4-system-software/agnocast/ubuntu/dists/)
-
-Use the absolute library path from the package listing in the native terminals below. In a container with a mounted or copied hook, use its path inside the container instead of querying the host package database.
-
 ### Check the ROS process
+
+Use the absolute hook path from the package listing below. In a container
+with a mounted or copied hook, use its path inside the container instead.
 
 In a sourced Lyrical terminal with the overlay from step 2, run the
 diagnostic with the same environment as the application.
@@ -216,6 +241,15 @@ ros2 run examples_rclcpp_minimal_publisher publisher_member_function
 ```
 
 Expect successive `I heard: 'Hello, world! …'` lines in terminal A. For your own project, launch the nodes from the configured environment. Every participating process inherits the middleware choice. Topic selection lists, a handoff file, native ROS CLI shims and bridge-mode flags are unnecessary. The old handoff file was benchmark instrumentation. CYCLONEDDS_URI applies only to processes you launch with Cyclone.
+
+To check a service call, keep the listener running. In a third terminal
+with the same environment, request its clock setting.
+
+```bash
+ros2 service call /minimal_subscriber/get_parameters rcl_interfaces/srv/GetParameters '{names: [use_sim_time]}'
+```
+
+The example returns a Boolean value of `false` with its default settings.
 
 ### If a node fails to start
 
@@ -454,3 +488,18 @@ export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
 ```
 
 Launch the listener and talker from step 5 again and check that their sequence advances. Use the same installed executables for the native run and the Cyclone rollback.
+
+If this was a fresh installation on a dedicated test host, you can also
+remove the pilot runtime. Stop all users of the driver and hook first,
+including containers and recorders. In a fresh terminal run these commands
+only if no other applications need either package. Stop if unloading fails.
+
+```bash
+sudo modprobe -r agnocast
+sudo apt purge rmw-agnocast-kmod agnocast-heaphook-v2.4.1
+dkms status
+test ! -e /dev/agnocast
+```
+
+Expect no Agnocast entry in the DKMS listing. Repeat the Cyclone example
+to verify that the same application binaries work without the pilot runtime.
