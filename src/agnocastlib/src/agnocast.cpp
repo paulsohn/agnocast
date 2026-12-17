@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <sstream>
+#include <system_error>
 
 extern "C" {
 const char * agnocast_get_version()
@@ -48,30 +49,31 @@ void * map_area(
     RCUTILS_LOG_ERROR_NAMED(
       logger, "shm_open failed: %s (pool=%s operation=%s caller_pid=%d)", strerror(open_errno),
       shm_name.c_str(), writable ? "create" : "open", static_cast<int>(getpid()));
-    close(agnocast_fd);
+    errno = open_errno;
     return nullptr;
   }
 
-  auto cleanup_shm_fd = [&]() {
+  auto cleanup_shm_fd = [&](int error) {
     close(shm_fd);
     if (writable) {
       shm_unlink(shm_name.c_str());
     }
+    errno = error;
   };
 
   if (writable) {
     if (ftruncate(shm_fd, static_cast<off_t>(shm_size)) == -1) {
-      RCUTILS_LOG_ERROR_NAMED(logger, "ftruncate failed: %s", strerror(errno));
-      cleanup_shm_fd();
-      close(agnocast_fd);
+      const int error = errno;
+      RCUTILS_LOG_ERROR_NAMED(logger, "ftruncate failed: %s", strerror(error));
+      cleanup_shm_fd(error);
       return nullptr;
     }
 
     const int new_shm_mode = 0444;
     if (fchmod(shm_fd, new_shm_mode) == -1) {
-      RCUTILS_LOG_ERROR_NAMED(logger, "fchmod failed: %s", strerror(errno));
-      cleanup_shm_fd();
-      close(agnocast_fd);
+      const int error = errno;
+      RCUTILS_LOG_ERROR_NAMED(logger, "fchmod failed: %s", strerror(error));
+      cleanup_shm_fd(error);
       return nullptr;
     }
   }
@@ -82,9 +84,9 @@ void * map_area(
     0);
 
   if (ret == MAP_FAILED) {
-    RCUTILS_LOG_ERROR_NAMED(logger, "mmap failed: %s", strerror(errno));
-    cleanup_shm_fd();
-    close(agnocast_fd);
+    const int error = errno;
+    RCUTILS_LOG_ERROR_NAMED(logger, "mmap failed: %s", strerror(error));
+    cleanup_shm_fd(error);
     return nullptr;
   }
 
@@ -121,7 +123,7 @@ void * map_writable_area(const pid_t pid, const uint64_t shm_addr, const uint64_
 void map_read_only_area(const pid_t pid, const uint64_t shm_addr, const uint64_t shm_size)
 {
   if (map_area(pid, shm_addr, shm_size, false) == nullptr) {
-    exit(EXIT_FAILURE);
+    throw std::system_error(errno, std::generic_category(), "map publisher pool");
   }
 }
 

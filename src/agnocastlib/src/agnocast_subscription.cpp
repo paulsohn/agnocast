@@ -4,6 +4,7 @@
 
 #include <array>
 #include <system_error>
+#include <vector>
 
 namespace agnocast
 {
@@ -66,6 +67,61 @@ void IpcSubscription::notify()
   }
 }
 
+namespace
+{
+// Protected by mmap_mtx. The driver sends a mapping record only once per
+// process, even when another subscription receives the next sample.
+struct FailedPool
+{
+  publisher_shm_info pool;
+  int error;
+};
+
+void receive_and_map(ioctl_receive_msg_args & batch, uint16_t & granted)
+{
+  std::array<publisher_shm_info, MAX_PUBLISHER_NUM> publishers;
+  batch.pub_shm_info_addr = reinterpret_cast<uint64_t>(publishers.data());
+  batch.pub_shm_info_size = publishers.size();
+
+  std::lock_guard lock(mmap_mtx);
+  static bool incomplete = false;
+  static std::vector<FailedPool> unavailable;
+  if (incomplete) {
+    throw std::system_error(EIO, std::generic_category(), "restart after incomplete mapping");
+  }
+
+  // If the ioctl result or our record of a failed range is lost, no reader
+  // can establish whether a future sample is mapped. Stop new receives.
+  incomplete = true;
+  if (ioctl(agnocast_fd, AGNOCAST_RECEIVE_MSG_CMD, &batch) < 0)
+    throw std::system_error(errno, std::generic_category(), "receive IPC batch");
+  granted = batch.ret_entry_num;
+  for (uint32_t i = 0; i < batch.ret_pub_shm_num; ++i) {
+    const auto & pub = publishers[i];
+    try {
+      map_read_only_area(pub.pid, pub.shm_addr, pub.shm_size);
+    } catch (const std::system_error & e) {
+      unavailable.push_back({pub, e.code().value()});
+    }
+  }
+  incomplete = false;
+
+  // The driver pins the address range for this process. A PID may be
+  // reused, so reopening the same name later could map a different pool.
+  if (unavailable.empty()) return;
+  for (uint16_t i = 0; i < granted; ++i) {
+    const auto address = batch.ret_entry_addrs[i];
+    for (const auto & failed : unavailable) {
+      const auto & pool = failed.pool;
+      if (address >= pool.shm_addr && address - pool.shm_addr < pool.shm_size) {
+        throw std::system_error(
+          failed.error, std::generic_category(), "publisher pool unavailable");
+      }
+    }
+  }
+}
+}  // namespace
+
 void IpcSubscription::receive(const std::function<void(Loan)> & admit)
 {
   eventfd_t counter;
@@ -75,30 +131,18 @@ void IpcSubscription::receive(const std::function<void(Loan)> & admit)
     throw std::system_error(errno, std::generic_category(), "read IPC subscription");
   }
 
-  std::array<publisher_shm_info, MAX_PUBLISHER_NUM> publishers;
   ioctl_receive_msg_args batch{};
   batch.topic_name = {topic_name_.c_str(), topic_name_.size()};
   batch.subscriber_id = id_;
-  batch.pub_shm_info_addr = reinterpret_cast<uint64_t>(publishers.data());
-  batch.pub_shm_info_size = publishers.size();
-  {
-    // The kernel reports a new mapping only once per process. No other reader
-    // may obtain an address in that mapping before it is installed.
-    std::lock_guard lock(mmap_mtx);
-    if (ioctl(agnocast_fd, AGNOCAST_RECEIVE_MSG_CMD, &batch) < 0)
-      throw std::system_error(errno, std::generic_category(), "receive IPC batch");
-    for (uint32_t i = 0; i < batch.ret_pub_shm_num; ++i) {
-      const auto & pub = publishers[i];
-      map_read_only_area(pub.pid, pub.shm_addr, pub.shm_size);
-    }
-  }
 
-  // Each returned entry already holds a kernel reference. Transfer ownership
-  // before calling into the RMW and release unclaimed entries on exceptions.
+  // A successful receive grants the entire batch before mapping. On failure
+  // release all unclaimed entries after dropping the process mapping lock.
+  uint16_t granted = 0;
   uint16_t next = 0;
   try {
+    receive_and_map(batch, granted);
     if (batch.ret_call_again) notify();
-    while (next < batch.ret_entry_num) {
+    while (next < granted) {
       Loan sample(
         reinterpret_cast<const void *>(batch.ret_entry_addrs[next]), topic_name_, id_,
         batch.ret_entry_ids[next]);
@@ -106,7 +150,7 @@ void IpcSubscription::receive(const std::function<void(Loan)> & admit)
       admit(std::move(sample));
     }
   } catch (...) {
-    for (; next < batch.ret_entry_num; ++next)
+    for (; next < granted; ++next)
       release_subscriber_reference(topic_name_, id_, batch.ret_entry_ids[next]);
     throw;
   }
