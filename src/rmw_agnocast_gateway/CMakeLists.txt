@@ -15,6 +15,10 @@ if(BUILD_TESTING)
   add_test(NAME export_sender COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_export_sender.py)
   add_test(NAME gateway_config COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_gateway_config.py)
   add_test(NAME gateway_discovery COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_gateway_discovery.py)
+  add_test(NAME gateway_frames COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/test/test_gateway_frames.py)
+  set_tests_properties(gateway_frames PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE
+    ENVIRONMENT "GATEWAY_CPP_WORKER=$<TARGET_FILE:export_destination>;RMW_IMPLEMENTATION=rmw_cyclonedds_cpp;ROS_AUTOMATIC_DISCOVERY_RANGE=OFF;LD_PRELOAD=")
   set_tests_properties(export_sender gateway_config gateway_discovery PROPERTIES ENVIRONMENT_MODIFICATION "PYTHONPATH=path_list_prepend:${CMAKE_CURRENT_SOURCE_DIR}")
 endif()
 ament_package()

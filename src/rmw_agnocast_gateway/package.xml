@@ -11,5 +11,7 @@
   <exec_depend>rclpy</exec_depend>
   <exec_depend>rosidl_runtime_py</exec_depend>
   <exec_depend>rmw_agnocast</exec_depend>
+  <test_depend>rmw_cyclonedds_cpp</test_depend>
+  <test_depend>std_msgs</test_depend>
   <export><build_type>ament_cmake</build_type></export>
 </package>
