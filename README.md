@@ -3,6 +3,7 @@
 A ROS 2 Lyrical middleware for same-host communication using Agnocast shared memory. Ordinary ROS applications select it with `RMW_IMPLEMENTATION=rmw_agnocast`. Use the released Agnocast 2.4.1 heap hook and the patched kernel module in this checkout. The stock driver supports short compatibility tests but can retain publisher history until process exit. An optional gateway connects selected topics to a Cyclone DDS or Zenoh network.
 
 [Build the overlay, run the examples, record locally, and configure a gateway](TUTORIAL.md).
+[Read the architecture, ownership rules and design tradeoffs](ARCHITECTURE.md).
 
 ## Source layout and provenance
 
