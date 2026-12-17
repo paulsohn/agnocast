@@ -13,7 +13,9 @@
 #include <rmw/serialized_message.h>
 #include <sys/types.h>
 
+#include <cerrno>
 #include <new>
+#include <system_error>
 
 namespace agnocast
 {
@@ -90,9 +92,13 @@ union ioctl_publish_msg_args publish_core(
   publish_msg_args.msg_virtual_address = msg_virtual_address;
 
   if (ioctl(agnocast_fd, AGNOCAST_PUBLISH_MSG_CMD, &publish_msg_args) < 0) {
-    RCLCPP_ERROR(logger, "AGNOCAST_PUBLISH_MSG_CMD failed: %s", strerror(errno));
-    close(agnocast_fd);
-    exit(EXIT_FAILURE);
+    const int error = errno;
+    // ENOMEM precedes insertion. Other failures can follow delivery, for example
+    // when the driver cannot copy the results back after notifying readers.
+    if (error == ENOMEM) {
+      throw PublishRejected{};
+    }
+    throw std::system_error(error, std::generic_category(), "Agnocast publication outcome unknown");
   }
 
   TRACEPOINT(agnocast_publish, publisher_handle, publish_msg_args.ret_entry_id);

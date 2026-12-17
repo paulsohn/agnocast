@@ -13,12 +13,19 @@
 #include <unistd.h>
 
 #include <cstdint>
+#include <new>
 
 namespace agnocast
 {
 class Node;
 
 const void * get_node_base_address(Node * node);
+
+/// The kernel failed to allocate the history entry before taking ownership.
+struct PublishRejected : std::bad_alloc
+{
+  const char * what() const noexcept override { return "Cannot allocate Agnocast history entry"; }
+};
 
 // These are cut out of the class for information hiding.
 topic_local_id_t initialize_publisher(
@@ -263,6 +270,8 @@ public:
    * passed-in ipc_shared_ptr and all copies sharing its control block are invalidated —
    * dereferencing them calls std::terminate().
    *
+   * @throws std::bad_alloc if the kernel could not allocate a history entry.
+   * @throws std::system_error on other submission errors. Delivery may have occurred.
    * @param message Message obtained from borrow_loaned_message(). Must be moved in.
    */
   AGNOCAST_PUBLIC
@@ -283,8 +292,13 @@ public:
 
     decrement_borrowed_publisher_num();
 
-    const union ioctl_publish_msg_args publish_msg_args =
-      publish_core(this, topic_name_, id_, msg_virtual_address);
+    union ioctl_publish_msg_args publish_msg_args;
+    try {
+      publish_msg_args = publish_core(this, topic_name_, id_, msg_virtual_address);
+    } catch (const PublishRejected &) {
+      delete reinterpret_cast<MessageT *>(msg_virtual_address);
+      throw;
+    }
 
     for (uint32_t i = 0; i < publish_msg_args.ret_released_num; i++) {
       MessageT * release_ptr = reinterpret_cast<MessageT *>(publish_msg_args.ret_released_addrs[i]);
@@ -363,8 +377,13 @@ public:
 
     decrement_borrowed_publisher_num();
 
-    const union ioctl_publish_msg_args publish_msg_args =
-      publish_core(this, topic_name_, id_, msg_virtual_address);
+    union ioctl_publish_msg_args publish_msg_args;
+    try {
+      publish_msg_args = publish_core(this, topic_name_, id_, msg_virtual_address);
+    } catch (const PublishRejected &) {
+      deleter(reinterpret_cast<void *>(msg_virtual_address));
+      throw;
+    }
 
     for (uint32_t i = 0; i < publish_msg_args.ret_released_num; i++) {
       void * release_ptr = reinterpret_cast<void *>(publish_msg_args.ret_released_addrs[i]);

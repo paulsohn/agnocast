@@ -3,11 +3,21 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <cstdarg>
+
+thread_local int publish_error = 0;
 
 extern "C" int ioctl(int fd, unsigned long request, ...)
 {
+  using agnocast::ioctl_publish_msg_args;
   using agnocast::ioctl_receive_msg_args;
+
+  if (request == AGNOCAST_PUBLISH_MSG_CMD && publish_error != 0) {
+    errno = publish_error;
+    publish_error = 0;
+    return -1;
+  }
 
   va_list args;
   va_start(args, request);
