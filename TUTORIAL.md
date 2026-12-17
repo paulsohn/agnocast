@@ -290,6 +290,18 @@ and publication copies the message into the shared pool. A successful
 borrow alone does not establish zero-copy delivery. Byte Buffers have
 a separate transfer path.
 
+### Keep a received sample after removing its subscription
+
+A retained typed subscription loan keeps its reader alive. Removing the
+C++ subscription clears its arrival notification, but publishers can still
+count a match and the reader can still queue messages until the last loan
+is returned. A background reader also keeps its worker thread.
+
+Release cached loans before replacing subscriptions if the old readers
+must disappear immediately. For longer retention, copy the fields you
+need into application-owned storage. If a field is a shared Buffer view,
+copy its bytes to make the snapshot independent.
+
 ### Fill a byte Buffer through a publisher loan
 
 For a C++ image producer, borrow the message and fill its bytes directly.

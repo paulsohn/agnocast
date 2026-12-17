@@ -100,6 +100,18 @@ SubscriptionBase::SubscriptionBase(
 
 SubscriptionBase::~SubscriptionBase()
 {
+  try {
+    this->clear_on_new_message_callback();
+  } catch (const std::exception & exc) {
+    RCLCPP_ERROR(
+      rclcpp::get_logger("rclcpp"),
+      "Failed to clear on new message callback in destructor: %s",
+      exc.what());
+  } catch (...) {
+    RCLCPP_ERROR(
+      rclcpp::get_logger("rclcpp"),
+      "Failed to clear on new message callback in destructor");
+  }
   if (!use_intra_process_) {
     return;
   }
