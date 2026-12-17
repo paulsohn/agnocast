@@ -78,7 +78,7 @@ std::optional<GraphRecord> read_record(const fs::path & path)
   int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
   if (fd < 0) {
     if (errno == ENOENT) return std::nullopt;
-    throw std::runtime_error("cannot open native graph record");
+    throw std::system_error(errno, std::generic_category(), "cannot open native graph record");
   }
   struct stat st{};
   if (
@@ -388,8 +388,9 @@ void rmw_agnocast::GraphWatch::start(const rmw_node_t * node, rmw_guard_conditio
   worker = std::thread([this, guard, node] {
     pollfd fds[] = {{events, POLLIN, 0}, {stop, POLLIN, 0}};
     char buf[4096];
+    int retry_ms = -1;
     while (true) {
-      int ret = poll(fds, 2, -1);
+      int ret = poll(fds, 2, retry_ms);
       if (ret < 0 && errno == EINTR) continue;
       if (ret < 0 || stopping) return;
       if (fds[1].revents) {
@@ -398,6 +399,8 @@ void rmw_agnocast::GraphWatch::start(const rmw_node_t * node, rmw_guard_conditio
       }
       // Leave changes that arrive during the snapshot queued for the next iteration.
       const bool graph_changed = read(events, buf, sizeof(buf)) > 0;
+      const int previous_retry = retry_ms;
+      retry_ms = -1;
       try {
         std::vector<std::shared_ptr<Event>> live;
         {
@@ -415,7 +418,20 @@ void rmw_agnocast::GraphWatch::start(const rmw_node_t * node, rmw_guard_conditio
           std::map<std::string, std::vector<Peer>> peers;
           {
             auto & cache = *state(node->context)->graph_cache;
-            auto lock = lock_inventory(cache, node);
+            std::unique_lock<std::mutex> lock;
+            try {
+              lock = lock_inventory(cache, node);
+            } catch (const std::system_error & e) {
+              // The watch event was consumed. Recheck the inventory even
+              // if the graph stays idle after descriptor capacity returns.
+              if (e.code() != std::errc::too_many_files_open &&
+                  e.code() != std::errc::too_many_files_open_in_system)
+                throw;
+              retry_ms = previous_retry < 0 ? 50 : std::min(1000, previous_retry * 2);
+              if (previous_retry < 0) throw;
+              if (graph_changed) (void)rmw_trigger_guard_condition(guard);
+              continue;
+            }
             for (const auto & e : live) {
               auto [topic, inserted] = peers.try_emplace(e->name);
               if (!inserted) continue;
