@@ -8,6 +8,8 @@ import subprocess
 import sys
 import time
 
+from gateway_config import Route
+
 CONTROL = "/_rmw_agnocast/discovery_v2"
 INTERVAL = .5
 LEASE = 3.
@@ -174,10 +176,10 @@ def network_loop(node, channel, config, gateway, ready):
             if topic in active or now < retry.get(topic,0):
                 continue
             direction, cls, reliability = spec
-            words=[sys.executable, gateway, direction, cls, topic, topic, "--network-rmw",config["network_rmw"],
-                   "--heaphook",config["heaphook"], "--input-reliability",reliability,
-                   "--output-reliability",reliability, "--depth",str(config.get("qos",{}).get("depth",10)),
-                   "--parent-pid",str(os.getpid())]
+            route = Route(direction, cls, topic, topic, config["network_rmw"], Path(config["heaphook"]),
+                          depth=config.get("qos", {}).get("depth", Route.depth),
+                          input_reliability=reliability, output_reliability=reliability)
+            words = [sys.executable, gateway, *route.arguments(), "--parent-pid", str(os.getpid())]
             active[topic]=(spec,subprocess.Popen(words))
             print("discovered",direction,topic,cls,flush=True)
     node.create_timer(INTERVAL,reconcile)

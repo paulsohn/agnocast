@@ -24,12 +24,37 @@ class GatewayConfigTest(unittest.TestCase):
                 configured_routes({**config, **fields})
         self.assertEqual(configured_routes(dict(self.defaults, dynamic_discovery=True)), [])
 
+    def test_validate_defaults_even_without_fixed_routes(self):
+        for exports in ([], [{"topic": "/a", "qos": {"input_reliability": "reliable"}}]):
+            config = dict(self.defaults, dynamic_discovery=True, exports=exports)
+            for field in ("input_reliability", "output_reliability"):
+                for value in ("typo", None, []):
+                    with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, field):
+                        configured_routes(dict(config, qos={field: value}))
+            with self.assertRaisesRegex(ValueError, "network_rmw"):
+                configured_routes(dict(config, network_rmw="rmw_agnocast"))
+
+    def test_override_and_launch_arguments(self):
+        config = dict(self.defaults, dynamic_discovery=False,
+                      qos={"depth": 3, "input_reliability": "reliable"},
+                      exports=[{"topic": "/a", "always_on": True,
+                                "qos": {"depth": 5, "output_reliability": "best_effort"}}])
+        route, = configured_routes(config)
+        self.assertEqual(route.arguments(), [
+            "export", "?", "/a", "/a", "--network-rmw=rmw_zenoh_cpp", "--heaphook=/hook",
+            "--depth=5", "--input-reliability=reliable", "--output-reliability=best_effort",
+            "--always-on"])
+        for override in ({"depth": True}, {"output_reliability": "typo"}, {"depth": 0}):
+            config["exports"][0]["qos"] = override
+            with self.subTest(override=override), self.assertRaises(ValueError):
+                configured_routes(config)
+
     def test_route_directions(self):
         routes = configured_routes(dict(
             self.defaults, dynamic_discovery=False,
             exports=[{"topic": "/a", "remap_to": "/b"}],
             imports=[{"topic": "/c", "remap_from": "/d"}]))
-        self.assertEqual([route[:4] for route in routes],
+        self.assertEqual([route.arguments()[:4] for route in routes],
                          [["export", "?", "/a", "/b"], ["import", "?", "/d", "/c"]])
 
 

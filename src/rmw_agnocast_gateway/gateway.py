@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Forward ROS topics between rmw_agnocast and a network RMW using manual or automatic startup."""
-from gateway_config import configured_routes
+from gateway_config import CYCLONE, NETWORKS, RELIABILITIES, Route, configured_routes
 
 import argparse
 import ctypes
@@ -20,8 +20,6 @@ import time
 from contextlib import ExitStack
 
 NATIVE = "rmw_agnocast"
-CYCLONE = "rmw_cyclonedds_cpp"
-ZENOH = "rmw_zenoh_cpp"
 HEADER = struct.Struct("!I")
 MAX_BYTES = 64 * 1024 * 1024
 
@@ -365,7 +363,7 @@ def supervise(routes, address, automatic, discovery=None):
     # A healthy owner keeps it unlocked so conflicting launchers fail promptly.
     with phase_file.open("a") as phase, ExitStack() as cleanup:
         lock_before_start(phase, fcntl.LOCK_SH)
-        for args, _ in routes:
+        for args in routes:
             stacks = (NATIVE, args.network_rmw) if args.direction == "export" else (args.network_rmw, NATIVE)
             acquire_route(cleanup, zip(stacks, (args.source, args.destination)))
         if discovery:
@@ -388,7 +386,8 @@ def supervise(routes, address, automatic, discovery=None):
         signal.signal(signal.SIGINT, stopping)
         signal.signal(signal.SIGTERM, stopping)
         try:
-            for args, words in routes:
+            for args in routes:
+                words = args.arguments()
                 stacks = (NATIVE, args.network_rmw) if args.direction == "export" else (args.network_rmw, NATIVE)
                 pair = socket.socketpair()
                 ends.extend(pair)
@@ -460,20 +459,21 @@ if __name__ == "__main__":
     parser.add_argument("type", metavar="PACKAGE/msg/TYPE")
     parser.add_argument("source")
     parser.add_argument("destination")
-    parser.add_argument("--network-rmw", choices=(CYCLONE, ZENOH), required=True)
+    parser.add_argument("--network-rmw", choices=NETWORKS, required=True)
     parser.add_argument("--heaphook", type=Path, required=True)
-    parser.add_argument("--depth", type=int, default=10)
+    parser.add_argument("--depth", type=int, default=Route.depth)
     parser.add_argument("--always-on", action="store_true", help="arm export even without a network reader")
-    for side, default in (("input", "best_effort"), ("output", "reliable")):
-        parser.add_argument(f"--{side}-reliability", choices=("best_effort", "reliable"), default=default)
+    for side, default in (("input", Route.input_reliability), ("output", Route.output_reliability)):
+        parser.add_argument(f"--{side}-reliability", choices=RELIABILITIES, default=default)
     parser.add_argument("--endpoint", choices=("source", "destination"), help=argparse.SUPPRESS)
     parser.add_argument("--parent-pid", type=int, help=argparse.SUPPRESS)
     parser.add_argument("--automatic",action="store_true",help=argparse.SUPPRESS)
     words = sys.argv[1:]
     joining = words[:1] == ["--join"]
-    automatic = False
+    automatic = words[:1] == ["--automatic-group"]
+    parent_pid = None
     discovery = None
-    if joining or words[:1] == ["--config"]:
+    if joining or automatic or words[:1] == ["--config"]:
         if joining:
             config, domain = words[1:]
             os.environ["ROS_DOMAIN_ID"] = str(int(domain))
@@ -482,48 +482,46 @@ if __name__ == "__main__":
         else:
             parser.error("--config requires one route file")
         try:
-            deployment = json.loads(Path(config).read_text())
-            entries = configured_routes(deployment)
+            deployment = json.loads(config if automatic else Path(config).read_text())
+            routes = configured_routes(deployment)
             if deployment["dynamic_discovery"]:
                 discovery = {k: deployment[k] for k in ("heaphook","network_rmw","qos","discovery_namespace") if k in deployment}
-                discovery["fixed"] = sorted({name for entry in entries for name in entry[2:4]})
-                if discovery["network_rmw"] not in (CYCLONE, ZENOH):
-                    raise ValueError("unsupported discovery network RMW")
+                discovery["fixed"] = sorted({topic for r in routes for topic in (r.source, r.destination)})
                 discovery["heaphook"] = str(Path(discovery["heaphook"]).resolve(strict=True))
         except (OSError, ValueError) as exc:
-            parser.error(f"{config}: {exc}")
-    elif words[:1] == ["--automatic-group"]:
-        entries, discovery = json.loads(words[1])
-        automatic = True
+            label = "automatic deployment" if automatic else config
+            parser.error(f"{label}: {exc}")
     else:
-        entries = [words]
-    routes = []
-    sources, destinations = set(), set()
-    for entry in entries:
-        args = parser.parse_args(entry)
-        if args.depth < 1 or any(not t.startswith("/") for t in (args.source, args.destination)):
-            parser.error("use a positive depth and absolute topic names")
-        if entry is not words and (args.automatic or args.endpoint or args.parent_pid is not None):
-            parser.error("private endpoint arguments cannot be configured")
-        if args.endpoint:
-            run_endpoint(args, args.endpoint)
+        args = parser.parse_args(words)
+        fields = vars(args).copy()
+        parent_pid = fields.pop("parent_pid")
+        automatic = fields.pop("automatic")
+        endpoint = fields.pop("endpoint")
+        try:
+            routes = [Route(**fields)]
+        except ValueError as exc:
+            parser.error(str(exc))
+        if endpoint:
+            run_endpoint(args, endpoint)
             sys.exit(0)
+
+    sources, destinations = set(), set()
+    for args in routes:
         src, dst = ((NATIVE,args.source),(args.network_rmw,args.destination)) if args.direction == "export" else (
             (args.network_rmw,args.source),(NATIVE,args.destination))
         if dst in destinations or dst in sources or src in destinations:
             parser.error("conflicting route: a destination must be unique and cannot be another route's source")
         sources.add(src)
         destinations.add(dst)
-        routes.append((args,entry))
-    addresses = sorted(control_address(args) for args, _ in routes)
+    addresses = sorted(control_address(args) for args in routes)
     if discovery:
         addresses.append(json.dumps([discovery, os.getuid(), os.stat("/dev/shm").st_dev,
             os.getenv("ROS_DOMAIN_ID","0"), [os.getenv(k) for k in ("CYCLONEDDS_URI","ZENOH_SESSION_CONFIG_URI","ZENOH_CONFIG_OVERRIDE","ROS_AUTOMATIC_DISCOVERY_RANGE","ROS_STATIC_PEERS")]], sort_keys=True))
     address = addresses[0] if len(routes)==1 and not discovery else "\0agnocast-group-"+hashlib.sha256(
         json.dumps(addresses).encode()).hexdigest()
     if joining:
-        join(address,["--automatic-group",json.dumps([entries, discovery])])
+        join(address,["--automatic-group",json.dumps(deployment)])
     else:
-        if routes and args.parent_pid is not None:
-            follow_parent(args.parent_pid, signal.SIGTERM)
-        supervise(routes,address,automatic or bool(routes and args.automatic),discovery)
+        if parent_pid is not None:
+            follow_parent(parent_pid, signal.SIGTERM)
+        supervise(routes,address,automatic,discovery)

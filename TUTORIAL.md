@@ -473,6 +473,15 @@ The source tries one nonblocking write per sample when the channel is free. A wo
 
 For a JSON configuration, use the same format for one or more topics. Put the native-to-network topic names under `exports` and the network-to-native names under `imports` in one JSON file. Start with the installed example and edit the heap hook path for your host. Keep its required `"dynamic_discovery": false` for configured routes only. Set it to `true` on both native islands for additional matching topics. An ordinary network subscriber can trigger a route without installing Agnocast. Keep a configured export for topics a remote stock recorder should discover, including with `ros2 bag record -a`. An optional `discovery_namespace` limits the discovery scope. Use matching discovery namespaces on the participating gateways.
 
+Use the top-level `qos` object for fixed route defaults. Each export or import
+can override individual fields in its own `qos` object. For example,
+`"qos": {"depth": 5, "input_reliability": "reliable"}` changes the queue depth
+and input policy while keeping the output policy. Both reliability fields
+(`input_reliability` and `output_reliability`) accept only `reliable` or
+`best_effort`. Discovered routes use the top-level depth and follow the
+writer's reliability on both sides. The gateway validates all fields at
+startup, even when there are no fixed routes.
+
 If the local endpoint list exceeds 64 KiB when serialized, the gateway logs
 a pause and withdraws its discovered routes. Configured routes keep running.
 Discovery resumes automatically once the list fits again. Volatile samples
