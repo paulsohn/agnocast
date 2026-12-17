@@ -40,15 +40,20 @@ FinalJoin & final_join()
 void Context::ReaderRetirement::defer(Context * owner)
 {
   // The calling worker remains counted until its callback returns.
-  final_join().begin(false);
+  final_join().reserve_join();
   std::lock_guard lock(mutex);
   deferred = owner;
 }
 
-void Context::ReaderRetirement::begin(bool local)
+void Context::ReaderRetirement::begin_worker()
+{
+  reserve_join();
+  retiring_here = this;
+}
+
+void Context::ReaderRetirement::reserve_join()
 {
   std::lock_guard lock(mutex);
-  if (local) retiring_here = this;
   ++pending;
 }
 
@@ -133,8 +138,8 @@ void TransportReader::start()
     worker_->thread = std::thread([this] {
       run();
       if (worker_->retiring) {
-        // All admission frames have unwound. Move the thread handle out
-        // before deleting the reader, which also destroys this transport.
+        // run() has unwound. Deleting the reader also destroys this transport.
+        // Use only the saved locals afterward. complete() may delete the context.
         auto & retirement = reader_.context->retirement;
         auto self = std::move(worker_->thread);
         close(worker_->stop_fd);
@@ -151,7 +156,7 @@ void TransportReader::start()
 bool TransportReader::retire_from_worker()
 {
   if (worker_->thread.get_id() != std::this_thread::get_id()) return false;
-  reader_.context->retirement.begin();
+  reader_.context->retirement.begin_worker();
   worker_->retiring = true;
   return true;
 }

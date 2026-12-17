@@ -51,8 +51,10 @@ inline bool valid_ros_topic(const char * name)
 struct GraphCache;
 struct Context
 {
-  // A self-retiring worker needs another thread to join it. Each completed
-  // worker joins its predecessor. Context finalization joins the last one.
+  // When a notification releases the last reader handle, destroy_endpoint
+  // transfers deletion to the worker. Each worker joins its predecessor.
+  // An external finalizer joins the last worker. If a worker finalizes its
+  // own context, the last worker deletes it and hands its thread to FinalJoin.
   struct ReaderRetirement
   {
     std::mutex mutex;
@@ -61,10 +63,16 @@ struct Context
     std::thread last;
 
     Context * deferred{};
-    void begin(bool local = true);
+    /// Count this worker and mark it so drain() cannot wait for itself.
+    void begin_worker();
     void defer(Context * owner);
     void complete(std::thread worker);
+    /// Return false when the caller must defer context deletion.
     bool drain();
+
+  private:
+    /// Count a future join without changing the caller's context marker.
+    void reserve_join();
   } retirement;
   bool deferred_history{};
   std::shared_ptr<GraphCache> graph_cache;
