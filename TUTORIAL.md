@@ -290,6 +290,18 @@ and publication copies the message into the shared pool. A successful
 borrow alone does not establish zero-copy delivery. Byte Buffers have
 a separate transfer path.
 
+### Handle a publication error
+
+Catch publication exceptions at the application boundary. A kernel
+history allocation failure rejects the write before delivery. A later
+write can use the same publisher. A submitted loan is consumed even on
+failure, so borrow a fresh message for another attempt.
+
+If you see `IPC publication outcome unknown`, subscribers may already
+have received the message. Avoid automatic retries unless consumers
+can tolerate duplicates. Repeated failures can strand shared storage.
+Stop the affected workload and investigate before restarting it.
+
 ### Keep a received sample after removing its subscription
 
 A retained typed subscription loan keeps its reader alive. Removing the

@@ -89,9 +89,11 @@ ioctl_publish_msg_args TypeErasedPublisher::publish_core(uint64_t msg_virtual_ad
   publish_msg_args.msg_virtual_address = msg_virtual_address;
 
   if (ioctl(agnocast_fd, AGNOCAST_PUBLISH_MSG_CMD, &publish_msg_args) < 0) {
-    RCUTILS_LOG_ERROR_NAMED(logger, "AGNOCAST_PUBLISH_MSG_CMD failed: %s", strerror(errno));
-    close(agnocast_fd);
-    exit(EXIT_FAILURE);
+    const int error = errno;
+    // Only ENOMEM is handled as a known rejection. The result copy can fail
+    // after delivery, so other errors must not free or resubmit the payload.
+    if (error == ENOMEM) throw PublishRejected{};
+    throw std::system_error(error, std::generic_category(), "IPC publication outcome unknown");
   }
 
   tracepoint(agnocast, agnocast_publish, this, publish_msg_args.ret_entry_id);

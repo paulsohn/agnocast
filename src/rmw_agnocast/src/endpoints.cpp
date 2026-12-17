@@ -397,7 +397,13 @@ void Writer::send(agnocast::ipc_shared_ptr<void> && loan)
     if (duration < INT64_MAX - now) header.expiry = now + duration;
   }
   std::memcpy(static_cast<char *>(loan.get()) + wire_size(), &header, sizeof(header));
-  publisher.publish(std::move(loan), [this](void * p) { destroy(p); });
+  try {
+    publisher.publish(std::move(loan), [this](void * p) { destroy(p); });
+  } catch (const agnocast::PublishRejected &) {
+    // The send lock still protects both numbering and KEEP_ALL accounting.
+    --sequence;
+    throw;
+  }
   if (deadline) deadline->sample();
 }
 

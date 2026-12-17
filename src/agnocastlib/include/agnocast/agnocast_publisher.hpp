@@ -7,6 +7,12 @@ namespace agnocast
 /// Enter shared allocation mode on this thread until the loan is resolved.
 void increment_borrowed_publisher_num();
 
+/// The pilot driver rejected the payload before inserting its history entry.
+struct PublishRejected : std::bad_alloc
+{
+  const char * what() const noexcept override { return "IPC publisher cannot allocate history"; }
+};
+
 /// Own one kernel publisher. The RMW supplies the destructor for each payload type.
 class TypeErasedPublisher final
 {
@@ -65,7 +71,13 @@ public:
 
     decrement_borrowed_publisher_num();
 
-    const auto publish_msg_args = publish_core(msg_virtual_address);
+    ioctl_publish_msg_args publish_msg_args;
+    try {
+      publish_msg_args = publish_core(msg_virtual_address);
+    } catch (const PublishRejected &) {
+      deleter(reinterpret_cast<void *>(msg_virtual_address));
+      throw;
+    }
 
     for (uint32_t i = 0; i < publish_msg_args.ret_released_num; i++) {
       void * release_ptr = reinterpret_cast<void *>(publish_msg_args.ret_released_addrs[i]);
