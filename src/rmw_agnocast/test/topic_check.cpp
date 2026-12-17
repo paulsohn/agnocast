@@ -1,6 +1,7 @@
 #include <rclcpp/rclcpp.hpp>
 
 #include <std_msgs/msg/string.hpp>
+#include <std_msgs/msg/u_int64.hpp>
 
 #include <filesystem>
 #include <fstream>
@@ -93,8 +94,26 @@ int main(int argc, char ** argv)
       } else if (std::getenv("CHECK_NATIVE_LOAN")) {
         if (!pub->can_loan_messages()) return 4;
         auto loan = pub->borrow_loaned_message();
-        loan.get().data = payload;
-        pub->publish(std::move(loan));
+        if (std::string(std::getenv("CHECK_NATIVE_LOAN")) == "topic_handoff") {
+          auto fixed = node->create_publisher<std_msgs::msg::UInt64>(
+            std::string(argv[2]) + "/fixed", 4);
+          if (!fixed->can_loan_messages()) return 4;
+          // Both published and abandoned loans must finish on the worker. The
+          // reader in another process checks the worker's heap-backed string.
+          std::thread worker([&, send = std::move(loan), cancel = pub->borrow_loaned_message(),
+                              number = fixed->borrow_loaned_message(),
+                              unused = fixed->borrow_loaned_message()]() mutable {
+            cancel.get().data = payload;
+            unused.get().data = 1;
+            fixed->publish(std::move(number));
+            send.get().data = payload;
+            pub->publish(std::move(send));
+          });
+          worker.join();
+        } else {
+          loan.get().data = payload;
+          pub->publish(std::move(loan));
+        }
       } else {
         std_msgs::msg::String msg;
         msg.data = payload;

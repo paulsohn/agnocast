@@ -74,8 +74,8 @@ def run(probe, case, library_dir):
             check(reader)
             return 0
         if case.startswith("topic_"):
-            if case == "topic_loan":
-                env.update(CHECK_NATIVE_LOAN="1", ROS_DISABLE_LOANED_MESSAGES="0")
+            if case in ("topic_loan", "topic_handoff"):
+                env.update(CHECK_NATIVE_LOAN=case, ROS_DISABLE_LOANED_MESSAGES="0")
             elif case == "topic_batch":
                 env["CHECK_BATCH"] = "1"
             if case == "topic_domain":

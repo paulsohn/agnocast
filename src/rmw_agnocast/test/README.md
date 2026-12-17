@@ -1,6 +1,6 @@
 # RMW contract tests
 
-Use a Lyrical workspace with the patched rclcpp, agnocast_buffer and the matching agnocastlib.
+Use a Lyrical workspace with the patched rcl and rclcpp, agnocast_buffer and the matching agnocastlib.
 The tests use the real driver and heap hook. Choose an unused ROS domain
 because some cases check exact endpoint counts. The domain isolation test
 also uses the next domain modulo 101.
@@ -35,6 +35,12 @@ its own server. The deadline test counts C++ allocations inside its own
 executable. The reader failure probe uses private reader state to inject
 exceptions without adding fault switches to the middleware.
 
+The `topic_handoff` test moves fixed-size and String publisher loans to
+a worker for publication and cancellation. A separate process checks the
+long string allocated on the worker. Fixed-size loans use pool storage
+directly. Dynamic typed loans use local storage until publish copies the
+message into the pool. Byte Buffer loans have a separate transfer path.
+
 The `poll_default` test checks direct reception, descriptor lifetime and
 mixed wakeups. The `poll_events` test hands a queued message to an event
 executor, then moves the same subscription to a single-threaded executor.
@@ -52,6 +58,8 @@ alone by adding `-R '^buffer_'` to the CTest arguments. Use
 
 - `buffer_roundtrip` checks CPU copies, warm vector transfer, resizing,
   swapped loans, concurrent publication, cancellation and history rejection.
+  It also replaces a backend whose deleter triggers a guard condition during
+  single and batch reads.
 - `buffer_loan_ipc` checks warm image addresses in a second process and
   keeps a view alive through history eviction and publisher exit.
 - `buffer_loan_disabled` repeats delivery with rclcpp's local allocator.

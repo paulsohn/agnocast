@@ -121,6 +121,21 @@ bool has_buffer(const MessageMembers & m)
   return false;
 }
 
+/// Only inline fields can be filled without the borrowing thread's pool allocator.
+bool has_inline_storage(const MessageMembers & members)
+{
+  for (size_t i = 0; i < members.member_count_; ++i) {
+    const auto & f = members.members_[i];
+    if (f.is_rosidl_buffer_ || (f.is_array_ && (!f.array_size_ || f.is_upper_bound_)) ||
+        f.type_id_ == ROS_TYPE_STRING || f.type_id_ == ROS_TYPE_WSTRING)
+      return false;
+    if (f.type_id_ == ROS_TYPE_MESSAGE &&
+        !has_inline_storage(*static_cast<const MessageMembers *>(f.members_->data)))
+      return false;
+  }
+  return true;
+}
+
 }  // namespace
 
 void resolve_defaults(rmw_qos_profile_t & qos)
@@ -285,7 +300,7 @@ agnocast::ipc_shared_ptr<void> Writer::borrow()
   return loan;
 }
 
-void BufferLoan::reserve(rosidl::Buffer<uint8_t> & buffer, size_t requested, size_t available)
+void LocalPublisherLoan::reserve(rosidl::Buffer<uint8_t> & buffer, size_t requested, size_t available)
 {
   if (!requested || requested > available || !buffer.empty() || buffer.capacity()) return;
   // Only the vector allocation enters the shared pool. The application may
@@ -310,7 +325,7 @@ void BufferLoan::reserve(rosidl::Buffer<uint8_t> & buffer, size_t requested, siz
   capacity = buffer.capacity();
 }
 
-bool BufferLoan::can_transfer(rosidl::Buffer<uint8_t> & buffer) const
+bool LocalPublisherLoan::can_transfer(rosidl::Buffer<uint8_t> & buffer) const
 {
   // A retained frame owns the vector capacity for its whole lifetime. Copy
   // after a steep size drop to keep that capacity within twice the payload.
@@ -517,7 +532,10 @@ public:
 
 Writer::~Writer()
 {
-  for (auto & entry : borrowed) cancel(std::move(entry.second));
+  for (auto & entry : borrowed) {
+    agnocast::increment_borrowed_publisher_num();
+    cancel(std::move(entry.second));
+  }
   if (!retirement.empty() && publisher.remove_and_release([this](void * p) { destroy(p); })) {
     try {
       HistoryReturns::instance().add(*this);
@@ -556,6 +574,7 @@ Writer::Writer(
       }
     }
   }
+  fixed_loan = !library && typed_wire() && has_inline_storage(*members);
   handle = {id, this, topic.c_str(), options, !library && (typed_wire() || buffer_offset)};
 }
 

@@ -572,26 +572,34 @@ rmw_ret_t rmw_borrow_loaned_message(
   if (!p->can_loan_messages) return RMW_RET_UNSUPPORTED;
   std::lock_guard lock(w.mutex);
   try {
-    if (w.buffer_offset) {
-      auto loan = std::make_unique<BufferLoan>(*w.members);
+    if (!w.fixed_loan) {
+      auto loan = std::make_unique<LocalPublisherLoan>(*w.members);
       auto * ptr = loan->message.get();
-      auto & buffer = w.loan_buffer(ptr);
-      loan->reserve(buffer, w.next_capacity, Writer::reservation_budget - w.reserved_bytes);
-      auto entry = w.buffer_loans.emplace(ptr, std::move(loan));
+      if (w.buffer_offset) {
+        loan->reserve(
+          w.loan_buffer(ptr), w.next_capacity, Writer::reservation_budget - w.reserved_bytes);
+      }
+      auto entry = w.local_loans.emplace(ptr, std::move(loan));
       w.reserved_bytes += entry.first->second->capacity;
       *msg = ptr;
       return RMW_RET_OK;
     }
     auto loan = w.borrow();
     void * ptr = loan.get();
+    // End the transport's thread-local allocation scope before handing out the pointer.
+    agnocast::decrement_borrowed_publisher_num();
     try {
       w.borrowed.try_emplace(ptr, std::move(loan));
     } catch (...) {
+      agnocast::increment_borrowed_publisher_num();
       w.cancel(std::move(loan));
       throw;
     }
     *msg = ptr;
     return RMW_RET_OK;
+  } catch (const std::bad_alloc & e) {
+    RMW_SET_ERROR_MSG(e.what());
+    return RMW_RET_BAD_ALLOC;
   } catch (const std::exception & e) {
     RMW_SET_ERROR_MSG(e.what());
     return RMW_RET_ERROR;
@@ -605,13 +613,16 @@ static rmw_ret_t finish_loan(const rmw_publisher_t * p, void * msg, bool publish
   if (!msg) return RMW_RET_INVALID_ARGUMENT;
   auto & w = *static_cast<Writer *>(p->data);
   std::unique_lock lock(w.mutex);
-  if (w.buffer_offset) {
-    auto entry = w.buffer_loans.extract(msg);
+  if (!w.fixed_loan) {
+    auto entry = w.local_loans.extract(msg);
     if (!entry) return RMW_RET_INVALID_ARGUMENT;
     lock.unlock();
     // Backend conversions and destruction can call application code. Keep the
     // reservation charged, but release the map lock before invoking either.
     auto & loan = entry.mapped();
+    // Dynamic members can be allocated on any thread. Copy them into one
+    // transport loan entirely on the publishing thread.
+    if (!w.buffer_offset) return publish ? rmw_publish(p, msg, nullptr) : RMW_RET_OK;
     const auto capacity = loan->capacity;
     size_t size{};
     rmw_ret_t ret = RMW_RET_OK;
@@ -642,6 +653,8 @@ static rmw_ret_t finish_loan(const rmw_publisher_t * p, void * msg, bool publish
   if (it == w.borrowed.end()) return RMW_RET_INVALID_ARGUMENT;
   // Publishing transfers ownership even when admission fails.
   auto loan = w.borrowed.extract(it);
+  // Both send and cancel close this scope on the completing thread.
+  agnocast::increment_borrowed_publisher_num();
   try {
     if (publish)
       w.send(std::move(loan.mapped()));
