@@ -135,6 +135,8 @@ def run(probe, case, library_dir):
         elif case.startswith(("direct_", "background_")):
             if case.startswith("direct_"):
                 env["AGNOCAST_RMW_POLL_TOPIC"] = "/failure"
+            if case.startswith("direct_wait_"):
+                env["CHECK_WAIT_FIRST"] = "1"
             if case.endswith("_bad_alloc"):
                 env["FAIL_ALLOC"] = "1"
             check(start())

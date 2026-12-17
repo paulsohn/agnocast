@@ -168,7 +168,6 @@ bool rmw_agnocast::acquire_routes(void * sub, const pollfd * descriptors, size_t
     if (reader.worker_only) return false;
     return reader.transport.acquire_ready(descriptors, count, !reader.direct);
   } catch (...) {
-    if (reader.direct) throw;
     reader.fail(std::current_exception());
     return true;
   }

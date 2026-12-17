@@ -32,7 +32,7 @@ int main(int argc, char ** argv)
   Msg msg;
   bool taken = true;
   pub->publish(msg);
-  if (direct) {
+  if (direct && !std::getenv("CHECK_WAIT_FIRST")) {
     if (rmw_take(raw, &msg, &taken, nullptr) != expected || taken) return 3;
     rmw_reset_error();
   }
@@ -41,6 +41,11 @@ int main(int argc, char ** argv)
   rmw_time_t limit{2, 0};
   if (rmw_wait(&subs, nullptr, nullptr, nullptr, nullptr, set, &limit) != RMW_RET_OK || !slot)
     return 4;
+  // A failed reader stays ready without another publication.
+  rmw_time_t immediate{};
+  slot = raw->data;
+  if (rmw_wait(&subs, nullptr, nullptr, nullptr, nullptr, set, &immediate) != RMW_RET_OK || !slot)
+    return 12;
   taken = true;
   if (rmw_take(raw, &msg, &taken, nullptr) != expected || taken) return 5;
   std::cout << "typed " << rmw_get_error_string().str << std::endl;
@@ -63,7 +68,6 @@ int main(int argc, char ** argv)
   sub = node->create_subscription<Msg>("/failure", 4, [](const Msg &) {});
   raw = rcl_subscription_get_rmw_handle(sub->get_subscription_handle().get());
   slot = raw->data;
-  rmw_time_t immediate{};
   if (rmw_wait(&subs, nullptr, nullptr, nullptr, nullptr, set, &immediate) != RMW_RET_TIMEOUT)
     return 8;
   slot = raw->data;
