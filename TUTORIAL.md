@@ -482,6 +482,13 @@ and input policy while keeping the output policy. Both reliability fields
 writer's reliability on both sides. The gateway validates all fields at
 startup, even when there are no fixed routes.
 
+Discovery matches visible volatile topics with the same name, type and
+type hash. It requires compatible reliability and a single forwarding
+direction. A best-effort publisher cannot satisfy a reliable reader.
+The gateway skips hidden topics, `/rosout` and `/parameter_events`.
+Configured routes take precedence. For remapping or an ambiguous direction,
+declare the route explicitly.
+
 If the local endpoint list exceeds 64 KiB when serialized, the gateway logs
 a pause and withdraws its discovered routes. Configured routes keep running.
 Discovery resumes automatically once the list fits again. Volatile samples
@@ -523,6 +530,22 @@ Automatic startup locates the installed gateway through the sourced ROS package 
 | Network peer or network-side recorder | Select the configured network RMW in this terminal, for example `RMW_IMPLEMENTATION=rmw_zenoh_cpp` for the Zenoh example. Use the usual peer or router configuration for that middleware. |
 
 The gateway launches a separate ROS process for each side of a route and sets each worker’s RMW explicitly. For an export, the Agnocast worker subscribes locally and the network worker publishes. An import reverses those roles. The gateway supplies the configured heap hook to the Agnocast worker only. Setting `RMW_IMPLEMENTATION` in the gateway terminal does not override `network_rmw`.
+
+**What happens if the gateway stops?**
+
+Local communication can continue. Forwarding pauses, and the gateway
+does not replay volatile samples missed during the outage.
+
+- If you started the gateway manually, rerun the same command. An application
+  that joins a manually started gateway leaves restart responsibility with you.
+- For an automatically started gateway, each ROS context has three recovery
+  attempts over its lifetime. A successful rejoin uses one attempt. If you see
+  `gateway recovery exhausted three attempts in this context`, check the
+  gateway logs and configuration, then restart the application to create a
+  fresh context or start the gateway manually.
+
+After recovery, verify delivery from the receiving side with the listener
+from this step. A local publisher can keep running throughout the outage.
 
 **Do I need a different gateway for each network RMW?**
 
