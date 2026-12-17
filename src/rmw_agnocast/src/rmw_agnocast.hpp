@@ -51,6 +51,21 @@ inline bool valid_ros_topic(const char * name)
 struct GraphCache;
 struct Context
 {
+  // A self-retiring worker needs another thread to join it. Each completed
+  // worker joins its predecessor. Context finalization joins the last one.
+  struct ReaderRetirement
+  {
+    std::mutex mutex;
+    std::condition_variable changed;
+    size_t pending{};
+    std::thread last;
+
+    Context * deferred{};
+    void begin(bool local = true);
+    void defer(Context * owner);
+    void complete(std::thread worker);
+    bool drain();
+  } retirement;
   bool deferred_history{};
   std::shared_ptr<GraphCache> graph_cache;
   std::mutex mutex;

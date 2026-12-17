@@ -41,6 +41,8 @@ public:
   void start();
   /// Join the worker before the reader's queue and callbacks are destroyed.
   void stop();
+  /// If destruction came from our notification, let the worker own final cleanup.
+  bool retire_from_worker();
   /// Return the registrations and loan needed by a Buffer view that can outlive its reader.
   std::shared_ptr<ViewOwner> retain(const Loan & sample) const;
   /// Sum native publisher counts for internal RPC routes.

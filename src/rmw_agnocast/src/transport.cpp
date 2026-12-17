@@ -2,11 +2,90 @@
 
 #include <agnocast/agnocast_subscription.hpp>
 
+#include <dlfcn.h>
 #include <sys/eventfd.h>
 #include <unistd.h>
 
 #include <system_error>
 #include <thread>
+
+namespace rmw_agnocast
+{
+namespace
+{
+thread_local Context::ReaderRetirement * retiring_here = nullptr;
+
+// Only contexts finalized by their own worker need a process-level join.
+struct FinalJoin : Context::ReaderRetirement
+{
+  FinalJoin()
+  {
+    static const char anchor{};
+    Dl_info info{};
+    if (!dladdr(&anchor, &info)) throw std::runtime_error("cannot locate reader library");
+    auto * handle = dlopen(info.dli_fname, RTLD_LAZY | RTLD_NOLOAD | RTLD_NODELETE);
+    if (!handle) throw std::runtime_error("cannot retain reader library");
+    dlclose(handle);
+  }
+  ~FinalJoin() { drain(); }
+};
+
+FinalJoin & final_join()
+{
+  static FinalJoin slot;
+  return slot;
+}
+}
+
+void Context::ReaderRetirement::defer(Context * owner)
+{
+  // The calling worker remains counted until its callback returns.
+  final_join().begin(false);
+  std::lock_guard lock(mutex);
+  deferred = owner;
+}
+
+void Context::ReaderRetirement::begin(bool local)
+{
+  std::lock_guard lock(mutex);
+  if (local) retiring_here = this;
+  ++pending;
+}
+
+void Context::ReaderRetirement::complete(std::thread worker)
+{
+  Context * owner{};
+  std::thread final_worker;
+  {
+    std::lock_guard lock(mutex);
+    last.swap(worker);
+    if (--pending == 0) {
+      if (deferred) {
+        owner = deferred;
+        final_worker.swap(last);
+      } else {
+        changed.notify_one();
+      }
+    }
+  }
+  // The predecessor has already finished deleting its reader.
+  if (worker.joinable()) worker.join();
+  if (owner) {
+    delete owner;
+    final_join().complete(std::move(final_worker));
+  }
+}
+
+bool Context::ReaderRetirement::drain()
+{
+  if (retiring_here == this) return false;
+  std::unique_lock lock(mutex);
+  changed.wait(lock, [this] { return pending == 0; });
+  lock.unlock();
+  if (last.joinable()) last.join();
+  return true;
+}
+}  // namespace rmw_agnocast
 
 namespace rmw_agnocast::endpoints
 {
@@ -28,6 +107,8 @@ struct TransportReader::Worker
   std::mutex acquire_mutex;
   int stop_fd = -1;
   std::thread thread;
+  // Only the worker can request retirement, while it owns admission.
+  bool retiring = false;
 };
 
 TransportReader::TransportReader(Reader & reader)
@@ -49,11 +130,30 @@ void TransportReader::start()
   if (worker_->stop_fd < 0)
     throw std::system_error(errno, std::generic_category(), "create IPC stop descriptor");
   try {
-    worker_->thread = std::thread(&TransportReader::run, this);
+    worker_->thread = std::thread([this] {
+      run();
+      if (worker_->retiring) {
+        // All admission frames have unwound. Move the thread handle out
+        // before deleting the reader, which also destroys this transport.
+        auto & retirement = reader_.context->retirement;
+        auto self = std::move(worker_->thread);
+        close(worker_->stop_fd);
+        delete &reader_;
+        retirement.complete(std::move(self));
+      }
+    });
   } catch (...) {
     close(worker_->stop_fd);
     throw;
   }
+}
+
+bool TransportReader::retire_from_worker()
+{
+  if (worker_->thread.get_id() != std::this_thread::get_id()) return false;
+  reader_.context->retirement.begin();
+  worker_->retiring = true;
+  return true;
 }
 
 void TransportReader::run() try {
@@ -68,9 +168,10 @@ void TransportReader::run() try {
     // Check shutdown first, even when a busy route is continuously readable.
     if (descriptors.back().revents) return;
     acquire_ready(descriptors.data(), descriptors.size() - 1);
+    if (worker_->retiring) return;
   }
 } catch (...) {
-  reader_.fail(std::current_exception());
+  if (!worker_->retiring) reader_.fail(std::current_exception());
 }
 
 void TransportReader::stop()
@@ -114,7 +215,11 @@ bool TransportReader::drain(const pollfd * descriptors, bool opportunistic)
   const auto & routes = registrations_->routes;
   for (size_t i = 0; i < routes.size(); ++i) {
     if (!descriptors || (descriptors[i].revents & POLLIN))
-      routes[i]->receive([this](Loan sample) { reader_.admit(std::move(sample)); });
+      routes[i]->receive([this](Loan sample) {
+        // Release the rest of an already granted batch without calling the retired reader.
+        if (!worker_->retiring) reader_.admit(std::move(sample));
+      });
+    if (worker_->retiring) break;
   }
   return true;
 }

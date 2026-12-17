@@ -129,6 +129,10 @@ def run(probe, case, library_dir):
                 env["ROS_DISABLE_LOANED_MESSAGES"] = "0"
                 env["RMW_AGNOCAST_TRANSIENT_HISTORY_LIMIT"] = "1"
             check(start(name))
+        elif case in ("retirement", "retirement_direct"):
+            if case == "retirement_direct":
+                env["AGNOCAST_RMW_POLL_TOPIC"] = name
+            check(start(name))
         elif case.startswith("poll_"):
             env["AGNOCAST_RMW_POLL_TOPIC"] = name
             check(start("events") if case == "poll_events" else start())

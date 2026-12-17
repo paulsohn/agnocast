@@ -174,7 +174,16 @@ rmw_ret_t rmw_context_fini(rmw_context_t * ctx)
   if (auto ret = check_initialized_handle(ctx); ret != RMW_RET_OK) return ret;
   auto s = state(ctx);
   if (!s || !s->stopped) return RMW_RET_INVALID_ARGUMENT;
-  delete s;
+  try {
+    if (s->retirement.drain()) {
+      delete s;
+    } else {
+      s->retirement.defer(s);
+    }
+  } catch (const std::exception & e) {
+    RMW_SET_ERROR_MSG(e.what());
+    return RMW_RET_ERROR;
+  }
   auto ret = rmw_init_options_fini(&ctx->options);
   *ctx = {};
   return ret;

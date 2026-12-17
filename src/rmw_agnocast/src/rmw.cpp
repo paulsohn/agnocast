@@ -312,6 +312,9 @@ rmw_ret_t destroy_endpoint(rmw_node_t * node, Handle * handle)
     RMW_SET_ERROR_MSG("node does not own this endpoint");
     return RMW_RET_INVALID_ARGUMENT;
   }
+  if constexpr (std::is_same_v<Native, Reader>) {
+    if (endpoint->transport.retire_from_worker()) return RMW_RET_OK;
+  }
   delete endpoint;
   return RMW_RET_OK;
 }

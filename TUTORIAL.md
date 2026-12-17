@@ -535,6 +535,23 @@ Ordinary topic endpoints support automatic liveliness with a default or infinite
 
 Five low-level calls return `RMW_RET_UNSUPPORTED` in both this middleware and the Lyrical Cyclone DDS build used for the rehearsal. They are the DynamicData calls `rmw_take_dynamic_message`, `rmw_take_dynamic_message_with_info` and `rmw_serialization_support_init`, and the publisher preallocation calls `rmw_init_publisher_allocation` and `rmw_fini_publisher_allocation`. Ordinary typed subscriptions, serialized rosbag2 recording, and gateway discovery using installed message types work independently of these calls.
 
+#### Shutting down with work in flight
+
+Keep the service alive while clients still need their replies. Sending a reply
+can succeed before the client middleware acquires it. Destroying the service
+in that interval can discard the reply, even with reliable QoS. For a one-shot
+service, have the client signal completion before stopping the server. A fixed
+sleep cannot guarantee delivery. Give the client a timeout and check whether
+the operation already ran before retrying it.
+
+If you register low-level message notifications, return promptly. Releasing
+the last subscription owner can destroy its stored callback and captures.
+Keep any state needed afterwards outside the subscription. Prefer finalizing
+the context on an application thread. If the receiving worker releases the
+last context owner itself, cleanup finishes after the callback returns and
+the middleware library stays loaded until process exit. Keep application
+plugins loaded until their callbacks have finished.
+
 ## 9. Check your migration and roll back
 
 To return the example to Cyclone, stop the native processes and any manually started gateway. Open fresh shells, source the same Lyrical, middleware and application overlays, and run the same executables.
