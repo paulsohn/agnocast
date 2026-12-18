@@ -1,3 +1,4 @@
+#include "agnocast/ipc_endpoints.hpp"
 #include "agnocast/agnocast_publisher.hpp"
 
 #include "agnocast/bridge/agnocast_bridge_node.hpp"
@@ -18,38 +19,6 @@
 namespace agnocast
 {
 
-// Keep the initial-exec TLS model here: it avoids the following infinite recursion that causes a
-// SIGSEGV:
-// 1. heaphook malloc() is called.
-// 2. agnocast_get_borrowed_publisher_num() is called and accesses a thread_local variable.
-// 3. __tls_get_addr() is called to resolve the address.
-// 4. _dl_resize_dtv() is called to resize the DTV region. This occurs when new .so libraries are
-//    loaded via dlopen() and the number of managed TLS variables increases.
-// 5. _dl_resize_dtv() calls malloc(), which loops back to step 1.
-__attribute__((tls_model("initial-exec"))) thread_local uint32_t borrowed_publisher_num = 0;
-
-extern "C" uint32_t agnocast_get_borrowed_publisher_num()
-{
-  return borrowed_publisher_num;
-}
-
-void increment_borrowed_publisher_num()
-{
-  borrowed_publisher_num++;
-}
-
-void decrement_borrowed_publisher_num()
-{
-  if (borrowed_publisher_num == 0) {
-    RCLCPP_ERROR(
-      logger,
-      "The number of publish() called exceeds the number of borrow_loaned_message() called.");
-    close(agnocast_fd);
-    exit(EXIT_FAILURE);
-  }
-  borrowed_publisher_num--;
-}
-
 topic_local_id_t initialize_publisher(
   const std::string & topic_name, const std::string & node_name, const rclcpp::QoS & qos,
   const bool is_bridge, const std::string & type_name)
@@ -64,12 +33,9 @@ topic_local_id_t initialize_publisher(
   }
 
   union ioctl_add_publisher_args pub_args = {};
-  pub_args.topic_name = {topic_name.c_str(), topic_name.size()};
-  pub_args.node_name = {node_name.c_str(), node_name.size()};
-  pub_args.qos_depth = qos.depth();
-  pub_args.qos_is_transient_local = qos.durability() == rclcpp::DurabilityPolicy::TransientLocal;
-  pub_args.is_bridge = is_bridge;
-  if (ioctl(agnocast_fd, AGNOCAST_ADD_PUBLISHER_CMD, &pub_args) < 0) {
+  if (ipc::add_publisher(
+        pub_args, topic_name, node_name, qos.depth(),
+        qos.durability() == rclcpp::DurabilityPolicy::TransientLocal, is_bridge) < 0) {
     RCLCPP_ERROR(logger, "AGNOCAST_ADD_PUBLISHER_CMD failed: %s", strerror(errno));
     close(agnocast_fd);
     exit(EXIT_FAILURE);
@@ -83,11 +49,7 @@ union ioctl_publish_msg_args publish_core(
   const topic_local_id_t publisher_id, const uint64_t msg_virtual_address)
 {
   union ioctl_publish_msg_args publish_msg_args = {};
-  publish_msg_args.topic_name = {topic_name.c_str(), topic_name.size()};
-  publish_msg_args.publisher_id = publisher_id;
-  publish_msg_args.msg_virtual_address = msg_virtual_address;
-
-  if (ioctl(agnocast_fd, AGNOCAST_PUBLISH_MSG_CMD, &publish_msg_args) < 0) {
+  if (ipc::publish(publish_msg_args, topic_name, publisher_id, msg_virtual_address) < 0) {
     RCLCPP_ERROR(logger, "AGNOCAST_PUBLISH_MSG_CMD failed: %s", strerror(errno));
     close(agnocast_fd);
     exit(EXIT_FAILURE);

@@ -121,7 +121,7 @@ class VersionVerb(VerbExtension):
             return '(not available - ioctl wrapper is outdated or not installed)'
 
     def _get_agnocastlib_version(self):
-        lib_path = _get_lib_path('agnocastlib', 'libagnocast.so')
+        lib_path = _get_lib_path('agnocast_transport', 'libagnocast.so')
         if lib_path is None:
             return '(not available - library not found)'
         try:

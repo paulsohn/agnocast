@@ -29,6 +29,7 @@
   <depend>rclcpp_components</depend>
   <depend>rcpputils</depend>
   <depend>rmw</depend>
+  <depend>agnocast_transport</depend>
   <depend>rosgraph_msgs</depend>
   <depend>rosidl_typesupport_introspection_cpp</depend>
   <!-- service_msgs does not exist before Iron. -->
