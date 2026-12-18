@@ -1,0 +1,47 @@
+TIMEFORMAT="child_cpu %U %S"
+time {
+case "$kind" in
+  export*|import*)
+    export AGNOCAST_BRIDGE_MODE=ON WORDS=${kind//[a-z]/}
+    bin=install/payload_matrix/bin/rtt_topic
+    native=(env LD_PRELOAD="$AGNOCAST_HOOK" NATIVE=1)
+    if [[ $kind == export* ]];then rx=();tx=("${native[@]}");else tx=();rx=("${native[@]}");fi
+    timeout -k 2 18 "${rx[@]}" "$bin" &
+    sub=$!
+    trap 'kill -INT "$sub" 2>/dev/null || true' EXIT
+    sleep .5
+    SEND=1 timeout -k 2 18 "${tx[@]}" "$bin"
+    wait "$sub"
+    trap - EXIT
+    ;;
+  preflight) bash preflight ;;
+  micro) python3 micro.py native "$n" ;;
+  single*|cie*)
+    export RESULT=/ws/out/$kind-$n PERIOD=$((1000/${kind//[a-z]/}))
+    python3 compose.py native --executor "${kind//[0-9]/}" --frames "$frames" --cases separate ipc fanout mixed
+    ;;
+  straight*|branched*)
+    args=()
+    if [[ $kind == branched* ]];then args+=(--branched);fi
+    python3 crop.py agnocast out/$kind-$n.csv --period-ms "$((1000/${kind//[a-z]/}))" --resources out/$kind-$n-cpu.csv "${args[@]}"
+    ;;
+  nominal|double|regions|jitter|fast)
+    export SYNC_SHORT_WAIT=1 ENABLE_AGNOCAST=0
+    if [[ $kind == double || $kind == fast ]];then export SYNC_DOUBLE_RATE=1;fi
+    if [[ $kind == regions || $kind == jitter || $kind == fast ]];then export SYNC_REGIONS=1;fi
+    if [[ $kind == jitter ]];then export SYNC_TOP_JITTER=1;fi
+    dir=$(mktemp -d)
+    export ROS_LOG_DIR=$dir/log
+    ros2 launch universe_sync_benchmark three_lidar.launch.py mode:=native fixture_directory:="$dir"
+    ;;
+  service|bridge)
+    if [[ $kind == bridge ]];then export AGNOCAST_BRIDGE_MODE=ON;fi
+    bin=install/payload_matrix/bin
+    LD_PRELOAD=$AGNOCAST_HOOK "$bin/rtt_server" &
+    server=$!
+    trap 'kill -INT $server 2>/dev/null || true;wait $server || true' EXIT
+    sleep .7
+    if [[ $kind == bridge ]];then BRIDGED=1 "$bin/rtt_client";else LD_PRELOAD=$AGNOCAST_HOOK "$bin/rtt_client";fi
+    ;;
+esac
+}

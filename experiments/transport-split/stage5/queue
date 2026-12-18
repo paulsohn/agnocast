@@ -1,0 +1,11 @@
+set -eo pipefail
+cd "$(dirname "$0")"
+cmp <(head -3 A-check.log) <(head -3 B-check.log)
+for a in A B; do
+  grep -q 'rtt_server' "$a-check.log"
+  sha256sum ../$a/ws/install/{agnocastlib/lib/libagnocast*.so,rcl/lib/librcl.so,rclcpp/lib/librclcpp.so,universe_crop_benchmark/lib/*.so,universe_sync_benchmark/lib/*.so,payload_matrix/bin/*} > "$a.sha256"
+done
+bash matrix 0 >progress 2>&1
+if [[ -s failed ]];then cat failed;exit 1;fi
+bash matrix {1..8} >>progress 2>&1
+python3 report.py

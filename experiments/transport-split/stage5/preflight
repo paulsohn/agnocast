@@ -1,0 +1,8 @@
+set -e
+sha256sum /libagnocast_heaphook.so install/{rcl/lib/librcl.so,rclcpp/lib/librclcpp.so,agnocastlib/lib/libagnocast*.so}
+for app in install/payload_matrix/bin/native_* install/agnocast_components/lib/agnocast_components/agnocast_component_container{,_cie} install/universe_crop_benchmark/lib/universe_crop_benchmark/{endpoint,crop} install/universe_sync_benchmark/lib/universe_sync_benchmark/{sync_fixture,concatenate_and_time_sync_node} install/payload_matrix/bin/rtt_server;do
+  echo "$app"
+  deps=$(ldd "$app")
+  if grep -Eq 'not found|librmw_agnocast.so' <<< "$deps";then echo "$deps";exit 1;fi
+  for lib in ${EXPECTED//:/ };do if [[ $lib == "$AGNOCAST_HOOK" ]];then continue;fi; grep -F "$lib " <<< "$deps";done
+done

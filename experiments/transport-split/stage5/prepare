@@ -1,0 +1,8 @@
+set -eo pipefail
+cd "$(dirname "$0")"
+d=$(dirname "$PWD")
+for a in "$@";do
+  bash "$d/$a/launch" "$(cat extra)" >"$a-extra.log" 2>&1 || { grep -m3 'error:\|Error at' "$a-extra.log";exit 1; }
+  bash "$d/$a/launch" "$(cat env)
+bash preflight" >"$a-check.log" 2>&1 || { tail -8 "$a-check.log";exit 1; }
+done

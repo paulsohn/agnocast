@@ -1,0 +1,9 @@
+input=${2:-failed}
+output=${3:-retry-failures}
+while read -r label kind arm n;do
+  echo "$kind $n"
+done <"$input" |sort -u |while read -r kind n;do
+  order="A B"
+  if ((n%2==0));then order="B A";fi
+  for a in $order; do launch_case "$a" "$kind" "$((100+n))" || echo "failed $kind $a $((100+n))" >>"$output";done
+done

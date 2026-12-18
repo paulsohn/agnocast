@@ -1,0 +1,9 @@
+source install/local_setup.bash
+export ENABLE_AGNOCAST=1 RMW_IMPLEMENTATION=rmw_cyclonedds_cpp CC=clang-21 CXX=clang++-21 CMAKE_BUILD_PARALLEL_LEVEL=1 MAKEFLAGS=-j1 PYTHON_CPU_COUNT=1
+export LD_LIBRARY_PATH=/usr/local/cuda-13.0/lib64:$LD_LIBRARY_PATH
+flags=(-DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DCMAKE_CXX_FLAGS=--gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/15 -DCMAKE_POLICY_VERSION_MINIMUM=3.5)
+cp "$AGNOCAST_HOOK" install/agnocastlib/lib/
+colcon build --paths payload --executor sequential --cmake-args "${flags[@]}"
+colcon build --base-paths aw --packages-up-to autoware_agnocast_wrapper --executor sequential --cmake-args "${flags[@]}" -DCMAKE_COMPILE_WARNING_AS_ERROR=OFF
+source install/local_setup.bash
+colcon build --base-paths univ --executor sequential --cmake-args "${flags[@]}" -DSYNC_NATIVE=ON -DUNIVERSE_BUFFER_MATRIX=OFF

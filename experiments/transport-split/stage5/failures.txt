@@ -1,0 +1,140 @@
+straight50-3-A.log
+[ERROR] [1797608415.561287779] [Agnocast]: shm_open failed: No such file or directory
+
+bridge-4-A.log
+[ERROR] [1797608569.574926564] [Agnocast]: shm_open failed: No such file or directory
+what():  timeout
+
+straight10-4-A.log
+[ERROR] [1797608778.816564688] [Agnocast]: shm_open failed: No such file or directory
+
+branched50-4-A.log
+[ERROR] [1797608810.487307183] [Agnocast]: shm_open failed: No such file or directory
+[ERROR] [1797608810.487332501] [Agnocast]: shm_open failed: No such file or directory
+
+fast-5-B.log
+[INFO] [static_transform_publisher-1]: process started with pid [24]
+[INFO] [native_crop_container-2]: process started with pid [25]
+[INFO] [concatenate_and_time_sync_node-3]: process started with pid [26]
+[INFO] [crop-4]: process started with pid [27]
+[INFO] [crop-5]: process started with pid [28]
+[INFO] [sync_fixture-6]: process started with pid [29]
+[INFO] [sync_fixture-7]: process started with pid [30]
+[native_crop_container-2] [ERROR] [1797609245.182521950] [Agnocast]: shm_open failed: No such file or directory (pool=/agnocast@30 operation=open caller_pid=25)
+[native_crop_container-2] [ERROR] [1797609245.182800369] [Agnocast]: AGNOCAST_RECEIVE_MSG_CMD failed: publisher pool unavailable: No such file or directory
+[sync_fixture-6]   what():  unexpected number of clouds or metadata records
+[ERROR] [launch]: Caught exception in launch (see debug for traceback): pipeline verifier exited with status -6
+
+bridge-6-B.log
+what():  timeout
+
+import131072-6-A.log
+[ERROR] [1797609400.290366678] [Agnocast]: shm_open failed: No such file or directory
+
+straight10-6-B.log
+[ERROR] [1797609583.622314951] [Agnocast]: shm_open failed: No such file or directory (pool=/agnocast@20 operation=open caller_pid=19)
+[ERROR] [1797609583.622514775] [Agnocast]: AGNOCAST_RECEIVE_MSG_CMD failed: publisher pool unavailable: No such file or directory
+
+import131072-7-A.log
+[ERROR] [1797609796.190014880] [Agnocast]: shm_open failed: No such file or directory
+
+straight50-7-B.log
+[ERROR] [1797610022.859309295] [Agnocast]: shm_open failed: No such file or directory (pool=/agnocast@20 operation=open caller_pid=19)
+[ERROR] [1797610022.859486696] [Agnocast]: AGNOCAST_RECEIVE_MSG_CMD failed: publisher pool unavailable: No such file or directory
+
+double-7-B.log
+[INFO] [static_transform_publisher-1]: process started with pid [24]
+[INFO] [native_crop_container-2]: process started with pid [25]
+[INFO] [concatenate_and_time_sync_node-3]: process started with pid [26]
+[INFO] [sync_fixture-4]: process started with pid [27]
+[INFO] [sync_fixture-5]: process started with pid [28]
+[native_crop_container-2] [ERROR] [1797610046.889476597] [Agnocast]: shm_open failed: No such file or directory (pool=/agnocast@28 operation=open caller_pid=25)
+[native_crop_container-2] [ERROR] [1797610046.889741440] [Agnocast]: AGNOCAST_RECEIVE_MSG_CMD failed: publisher pool unavailable: No such file or directory
+[sync_fixture-4]   what():  unexpected number of clouds or metadata records
+[ERROR] [launch]: Caught exception in launch (see debug for traceback): pipeline verifier exited with status -6
+
+jitter-7-B.log
+[INFO] [static_transform_publisher-1]: process started with pid [24]
+[INFO] [native_crop_container-2]: process started with pid [25]
+[INFO] [concatenate_and_time_sync_node-3]: process started with pid [26]
+[INFO] [crop-4]: process started with pid [27]
+[INFO] [crop-5]: process started with pid [28]
+[INFO] [sync_fixture-6]: process started with pid [29]
+[INFO] [sync_fixture-7]: process started with pid [30]
+[native_crop_container-2] [ERROR] [1797610090.063019241] [Agnocast]: shm_open failed: No such file or directory (pool=/agnocast@30 operation=open caller_pid=25)
+[native_crop_container-2] [ERROR] [1797610090.063316365] [Agnocast]: AGNOCAST_RECEIVE_MSG_CMD failed: publisher pool unavailable: No such file or directory
+[sync_fixture-6]   what():  unexpected number of clouds or metadata records
+[ERROR] [launch]: Caught exception in launch (see debug for traceback): pipeline verifier exited with status -6
+
+double-8-A.log
+[INFO] [static_transform_publisher-1]: process started with pid [24]
+[INFO] [native_crop_container-2]: process started with pid [25]
+[INFO] [concatenate_and_time_sync_node-3]: process started with pid [26]
+[INFO] [sync_fixture-4]: process started with pid [27]
+[INFO] [sync_fixture-5]: process started with pid [28]
+[native_crop_container-2] [ERROR] [1797610484.422946316] [Agnocast]: shm_open failed: No such file or directory
+[sync_fixture-4]   what():  unexpected number of clouds or metadata records
+[ERROR] [launch]: Caught exception in launch (see debug for traceback): pipeline verifier exited with status -6
+
+regions-8-A.log
+[INFO] [static_transform_publisher-1]: process started with pid [24]
+[INFO] [native_crop_container-2]: process started with pid [25]
+[INFO] [concatenate_and_time_sync_node-3]: process started with pid [26]
+[INFO] [crop-4]: process started with pid [27]
+[INFO] [crop-5]: process started with pid [28]
+[INFO] [sync_fixture-6]: process started with pid [29]
+[INFO] [sync_fixture-7]: process started with pid [30]
+[concatenate_and_time_sync_node-3] [ERROR] [1797610517.539833180] [Agnocast]: shm_open failed: No such file or directory
+[sync_fixture-6]   what():  unexpected number of clouds or metadata records
+[ERROR] [launch]: Caught exception in launch (see debug for traceback): pipeline verifier exited with status -6
+
+double-108-B.log
+[INFO] [static_transform_publisher-1]: process started with pid [24]
+[INFO] [native_crop_container-2]: process started with pid [25]
+[INFO] [concatenate_and_time_sync_node-3]: process started with pid [26]
+[INFO] [sync_fixture-4]: process started with pid [27]
+[INFO] [sync_fixture-5]: process started with pid [28]
+[native_crop_container-2] [ERROR] [1797610603.734886915] [Agnocast]: shm_open failed: No such file or directory (pool=/agnocast@28 operation=open caller_pid=25)
+[native_crop_container-2] [ERROR] [1797610603.735214868] [Agnocast]: AGNOCAST_RECEIVE_MSG_CMD failed: publisher pool unavailable: No such file or directory
+[sync_fixture-4]   what():  unexpected number of clouds or metadata records
+[ERROR] [launch]: Caught exception in launch (see debug for traceback): pipeline verifier exited with status -6
+
+fast-105-B.log
+[INFO] [static_transform_publisher-1]: process started with pid [25]
+[INFO] [native_crop_container-2]: process started with pid [26]
+[INFO] [concatenate_and_time_sync_node-3]: process started with pid [27]
+[INFO] [crop-4]: process started with pid [28]
+[INFO] [crop-5]: process started with pid [29]
+[INFO] [sync_fixture-6]: process started with pid [30]
+[INFO] [sync_fixture-7]: process started with pid [31]
+[concatenate_and_time_sync_node-3] [ERROR] [1797610639.752575690] [Agnocast]: shm_open failed: No such file or directory (pool=/agnocast@26 operation=open caller_pid=27)
+[concatenate_and_time_sync_node-3] [ERROR] [1797610639.752687468] [Agnocast]: AGNOCAST_RECEIVE_MSG_CMD failed: publisher pool unavailable: No such file or directory
+[sync_fixture-6]   what():  unexpected number of clouds or metadata records
+[ERROR] [launch]: Caught exception in launch (see debug for traceback): pipeline verifier exited with status -6
+
+regions-108-B.log
+[INFO] [static_transform_publisher-1]: process started with pid [24]
+[INFO] [native_crop_container-2]: process started with pid [25]
+[INFO] [concatenate_and_time_sync_node-3]: process started with pid [26]
+[INFO] [crop-4]: process started with pid [27]
+[INFO] [crop-5]: process started with pid [28]
+[INFO] [sync_fixture-6]: process started with pid [29]
+[INFO] [sync_fixture-7]: process started with pid [30]
+[native_crop_container-2] [ERROR] [1797610695.350834459] [Agnocast]: shm_open failed: No such file or directory (pool=/agnocast@30 operation=open caller_pid=25)
+[native_crop_container-2] [ERROR] [1797610695.351113259] [Agnocast]: AGNOCAST_RECEIVE_MSG_CMD failed: publisher pool unavailable: No such file or directory
+[sync_fixture-6]   what():  unexpected number of clouds or metadata records
+[ERROR] [launch]: Caught exception in launch (see debug for traceback): pipeline verifier exited with status -6
+
+regions-208-A.log
+[INFO] [static_transform_publisher-1]: process started with pid [24]
+[INFO] [native_crop_container-2]: process started with pid [25]
+[INFO] [concatenate_and_time_sync_node-3]: process started with pid [26]
+[INFO] [crop-4]: process started with pid [27]
+[INFO] [crop-5]: process started with pid [28]
+[INFO] [sync_fixture-6]: process started with pid [29]
+[INFO] [sync_fixture-7]: process started with pid [30]
+[sync_fixture-6] [ERROR] [1797610808.759937500] [Agnocast]: shm_open failed: No such file or directory
+[crop-5] [ERROR] [1797610808.759955243] [Agnocast]: shm_open failed: No such file or directory
+[crop-4] [ERROR] [1797610808.759963389] [Agnocast]: shm_open failed: No such file or directory
+[ERROR] [launch]: Caught exception in launch (see debug for traceback): pipeline verifier exited with status -11
+[sync_fixture-7]   what():  failed to create guard condition: the given context is not valid, either rcl_init() was not called or rcl_shutdown() was called., at /ws/consumer/src/rcl/src/rcl/guard_condition.c:62

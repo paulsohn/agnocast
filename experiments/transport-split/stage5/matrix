@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -eo pipefail
+cd "$(dirname "$0")"
+d=$(dirname "$PWD")
+function launch_case() {
+  local a=$1 kind=$2 n=$3 frames=60
+  if [[ $n == 0 ]];then frames=14;fi
+  local name=$kind-$n-$a
+  if [[ -e $name.ok ]];then return;fi
+  while (( $(awk '/MemAvailable/{print $2}' /proc/meminfo) < 6500000 ));do sleep 5;done
+  if (( $(df -Pk .|awk 'END{print $4}') < 5500000 ));then exit 9;fi
+  echo "$(date -Is) $name"
+  local log=$name.log
+  local rc=0
+  bash "$d/$a/launch" "$(cat env)
+kind=$kind n=$n frames=$frames
+$(cat work)" >"$log" 2>&1 || rc=$?
+  case $kind in
+    export*|import*) [[ $(grep -c "^delivery," "$log") == 120 ]] || rc=13;;
+    service|bridge) [[ $(grep -c '^rtt,' "$log") == 220 ]] || rc=11;;
+    nominal|regions|jitter|fast|double) grep -q 'verified .* synchronized clouds' "$log" || rc=12;;
+  esac
+  if ((rc));then echo "FAIL $name $rc";tail -6 "$log";return 1;fi
+  touch "$name.ok"
+}
+if [[ $1 == retry ]];then source retry;exit;fi
+for n in "$@";do
+  order='A B'
+  if ((n%2==0));then order='B A';fi
+  kinds='micro service bridge export8 import8 export131072 import131072 single50 cie50 single10 cie10 straight10 branched10 straight50 branched50 nominal double regions jitter fast'
+  if ((n==0));then kinds='preflight micro service bridge export8 import8 export131072 import131072 single50 cie50 straight50 branched50 nominal double regions jitter fast';fi
+  for kind in $kinds;do
+    for a in $order;do launch_case "$a" "$kind" "$n" || echo "failed $kind $a $n" >>failed;done
+  done
+done
