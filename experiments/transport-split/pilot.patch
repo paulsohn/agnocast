@@ -1,0 +1,134 @@
+diff --git a/src/rmw_agnocast/CMakeLists.txt b/src/rmw_agnocast/CMakeLists.txt
+index 6265459..17d245f 100644
+--- a/src/rmw_agnocast/CMakeLists.txt
++++ b/src/rmw_agnocast/CMakeLists.txt
+@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.16)
+ project(rmw_agnocast)
+ find_package(ament_cmake REQUIRED)
+ find_package(agnocast_buffer REQUIRED)
+-find_package(agnocastlib REQUIRED)
++find_package(agnocast_transport REQUIRED)
+ find_package(ament_index_cpp REQUIRED)
+ find_package(fastcdr REQUIRED)
+ find_package(rcpputils REQUIRED)
+@@ -32,7 +32,7 @@ target_compile_features(${PROJECT_NAME} PRIVATE cxx_std_17)
+ target_link_options(${PROJECT_NAME} PRIVATE "LINKER:--as-needed")
+ target_link_libraries(${PROJECT_NAME} PRIVATE
+   agnocast_buffer::agnocast_buffer
+-  agnocastlib::agnocast
++  agnocast_transport::agnocast_transport
+   ament_index_cpp::ament_index_cpp
+   fastcdr
+   rcpputils::rcpputils
+@@ -45,7 +45,7 @@ register_rmw_implementation("cpp:rosidl_typesupport_introspection_cpp")
+ install(TARGETS ${PROJECT_NAME} DESTINATION lib)
+ add_executable(check_runtime src/check_runtime.cpp)
+ target_compile_features(check_runtime PRIVATE cxx_std_17)
+-target_link_libraries(check_runtime PRIVATE agnocastlib::agnocast)
++target_link_libraries(check_runtime PRIVATE agnocast_transport::agnocast_transport)
+ install(TARGETS check_runtime DESTINATION lib/${PROJECT_NAME})
+
+ if(BUILD_TESTING)
+diff --git a/src/rmw_agnocast/package.xml b/src/rmw_agnocast/package.xml
+index 517a092..ad11a72 100644
+--- a/src/rmw_agnocast/package.xml
++++ b/src/rmw_agnocast/package.xml
+@@ -8,7 +8,7 @@
+   <buildtool_depend>ament_cmake</buildtool_depend>
+
+   <depend>agnocast_buffer</depend>
+-  <depend>agnocastlib</depend>
++  <depend>agnocast_transport</depend>
+   <depend>ament_index_cpp</depend>
+   <depend>fastcdr</depend>
+   <depend>rcpputils</depend>
+diff --git a/src/rmw_agnocast/src/check_runtime.cpp b/src/rmw_agnocast/src/check_runtime.cpp
+index ea8c599..8c7fc77 100644
+--- a/src/rmw_agnocast/src/check_runtime.cpp
++++ b/src/rmw_agnocast/src/check_runtime.cpp
+@@ -1,5 +1,5 @@
+ // SPDX-License-Identifier: Apache-2.0
+-#include <agnocast/agnocast_utils.hpp>
++#include <agnocast/ipc_utils.hpp>
+ #include <fcntl.h>
+ #include <unistd.h>
+
+diff --git a/src/rmw_agnocast/src/context.cpp b/src/rmw_agnocast/src/context.cpp
+index a3d2169..8cca6e5 100644
+--- a/src/rmw_agnocast/src/context.cpp
++++ b/src/rmw_agnocast/src/context.cpp
+@@ -1,6 +1,6 @@
+ #include "graph.hpp"
+
+-#include <agnocast/agnocast_utils.hpp>
++#include <agnocast/ipc_utils.hpp>
+
+ #include <rcutils/logging.h>
+ #include <rcutils/strdup.h>
+diff --git a/src/rmw_agnocast/src/endpoints.cpp b/src/rmw_agnocast/src/endpoints.cpp
+index b163da7..af5084b 100644
+--- a/src/rmw_agnocast/src/endpoints.cpp
++++ b/src/rmw_agnocast/src/endpoints.cpp
+@@ -418,7 +418,7 @@ struct RetiredWriter
+   };
+   std::unique_ptr<void, CloseModule> module;
+   Finalizer finalize;
+-  std::optional<agnocast::TypeErasedPublisher> publisher;
++  std::optional<agnocast::IpcPublisher> publisher;
+
+   explicit RetiredWriter(const Writer & writer)
+   {
+diff --git a/src/rmw_agnocast/src/endpoints.hpp b/src/rmw_agnocast/src/endpoints.hpp
+index a726be6..95dc8cf 100644
+--- a/src/rmw_agnocast/src/endpoints.hpp
++++ b/src/rmw_agnocast/src/endpoints.hpp
+@@ -4,7 +4,7 @@
+ #include "graph.hpp"
+ #include "transport.hpp"
+
+-#include <agnocast/agnocast_publisher.hpp>
++#include <agnocast/ipc_publisher.hpp>
+ #include <rosidl_buffer/buffer.hpp>
+ #include <rcpputils/shared_library.hpp>
+
+@@ -153,7 +153,7 @@ struct Writer : Endpoint
+ {
+   // Reserve one queue node while creation can still fail cleanly.
+   std::list<RetiredWriter> retirement;
+-  agnocast::TypeErasedPublisher publisher;
++  agnocast::IpcPublisher publisher;
+   rmw_gid_t gid{};
+   std::mutex send_mutex;
+   uint64_t sequence{};
+diff --git a/src/rmw_agnocast/src/transport.cpp b/src/rmw_agnocast/src/transport.cpp
+index a06f438..a415cba 100644
+--- a/src/rmw_agnocast/src/transport.cpp
++++ b/src/rmw_agnocast/src/transport.cpp
+@@ -1,6 +1,6 @@
+ #include "endpoints.hpp"
+
+-#include <agnocast/agnocast_subscription.hpp>
++#include <agnocast/ipc_subscription.hpp>
+
+ #include <dlfcn.h>
+ #include <sys/eventfd.h>
+diff --git a/src/rmw_agnocast/test/CMakeLists.txt b/src/rmw_agnocast/test/CMakeLists.txt
+index 6992dbf..a4c1a35 100644
+--- a/src/rmw_agnocast/test/CMakeLists.txt
++++ b/src/rmw_agnocast/test/CMakeLists.txt
+@@ -14,13 +14,13 @@ endfunction()
+
+ contract(api std_msgs::std_msgs__rosidl_typesupport_cpp)
+ contract(buffer agnocast_buffer::agnocast_buffer sensor_msgs::sensor_msgs__rosidl_typesupport_cpp)
+-contract(buffer_ipc agnocastlib::agnocast agnocast_buffer::agnocast_buffer visualization_msgs::visualization_msgs__rosidl_typesupport_cpp)
++contract(buffer_ipc agnocast_transport::agnocast_transport agnocast_buffer::agnocast_buffer visualization_msgs::visualization_msgs__rosidl_typesupport_cpp)
+ contract(dispatcher geometry_msgs::geometry_msgs__rosidl_typesupport_c
+   sensor_msgs::sensor_msgs__rosidl_typesupport_c ${CMAKE_DL_LIBS})
+ contract(deadline std_msgs::std_msgs__rosidl_typesupport_cpp geometry_msgs::geometry_msgs__rosidl_typesupport_cpp)
+ contract(poll std_msgs::std_msgs__rosidl_typesupport_cpp std_srvs::std_srvs__rosidl_typesupport_cpp)
+ contract(qos_contract std_msgs::std_msgs__rosidl_typesupport_cpp std_srvs::std_srvs__rosidl_typesupport_cpp)
+-contract(reader_failure std_msgs::std_msgs__rosidl_typesupport_cpp agnocastlib::agnocast
++contract(reader_failure std_msgs::std_msgs__rosidl_typesupport_cpp agnocast_transport::agnocast_transport
+   rosidl_typesupport_introspection_cpp::rosidl_typesupport_introspection_cpp)
+ target_include_directories(reader_failure_check PRIVATE "${PROJECT_SOURCE_DIR}/src")
+ contract(retirement std_msgs::std_msgs__rosidl_typesupport_cpp)
