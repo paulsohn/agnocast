@@ -81,6 +81,10 @@ static inline void agnocast_eventfd_put(struct eventfd_ctx * ctx)
 struct process_info
 {
   bool exited;
+#ifndef KUNIT_BUILD
+  u64 record_id;
+  unsigned int registered_ipc_inum;
+#endif
   enum process_role role;
   pid_t global_pid;
   pid_t local_pid;
@@ -106,6 +110,8 @@ struct publisher_info
   uint32_t qos_depth;
   bool qos_is_transient_local;
   uint32_t entries_num;
+  bool removed;
+  bool awaiting_owner;  // Preserve addresses until the owner drains them.
   bool is_bridge;
   // The eventfd contexts PUBLISH signals, in no particular order. Membership depends only on the
   // endpoints, never on the message, so the list is built as endpoints register and publish only
@@ -128,6 +134,7 @@ static inline void free_publisher_info(struct publisher_info * pub_info)
 struct subscriber_info
 {
   topic_local_id_t id;
+  unsigned int reference_slot;
   // The endpoint's ROS domain (see publisher_info::domain_id).
   uint32_t domain_id;
   pid_t pid;
@@ -170,7 +177,10 @@ struct topic_struct
   struct rb_root entries;
   DECLARE_HASHTABLE(pub_info_htable, PUB_INFO_HASH_BITS);
   DECLARE_HASHTABLE(sub_info_htable, SUB_INFO_HASH_BITS);
+  // Handles stay unique for the topic lifetime. Only the internal reference slots
+  // are recycled, under global_htables_rwsem (write).
   topic_local_id_t current_pubsub_id;
+  DECLARE_BITMAP(subscriber_slots, MAX_SUBSCRIBER_NUM);
   int64_t current_entry_id;
   uint32_t ros2_subscriber_num;  // Updated by Bridge Manager
   uint32_t ros2_publisher_num;   // Updated by Bridge Manager

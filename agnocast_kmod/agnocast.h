@@ -241,6 +241,17 @@ struct ioctl_remove_publisher_args
   topic_local_id_t publisher_id;
 };
 
+// Drain ret_more immediately. When ret_pending is set, the owner must retry
+// later: the remaining addresses are still held by subscribers.
+struct ioctl_remove_publisher_and_release_args
+{
+  struct ioctl_remove_publisher_args publisher;
+  uint32_t ret_released_num;
+  uint32_t ret_more;
+  uint64_t ret_pending;
+  uint64_t ret_released_addrs[MAX_RELEASE_NUM];
+};
+
 struct ioctl_add_bridge_args
 {
   struct
@@ -344,6 +355,10 @@ struct ioctl_add_domain_bridge_prefix_args
 #define AGNOCAST_GET_PUBLISHER_NUM_CMD _IOWR(0xA6, 16, union ioctl_get_publisher_num_args)
 #define AGNOCAST_REMOVE_SUBSCRIBER_CMD _IOW(0xA6, 17, struct ioctl_remove_subscriber_args)
 #define AGNOCAST_REMOVE_PUBLISHER_CMD _IOW(0xA6, 18, struct ioctl_remove_publisher_args)
+// Returns zero when the driver can retain and return reader-held history.
+#define AGNOCAST_HAS_DEFERRED_HISTORY_CMD _IO(0xA6, 36)
+#define AGNOCAST_REMOVE_PUBLISHER_AND_RELEASE_CMD \
+  _IOWR(0xA6, 35, struct ioctl_remove_publisher_and_release_args)
 #define AGNOCAST_CHECK_AND_REQUEST_BRIDGE_SHUTDOWN_CMD \
   _IOR(0xA6, 19, struct ioctl_check_and_request_bridge_shutdown_args)
 #define AGNOCAST_SET_ROS2_SUBSCRIBER_NUM_CMD \

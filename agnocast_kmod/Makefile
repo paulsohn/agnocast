@@ -1,4 +1,6 @@
 VERSION := $(shell cat $(src)/version.txt 2>/dev/null || echo "unknown")
+DRIVER_VERSION := $(shell sed -n 's/^PACKAGE_VERSION="\(.*\)"/\1/p' $(src)/dkms.conf 2>/dev/null)
+ccflags-y += -DDRIVER_VERSION='"$(DRIVER_VERSION)"'
 ccflags-y += -Wall -Werror -DVERSION='"$(VERSION)"'
 
 ifeq ($(KUNIT_BUILD),y)

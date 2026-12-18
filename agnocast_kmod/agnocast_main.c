@@ -6,7 +6,8 @@
 #endif
 
 MODULE_LICENSE("Dual BSD/GPL");
-MODULE_VERSION(VERSION);
+/* Keep the ioctl protocol version independent of the DKMS release. */
+MODULE_VERSION(DRIVER_VERSION);
 
 #ifndef KUNIT_BUILD
 static int agnocast_init(void)

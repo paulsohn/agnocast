@@ -1,3 +1,9 @@
+rmw-agnocast-kmod (2.4.1+rmw.1-1) noble; urgency=medium
+
+  * Distinguish the deferred history driver from upstream 2.4.1.
+
+ -- Paul Sohn <paulsohn@users.noreply.github.com>  Wed, 16 Dec 2026 19:00:00 +0900
+
 agnocast-kmod-v2.4.1 (2.4.1-1) noble; urgency=medium
 
   * chore(agnocast): warn that the kmod domain bridge is unsupported (#1626 <https://github.com/tier4/agnocast/issues/1626>)

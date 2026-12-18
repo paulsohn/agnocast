@@ -48,17 +48,11 @@ static void pre_handler_subscriber_exit(struct topic_wrapper * wrapper, const pi
   struct hlist_node * tmp_leaving;
   hlist_for_each_entry_safe(sub_info, tmp_leaving, &leaving, node)
   {
-    const topic_local_id_t subscriber_id = sub_info->id;
+    const unsigned int slot = sub_info->reference_slot;
+    __clear_bit(slot, wrapper->topic->subscriber_slots);
 
     hlist_del(&sub_info->node);
     free_subscriber_info(sub_info);
-
-    if (subscriber_id < 0 || subscriber_id >= MAX_TOPIC_LOCAL_ID) {
-      dev_warn(
-        agnocast_device, "subscriber_id %d out of range [0, %d). (%s)\n", subscriber_id,
-        MAX_TOPIC_LOCAL_ID, __func__);
-      continue;
-    }
 
     struct rb_root * root = &wrapper->topic->entries;
     struct rb_node * node = rb_first(root);
@@ -67,7 +61,7 @@ static void pre_handler_subscriber_exit(struct topic_wrapper * wrapper, const pi
       node = rb_next(node);
 
       // The subscriber may not have referenced this entry, so the bit may already be 0.
-      clear_bit(subscriber_id, en->referencing_subscribers);
+      clear_bit(slot, en->referencing_subscribers);
 
       if (agnocast_is_referenced(en)) continue;
 
@@ -107,6 +101,10 @@ static void pre_handler_publisher_exit(struct topic_wrapper * wrapper, const pid
     if (pub_info->pid != pid) continue;
 
     const topic_local_id_t publisher_id = pub_info->id;
+    // No owner can retry after exit. Permit the pressure sweep to retire this
+    // record once the last outstanding subscriber reference has gone.
+    pub_info->removed = true;
+    pub_info->awaiting_owner = false;
 
     // Publisher-side handles do not participate in reference counting, so we don't need
     // to remove publisher references. Just clean up entries that have no subscriber references.
