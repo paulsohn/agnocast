@@ -1,0 +1,17 @@
+set -eo pipefail
+sed -i '/^if \[\[ \$1 == retry/,$d' matrix
+sed -i 's/--cases separate ipc fanout mixed/--cases fanout/' work
+for a in A B;do
+  sed -i '/readers.append(.second.)/a\        if (int(os.environ["n"]) // 10) % 2:\n            readers.reverse()' ../$a/ws/compose.py
+done
+cat >>matrix <<'MATRIX'
+launch_case A preflight 0
+launch_case B preflight 0
+orders=(ABBA BAAB BAAB ABBA AABB BBAA BBAA AABB BBAA AABB AABB BBAA BAAB ABBA ABBA BAAB)
+for block in "${!orders[@]}"; do
+  for index in {0..3}; do
+    launch_case "${orders[block]:index:1}" cie50 "$((100+10*block+index))"
+  done
+done
+MATRIX
+bash matrix

@@ -1,0 +1,12 @@
+restore3 ready50 ready95 complete50 complete95 gap
+B/A 1.1353 1.0195 1.1421 1.0033 0.9192
+B-A us 6.429 2.099 12.379 0.893 -1.175
+paired19-3 ready50 ready95 complete50 complete95 gap
+B/A 1.0484 1.069 1.0242 1.0532 1.0301
+B-A us 2.477 6.331 2.32 7.671 0.426
+fan19 ready50 ready95 complete50 complete95 gap
+B/A 0.9983 0.9741 1.0076 0.9792 1.0993
+B-A us -0.074 -1.46 0.619 -2.867 1.215
+sequence19 ready50 ready95 complete50 complete95 gap
+B/A 1.0057 1.0371 0.9942 0.9798 1.1146
+B-A us 0.236 2.233 -0.486 -2.127 1.425
