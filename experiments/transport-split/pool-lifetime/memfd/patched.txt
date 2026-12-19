@@ -1,0 +1,20 @@
+control 396ECB0238E86BB1EC08D6F
+control round=0 maps=1 fd=5
+control round=1 maps=0 fd=-1
+late 396ECB0238E86BB1EC08D6F
+late round=0 maps=1 fd=5
+read after writer exit
+mount 396ECB0238E86BB1EC08D6F
+mount round=0 maps=1 fd=5
+mount round=1 maps=0 fd=-1
+retry 396ECB0238E86BB1EC08D6F
+32 EMFILE retries, no fd leak, both original samples returned
+retry_take 396ECB0238E86BB1EC08D6F
+32 EMFILE retries, no fd leak, both original samples returned
+mapped 396ECB0238E86BB1EC08D6F
+capacity at 15 publishers
+turnover 396ECB0238E86BB1EC08D6F
+450 registrations, 225 forced exits
+DONE
+VM_EXIT
+[    2.963496] reboot: Power down

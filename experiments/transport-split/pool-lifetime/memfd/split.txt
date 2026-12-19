@@ -1,0 +1,20 @@
+control 187F756DA940B0C0B85AE7E
+control round=0 maps=1 fd=5
+control round=1 maps=0 fd=-1
+late 187F756DA940B0C0B85AE7E
+late round=0 maps=1 fd=5
+read after writer exit
+mount 187F756DA940B0C0B85AE7E
+mount round=0 maps=1 fd=5
+mount round=1 maps=0 fd=-1
+retry 187F756DA940B0C0B85AE7E
+32 EMFILE retries, no fd leak, both original samples returned
+retry_take 187F756DA940B0C0B85AE7E
+32 EMFILE retries, no fd leak, both original samples returned
+mapped 187F756DA940B0C0B85AE7E
+capacity at 15 publishers
+turnover 187F756DA940B0C0B85AE7E
+450 registrations, 225 forced exits
+DONE
+VM_EXIT
+[    2.960336] reboot: Power down

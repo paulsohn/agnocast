@@ -8,6 +8,10 @@
 #include <unistd.h>
 
 #include <agnocast/agnocast_ioctl.hpp>
+#ifdef TEST_TRANSPORT
+#include <agnocast/ipc_utils.hpp>
+#include <system_error>
+#endif
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -82,7 +86,7 @@ static void writer(int commands, int results) {
 }
 
 int main(int argc, char** argv) {
-  check(argc == 2 && getppid() == 1, "guest only");
+  check(argc == 2 && (getppid() == 1 || getenv("GUEST_TEST")), "guest only");
   setbuf(stdout, nullptr);
   const std::string mode(argv[1]);
   if (mode == "turnover") {
@@ -101,7 +105,7 @@ int main(int argc, char** argv) {
     return 0;
   }
   const bool pressure = mode == "mapped";
-  const bool take = mode == "take";
+  const bool take = mode == "take" || mode == "retry_take";
   check(register_owner() == 0, "reader");
   ioctl_add_subscriber_args sub{};
   sub.topic_name = topic;
@@ -112,6 +116,105 @@ int main(int argc, char** argv) {
   sub.eventfd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
   check(!ioctl(device, AGNOCAST_ADD_SUBSCRIBER_CMD, &sub), "subscriber");
 
+  if (mode == "retry" || mode == "retry_take") {
+    int ends[2];
+    pid_t owners[2];
+    uint64_t addresses[2];
+    for (int i = 0; i < 2; ++i) {
+      int go[2], ready[2];
+      check(!pipe(go) && !pipe(ready), "pipes");
+      owners[i] = fork();
+      if (!owners[i]) {
+        if (i) close(ends[0]);
+        close(go[1]);
+        close(ready[0]);
+        writer(go[0], ready[1]);
+      }
+      check(owners[i] > 0, "fork");
+      close(go[0]);
+      close(ready[1]);
+      check(write(go[1], "s", 1) == 1, "publish");
+      check(read(ready[0], &addresses[i], 8) == 8, "ready");
+      close(ready[0]);
+      ends[i] = go[1];
+    }
+    rlimit saved{};
+    check(!getrlimit(RLIMIT_NOFILE, &saved), "get limit");
+    int slot = dup(device);
+    check(slot >= 0, "find free slot");
+    close(slot);
+    rlimit one{static_cast<rlim_t>(slot + 1), saved.rlim_max};
+    check(!setrlimit(RLIMIT_NOFILE, &one), "single free fd");
+    const int deliveries = take ? 2 : 1;
+    for (int attempt = 0; attempt < 32 + deliveries; ++attempt) {
+      if (attempt == 32) check(!setrlimit(RLIMIT_NOFILE, &saved), "restore");
+      publisher_shm_info infos[2]{};
+      ioctl_receive_msg_args batch{};
+      ioctl_take_msg_args sample{};
+      auto prepare = [&](auto& args) {
+        args.topic_name = topic;
+        args.subscriber_id = sub.ret_id;
+        args.pub_shm_info_addr = reinterpret_cast<uint64_t>(infos);
+        args.pub_shm_info_size = 2;
+      };
+      prepare(batch);
+      prepare(sample);
+#ifdef TEST_TRANSPORT
+      agnocast_fd = device;
+      int rc = 0;
+      try {
+        uint16_t granted = 0;
+        if (take) take_and_map(sample);
+        else receive_and_map(batch, granted);
+      } catch (const std::system_error& error) {
+        rc = -1;
+        errno = error.code().value();
+      }
+#else
+      int rc = take ? ioctl(device, AGNOCAST_TAKE_MSG_CMD, &sample)
+                    : ioctl(device, AGNOCAST_RECEIVE_MSG_CMD, &batch);
+#endif
+      if (attempt < 32) {
+        check(rc < 0 && errno == EMFILE, "expected EMFILE");
+        int available_slot = dup(device);
+        check(available_slot == slot, "descriptor leak");
+        close(available_slot);
+        continue;
+      }
+      check(!rc, "retry");
+      auto maps = take ? sample.ret_pub_shm_num : batch.ret_pub_shm_num;
+      check(maps == (attempt == 32 ? 2 : 0), "full descriptor batch");
+#ifdef TEST_TRANSPORT
+      for (auto address : addresses)
+        check(*reinterpret_cast<const char*>(address) == 'x', "mapped data");
+#else
+      for (unsigned i = 0; i < maps; ++i) {
+        const auto& info = infos[i];
+        auto* view = static_cast<const char*>(
+            mmap(reinterpret_cast<void*>(info.shm_addr), info.shm_size,
+                 PROT_READ, MAP_SHARED | MAP_FIXED_NOREPLACE, info.memfd, 0));
+        close(info.memfd);
+        check(view != MAP_FAILED && *view == 'x', "data");
+      }
+#endif
+      if (!take) check(batch.ret_entry_num == 2, "both samples");
+      for (int j = 0; j < (take ? 1 : 2); ++j) {
+        auto ptr = take ? sample.ret_addr : batch.ret_entry_addrs[j];
+        check(ptr == addresses[attempt - 32 + j], "original sample");
+        ioctl_update_entry_args release{
+            topic, sub.ret_id,
+            take ? sample.ret_entry_id : batch.ret_entry_ids[j]};
+        check(!ioctl(device, AGNOCAST_RELEASE_SUB_REF_CMD, &release),
+              "release");
+      }
+    }
+    for (int i = 0; i < 2; ++i) {
+      close(ends[i]);
+      reap(owners[i]);
+    }
+    puts("32 EMFILE retries, no fd leak, both original samples returned");
+    return 0;
+  }
   for (int i = 0; i < (pressure ? 17 : 1); ++i) {
     int go[2], ready[2];
     check(!pipe(go) && !pipe(ready), "pipe");

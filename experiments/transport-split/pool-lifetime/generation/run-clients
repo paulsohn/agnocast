@@ -18,6 +18,9 @@ ln -sfn usr/lib live/lib
 ln -sfn usr/lib64 live/lib64
 install -m755 "$here/client-init" live/init
 cp "$here/clients.bash" live/run.sh
+if [[ ${5:-} == memfd ]]; then
+  sed -i "3a GUEST_TEST=1 install/pilot_cleanup/bin/probe retry\nGUEST_TEST=1 install/pilot_cleanup/bin/probe retry_take" live/run.sh
+fi
 if [[ ${5:-} == retry ]]; then
   cp "$here/../unnamed/retry/check.bash" live/run.sh
   sed -i "s|^insmod /generation.ko$|insmod /generation.ko mempool_num=16|" live/init

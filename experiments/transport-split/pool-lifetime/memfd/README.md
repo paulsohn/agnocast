@@ -56,3 +56,60 @@ allocation fails. Account for cursor advancement and message references
 as well as mapping state. Distinguish descriptor delivery from successful
 mmap. Reclaiming successful mappings is separate and requires accounting
 for live loans in the reader.
+
+## Split transport and retry follow-up, 19 December 2026
+
+Each run loaded a module in a fresh Linux 6.12 guest. The exact AWF
+control and the independent fix used a direct ioctl probe. Only the
+integrated build ran the split native and RMW clients.
+
+| Driver source | Guest srcversion | Evidence |
+| --- | --- | --- |
+| AWF #1663, 445d5cbb unchanged | 6CCA46528AE270587150D33 | [Original control](result.txt) |
+| Same head plus 09e3cff4 only | 396ECB0238E86BB1EC08D6F | [Reservation rollback](patched.txt), KUnit 271/271 |
+| Split port 41030dc1 before rollback | B5326C8E70B08F58F731F88 | Reproduced missing descriptors on both paths, KUnit 272/272 |
+| Split port with rollback and capability query | 187F756DA940B0C0B85AE7E | [Driver](split.txt), [clients](clients.txt), KUnit 272/272 |
+
+The integrated driver keeps Pilot subscriber slot recycling, deferred
+history, marked exit processing and queue overflow recovery. It uses the
+PR's raw spinlock and simple wait queue. The additional kernel test covers
+delayed exit notifications. The scratch KUnit build disabled the coverage
+requirement and flags. The live ioctl probes exercise real descriptor
+allocation outside KUnit. The host 7.0 module compiled on retry but was
+never loaded. The existing Pilot 3 heap hook was used for client checks.
+
+The driver now reserves all required descriptors before changing the
+cursor or taking message references. On EMFILE it cancels only reservations
+and new mapping records for this call. Both receive and take retried the
+same two original publications after 32 failures with one free descriptor.
+A dup after each failure confirmed the available slot was returned.
+The split transport checks a pilot-only capability on EMFILE before
+permitting a later call. The independent AWF fix leaves the ABI unchanged.
+No callback worker retry loop was added. The linked transport probe
+explicitly retries receive_and_map and take_and_map. Native callbacks
+continued during three concurrent RMW checks, then 31/31 RMW tests passed.
+
+This covers descriptor reservation, not failures in copy_to_user or mmap.
+Successful mappings still occupy slots for the reader lifetime. Review
+the larger kernel scratch array and descriptor allocation under the read
+locks before performance qualification. No latency claim is made.
+
+### Replay
+
+In separate fresh directories use the script above with no extra argument
+for AWF, or one of these variants with the commit in the local object store.
+
+    bash "$scripts/run" "$kernel" patched 09e3cff4
+    bash "$scripts/run" "$kernel" split
+
+For the integrated guest, use the [split workspace prerequisites](../generation/README.md#replay)
+with the memfd branch. Copy probe.cpp and CMakeLists.txt into
+/ws/src/memfd_retry and source the built transport. Build with the same
+compiler as the workspace. In the Lyrical environment use
+
+    colcon build --base-paths src/memfd_retry --executor sequential --cmake-args -DCMAKE_BUILD_TYPE=Release -DTEST_TRANSPORT=ON
+
+From the split runner output directory on the host use
+
+    cp init/agnocast.ko init/generation.ko
+    bash "$scripts/../generation/run-clients" "$kernel" "$lyrical_root" "$workspace" "$hook" memfd

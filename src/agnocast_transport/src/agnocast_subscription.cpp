@@ -92,8 +92,14 @@ void read_and_map(Args & batch, uint16_t & granted)
   // If the ioctl result or our record of a failed range is lost, no reader
   // can establish whether a future sample is mapped. Stop new receives.
   incomplete = true;
-  if (ioctl(agnocast_fd, take ? AGNOCAST_TAKE_MSG_CMD : AGNOCAST_RECEIVE_MSG_CMD, &batch) < 0)
-    throw std::system_error(errno, std::generic_category(), "receive IPC batch");
+  if (ioctl(agnocast_fd, take ? AGNOCAST_TAKE_MSG_CMD : AGNOCAST_RECEIVE_MSG_CMD, &batch) < 0) {
+    const int error = errno;
+    // PR 1663 can advance the cursor before EMFILE. Only allow a later
+    // receive when the driver explicitly guarantees reservation rollback.
+    if (error == EMFILE && ioctl(agnocast_fd, AGNOCAST_HAS_RETRYABLE_MEMFD_CMD) == 0)
+      incomplete = false;
+    throw std::system_error(error, std::generic_category(), "receive IPC batch");
+  }
   if constexpr (take) {
     granted = batch.ret_addr != 0;
   } else {
