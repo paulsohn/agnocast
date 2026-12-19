@@ -1,0 +1,13 @@
+readlink /proc/self/ns/ipc
+./strace -f -ttt -e trace=unlink,unlinkat,openat,exit_group,clone,clone3 -o /tmp/events bash -ec '
+for i in {1..11};do
+ LD_PRELOAD=/libagnocast_heaphook.so sleep 1.65 &
+ echo registered $!
+done
+sleep .5
+echo first /dev/shm/agnocast@*
+sleep .8
+echo second /dev/shm/agnocast@*
+wait
+'
+grep -E 'agnocast@|exit_group' /tmp/events

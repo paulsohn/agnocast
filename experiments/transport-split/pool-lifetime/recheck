@@ -1,0 +1,16 @@
+set -e
+d=/tmp/restore3
+mkdir "$1"
+for n in $(seq 1 "$2");do
+  for kind in crop regions; do
+    cmd='python3 crop.py agnocast /tmp/crop.csv --period-ms 20'
+    if [[ $kind == regions ]];then cmd='ros2 launch universe_sync_benchmark three_lidar.launch.py mode:=native fixture_directory:=/tmp';fi
+    logfile="$1/$n-$kind"
+    bash "$d/B/launch" "$(cat "$d/bench/env")
+python3 ns.py
+export SYNC_SHORT_WAIT=1 SYNC_REGIONS=1
+timeout -k 4 50 python3 drain.py $cmd" > "$logfile" 2>&1 || { tail -6 "$logfile";exit 1; }
+    if [[ $kind == regions ]];then grep -q 'verified .* synchronized clouds' "$logfile";fi
+    echo "$n-$kind ok"
+  done
+done

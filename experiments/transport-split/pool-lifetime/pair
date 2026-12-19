@@ -1,0 +1,23 @@
+set -eo pipefail
+d=/tmp/restore3
+mkdir "$1"
+for n in $(seq 1 "$2");do
+  order='plain drained'
+  if ((n%2==0));then order='drained plain';fi
+  for mode in $order;do
+    log=$1/$n-$mode
+    command="readlink /proc/self/ns/ipc
+if [[ $mode == drained ]];then
+  LD_PRELOAD=/libagnocast_heaphook.so /bin/true
+  sleep 1.25
+  if compgen -G '/dev/shm/agnocast@*';then exit 9;fi
+else
+  /bin/true
+  sleep 1.25
+fi
+$(cat single)"
+    bash "$d/B/launch" "$(cat "$d/bench/env")
+$command" >"$log" 2>&1 || { tail "$log";exit 1; }
+    if [[ "$(grep ^first "$log"|cut -d' ' -f2-)" != "$(grep ^second "$log"|cut -d' ' -f2-)" ]]; then echo "lost $log";fi
+  done
+done

@@ -1,0 +1,8 @@
+set -e
+d=/tmp/restore3
+bash "$d/B/launch" "$(cat "$d/bench/env")
+python3 ns.py
+for n in {1..10}; do
+echo trial=\$n
+$(cat single)
+done" > "$1" 2>&1

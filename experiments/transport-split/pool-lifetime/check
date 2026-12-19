@@ -1,0 +1,9 @@
+set -e
+d=/tmp/restore3
+mkdir "$1"
+for i in $(seq 1 "$2"); do
+  bash "$d/B/launch" "$(cat "$d/bench/env")
+python3 ns.py
+./strace -f -ttt -o /tmp/cleanup -e trace=openat,unlink,unlinkat,exit_group env LD_PRELOAD=/libagnocast_heaphook.so sleep 1.4
+grep -E 'agnocast@|exit_group' /tmp/cleanup" >"$1/$i" 2>&1 || { tail "$1/$i";exit 1; }
+done

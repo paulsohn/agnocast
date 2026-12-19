@@ -1,0 +1,9 @@
+inode 4026532821 namespace_id 182991
+23    1797640046.618794 exit_group(0)   = ?
+24    1797640046.619729 exit_group(0)   = ?
+22    1797640046.621917 openat(AT_FDCWD, "/dev/shm/agnocast@22", O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC, 0666) = 4
+27    1797640047.622453 unlink("/dev/shm/agnocast@208") = -1 ENOENT (No such file or directory)
+27    1797640047.622650 unlink("/dev/shm/agnocast@207") = -1 ENOENT (No such file or directory)
+22    1797640048.025210 exit_group(0)   = ?
+27    1797640048.622957 unlink("/dev/shm/agnocast@22") = 0
+27    1797640048.623382 exit_group(0)   = ?

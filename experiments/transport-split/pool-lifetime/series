@@ -1,0 +1,10 @@
+set -e
+d=/tmp/restore3
+mkdir "$1"
+for n in $(seq 1 "$2");do
+ l=$1/$n
+ bash "$d/B/launch" "$(cat "$d/bench/env" single)" >"$l" 2>&1 || { tail "$l";exit 1; }
+ head -1 "$l"
+ grep -m1 'unlink(.*agnocast@.*ENOENT' "$l" || true
+ if [[ "$(grep ^first "$l"|cut -d' ' -f2-)" != "$(grep ^second "$l"|cut -d' ' -f2-)" ]];then echo "lost $l";break;fi
+done

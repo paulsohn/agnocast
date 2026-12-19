@@ -1,0 +1,72 @@
+ipc:[4026532821]
+registered 23
+registered 24
+registered 25
+registered 26
+registered 27
+registered 28
+registered 29
+registered 30
+registered 31
+registered 32
+registered 33
+first /dev/shm/agnocast@23 /dev/shm/agnocast@24 /dev/shm/agnocast@25 /dev/shm/agnocast@26 /dev/shm/agnocast@27 /dev/shm/agnocast@28 /dev/shm/agnocast@29 /dev/shm/agnocast@30 /dev/shm/agnocast@31 /dev/shm/agnocast@32 /dev/shm/agnocast@33
+second /dev/shm/agnocast@23 /dev/shm/agnocast@24 /dev/shm/agnocast@25 /dev/shm/agnocast@26 /dev/shm/agnocast@27 /dev/shm/agnocast@28 /dev/shm/agnocast@29 /dev/shm/agnocast@30 /dev/shm/agnocast@32 /dev/shm/agnocast@33
+35    1797639908.706502 exit_group(0)   = ?
+36    1797639908.706825 exit_group(0)   = ?
+38    1797639908.708780 exit_group(0 <unfinished ...>
+37    1797639908.708792 exit_group(0 <unfinished ...>
+38    1797639908.708845 <... exit_group resumed>) = ?
+37    1797639908.708856 <... exit_group resumed>) = ?
+39    1797639908.709012 exit_group(0 <unfinished ...>
+40    1797639908.709041 exit_group(0 <unfinished ...>
+39    1797639908.709053 <... exit_group resumed>) = ?
+40    1797639908.709098 <... exit_group resumed>) = ?
+27    1797639908.715634 openat(AT_FDCWD, "/dev/shm/agnocast@27", O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC, 0666) = 4
+25    1797639908.716507 openat(AT_FDCWD, "/dev/shm/agnocast@25", O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC, 0666 <unfinished ...>
+23    1797639908.716525 openat(AT_FDCWD, "/dev/shm/agnocast@23", O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC, 0666 <unfinished ...>
+24    1797639908.716668 openat(AT_FDCWD, "/dev/shm/agnocast@24", O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC, 0666 <unfinished ...>
+26    1797639908.716824 openat(AT_FDCWD, "/dev/shm/agnocast@26", O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC, 0666 <unfinished ...>
+28    1797639908.717363 openat(AT_FDCWD, "/dev/shm/agnocast@28", O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC, 0666 <unfinished ...>
+59    1797639908.718106 exit_group(0 <unfinished ...>
+58    1797639908.718119 exit_group(0 <unfinished ...>
+60    1797639908.718197 exit_group(0 <unfinished ...>
+59    1797639908.718210 <... exit_group resumed>) = ?
+58    1797639908.718221 <... exit_group resumed>) = ?
+61    1797639908.718308 exit_group(0 <unfinished ...>
+60    1797639908.718321 <... exit_group resumed>) = ?
+61    1797639908.718392 <... exit_group resumed>) = ?
+29    1797639908.719345 openat(AT_FDCWD, "/dev/shm/agnocast@29", O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC, 0666 <unfinished ...>
+30    1797639908.720666 openat(AT_FDCWD, "/dev/shm/agnocast@30", O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC, 0666) = 4
+31    1797639908.722101 openat(AT_FDCWD, "/dev/shm/agnocast@31", O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC, 0666 <unfinished ...>
+32    1797639908.723128 openat(AT_FDCWD, "/dev/shm/agnocast@32", O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC, 0666) = 4
+33    1797639908.723773 openat(AT_FDCWD, "/dev/shm/agnocast@33", O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC, 0666) = 4
+34    1797639908.920086 exit_group(0)   = ?
+56    1797639909.717416 unlink("/dev/shm/agnocast@36") = -1 ENOENT (No such file or directory)
+56    1797639909.717644 unlink("/dev/shm/agnocast@31") = 0
+68    1797639909.733385 exit_group(0)   = ?
+27    1797639910.375824 exit_group(0)   = ?
+25    1797639910.377152 exit_group(0)   = ?
+23    1797639910.377562 exit_group(0)   = ?
+28    1797639910.377694 exit_group(0)   = ?
+26    1797639910.377796 exit_group(0)   = ?
+24    1797639910.377943 exit_group(0)   = ?
+29    1797639910.378772 exit_group(0 <unfinished ...>
+29    1797639910.378825 <... exit_group resumed>) = ?
+30    1797639910.379067 exit_group(0)   = ?
+31    1797639910.379238 exit_group(0)   = ?
+32    1797639910.379511 exit_group(0)   = ?
+33    1797639910.379676 exit_group(0)   = ?
+22    1797639910.380861 exit_group(0)   = ?
+56    1797639910.717975 unlink("/dev/shm/agnocast@31") = -1 ENOENT (No such file or directory)
+56    1797639910.718152 unlink("/dev/shm/agnocast@28") = 0
+56    1797639910.718296 unlink("/dev/shm/agnocast@26") = 0
+56    1797639910.718403 unlink("/dev/shm/agnocast@32") = 0
+56    1797639910.718499 unlink("/dev/shm/agnocast@23") = 0
+56    1797639910.718597 unlink("/dev/shm/agnocast@27") = 0
+56    1797639910.718700 unlink("/dev/shm/agnocast@29") = 0
+56    1797639910.718804 unlink("/dev/shm/agnocast@24") = 0
+56    1797639910.718905 unlink("/dev/shm/agnocast@33") = 0
+56    1797639910.719005 unlink("/dev/shm/agnocast@30") = 0
+56    1797639910.719105 unlink("/dev/shm/agnocast@25") = 0
+56    1797639910.719333 exit_group(0)   = ?
