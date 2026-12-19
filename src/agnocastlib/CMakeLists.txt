@@ -23,6 +23,7 @@ find_package(rclcpp_components REQUIRED)
 find_package(rcl_yaml_param_parser REQUIRED)
 find_package(rcpputils REQUIRED)
 find_package(rmw REQUIRED)
+find_package(agnocast_transport REQUIRED)
 find_package(tracetools REQUIRED)
 find_package(LTTngUST REQUIRED)
 
@@ -47,7 +48,7 @@ find_package(rosidl_typesupport_introspection_cpp REQUIRED)
 
 add_library(agnocast SHARED
   src/agnocast.cpp src/agnocast_utils.cpp src/agnocast_publisher.cpp src/agnocast_subscription.cpp
-  src/agnocast_smart_pointer.cpp src/agnocast_callback_info.cpp src/agnocast_epoll.cpp src/agnocast_epoll_update_dispatcher.cpp src/agnocast_timer_info.cpp src/agnocast_timer.cpp src/agnocast_executor.cpp
+  src/agnocast_callback_info.cpp src/agnocast_epoll.cpp src/agnocast_epoll_update_dispatcher.cpp src/agnocast_timer_info.cpp src/agnocast_timer.cpp src/agnocast_executor.cpp
   src/agnocast_single_threaded_executor.cpp src/agnocast_multi_threaded_executor.cpp
   src/agnocast_callback_isolated_executor.cpp
   src/agnocast_tracepoint_wrapper.c src/agnocast_client.cpp src/agnocast_service.cpp src/agnocast_service_event_publisher.cpp
@@ -64,6 +65,7 @@ add_library(agnocast SHARED
   src/vendor/rclcpp/generic_service.cpp src/vendor/rclcpp/generic_client.cpp)
 
 target_link_libraries(agnocast
+  agnocast_transport::agnocast_transport
   ${rclcpp_TARGETS}
   ${rcpputils_TARGETS}
   ${rmw_TARGETS}
@@ -137,6 +139,8 @@ install(
   TARGETS agnocast_component_container agnocast_component_container_mt agnocast_component_container_cie
   DESTINATION lib/${PROJECT_NAME}
 )
+
+set_target_properties(agnocast PROPERTIES OUTPUT_NAME agnocast_client)
 
 install(TARGETS agnocast
   EXPORT export_${PROJECT_NAME}
@@ -487,7 +491,7 @@ endif()
 
 ament_export_targets(export_${PROJECT_NAME} HAS_LIBRARY_TARGET)
 ament_export_include_directories(include)
-ament_export_dependencies(rclcpp rcpputils rmw rosgraph_msgs ament_index_cpp rosidl_typesupport_introspection_cpp
+ament_export_dependencies(agnocast_transport rclcpp rcpputils rmw rosgraph_msgs ament_index_cpp rosidl_typesupport_introspection_cpp
   agnocast_cie_thread_configurator agnocast_cie_config_msgs message_filters tf2 tf2_ros tf2_msgs geometry_msgs diagnostic_msgs diagnostic_updater)
 if(rclcpp_VERSION_MAJOR GREATER_EQUAL 21)
   ament_export_dependencies(service_msgs)

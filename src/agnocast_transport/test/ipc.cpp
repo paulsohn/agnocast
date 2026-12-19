@@ -1,0 +1,77 @@
+#include "agnocast/ipc_publisher.hpp"
+#include "agnocast/ipc_subscription.hpp"
+
+#include <poll.h>
+#include <rmw/qos_profiles.h>
+
+#include <stdexcept>
+
+/// Exercise the actual heaphook and driver, without a node or executor.
+int main()
+{
+  using namespace agnocast;
+  if (agnocast_fd < 0) {
+    std::fprintf(stderr, "Run with the matching Agnocast heaphook in LD_PRELOAD.\n");
+    return 77;
+  }
+  const std::string topic = "/ipc_test_" + std::to_string(getpid());
+  constexpr uint32_t count = MAX_RECEIVE_NUM + 3;
+  auto qos = rmw_qos_profile_default;
+  qos.depth = count;
+  qos.durability = RMW_QOS_POLICY_DURABILITY_TRANSIENT_LOCAL;
+  IpcPublisher writer("/writer", topic, qos);
+  auto release = [](void * ptr) { ::operator delete(ptr); };
+  auto cancelled = writer.borrow_loaned_message(sizeof(uint32_t));
+  if (!is_in_local_mempool(cancelled.get(), sizeof(uint32_t)) ||
+      is_in_local_mempool(&writer, 1) || is_in_local_mempool(cancelled.get(), SIZE_MAX) ||
+      is_in_local_mempool(cancelled.get(), 0)) return 10;
+  auto alias = cancelled;
+  writer.cancel_message(std::move(cancelled), release);
+  if (alias) return 1;
+
+  // A late joiner must receive the entire history without another publication.
+  for (uint32_t i = 0; i < count; ++i) {
+    auto sample = writer.borrow_loaned_message(sizeof(uint32_t));
+    new (sample.get()) uint32_t(i);
+    alias = sample;
+    writer.publish(std::move(sample), release);
+    if (alias) return 2;
+  }
+  {
+    IpcSubscription reader("/reader", topic, qos, false);
+    if (reader.get_publisher_count() != 1 || writer.get_subscription_count() != 1) return 3;
+    pollfd ready{reader.fd(), POLLIN, 0};
+    uint32_t received = 0;
+    IpcSubscription::Loan first;
+    while (received < count) {
+      if (poll(&ready, 1, 1000) != 1 || !(ready.revents & POLLIN)) return 4;
+      reader.receive([&](IpcSubscription::Loan sample) {
+        if (!received) first = sample;
+        if (*static_cast<const uint32_t *>(sample.get()) != received++) {
+          throw std::runtime_error("out-of-order retained sample");
+        }
+      });
+    }
+    if (*static_cast<const uint32_t *>(first.get()) != 0) return 5;
+  }
+  if (writer.get_subscription_count() != 0) return 6;
+
+  // Admission can fail after the kernel has granted a full batch of loans.
+  // The next batch must remain readable even without another publication.
+  IpcSubscription reader("/throwing_reader", topic, qos, false);
+  struct Rejected
+  {
+  };
+  try {
+    reader.receive([](IpcSubscription::Loan) { throw Rejected{}; });
+    return 7;
+  } catch (const Rejected &) {
+  }
+  uint32_t next = MAX_RECEIVE_NUM;
+  reader.receive([&](IpcSubscription::Loan sample) {
+    if (*static_cast<const uint32_t *>(sample.get()) != next++) {
+      throw std::runtime_error("incorrect batch continuation");
+    }
+  });
+  return next == count ? 0 : 8;
+}

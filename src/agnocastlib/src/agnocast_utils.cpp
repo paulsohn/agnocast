@@ -50,23 +50,6 @@ void validate_ld_preload()
   }
 }
 
-uint32_t get_ros_domain_id()
-{
-  const char * domain_id_env = getenv("ROS_DOMAIN_ID");
-  if (domain_id_env == nullptr || *domain_id_env == '\0') {
-    return 0;
-  }
-  char * end = nullptr;
-  errno = 0;
-  const uint64_t value = std::strtoul(domain_id_env, &end, 10);
-  // Out-of-range values would silently wrap into an unintended domain (e.g. 0),
-  // breaking isolation, so reject them rather than truncate.
-  if (*end != '\0' || errno != 0 || value > std::numeric_limits<uint32_t>::max()) {
-    return 0;
-  }
-  return static_cast<uint32_t>(value);
-}
-
 // UDS-address suffix that scopes the per-IPC-namespace bridge listener by domain.
 // The kmod keys the bridge manager on the *parsed* domain, so this must use
 // get_ros_domain_id() and not the raw env string. Domain 0 takes no suffix,
