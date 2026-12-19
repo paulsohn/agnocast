@@ -1,5 +1,9 @@
 # Move a same-host ROS 2 project from Cyclone DDS to rmw_agnocast
 
+> **Pilot 4 development branch.** See [reconstruction and guest tests](PILOT4.md).
+> The Pilot 3 installation and compatibility instructions apply only to the tagged release.
+> Do not use the Pilot 3 driver with this checkout.
+
 Start with an ordinary ROS 2 Lyrical project that you normally run with Cyclone DDS. Build your application once against the middleware overlay, then select the RMW when you launch it. On this revision, every supported topic in that process uses native shared memory by default. Your node code, topic names, remappings, executor and launch descriptions can stay as they are.
 
 Choose two processes on the same Linux host, running as the same user with the same ROS domain, IPC namespace, accessible /dev/agnocast and shared /dev/shm. Use matching builds on both ends. The worked example exchanges std_msgs/msg/String with ordinary rclcpp and then records it locally. Step 7 exports the same topic to a stock Cyclone recorder.

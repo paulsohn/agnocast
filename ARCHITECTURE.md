@@ -38,7 +38,7 @@ ROS application or tool
     rcl
     rmw_agnocast ── graph records and wait sets
         │         └─ optional read-only agnocast_buffer views
-        agnocastlib
+        agnocast_transport ← native client (agnocastlib)
         shared pools, heap hook and /dev/agnocast
 
 Optional topic gateway
@@ -50,7 +50,8 @@ Optional topic gateway
 |---|---|
 | [rcl](src/rcl) and [rclcpp](src/rclcpp) | Protect type registration, preserve publisher loan returns across shutdown, support retained C++ subscription loans and unregister arrival notifications before callback storage expires. |
 | [rmw_agnocast](src/rmw_agnocast/src) | Own ROS handles, graph, QoS matching, message conversion, wait sets, services and events. |
-| [agnocastlib](src/agnocastlib) | Register transport endpoints, map publisher pools, acquire loans and report readiness. The native node API, executor and discovery agent are absent from this build. |
+| [agnocast_transport](src/agnocast_transport) | Register endpoints, map publisher pools, acquire loans and report readiness. |
+| [agnocastlib](src/agnocastlib) | Provide the native C++ API, executors and bridge independently of the RMW. |
 | [Heap hook](agnocast_heaphook) and [driver](agnocast_kmod) | Direct allocations into shared pools during transport operations and track cross-process references and history. |
 | [Gateway](src/rmw_agnocast_gateway) | Supervise separate local and network processes, translate serialized topics and optionally discover routes. |
 
@@ -59,8 +60,8 @@ A local island shares a device, IPC namespace, effective user and accessible
 [Context initialization](src/rmw_agnocast/src/context.cpp) checks the
 preloaded hook and the process's registered ROS domain. A context requesting
 a different domain must run in another process. The driver capability check
-distinguishes deferred history support from stock compatibility mode. A
-matching version string alone is insufficient.
+reports deferred history support. It cannot establish memfd compatibility
+by itself. Use the [matching Pilot 4 guest build](PILOT4.md).
 
 ## Follow a sample
 
@@ -127,7 +128,7 @@ allocation scope before returning the pointer, tracks the loan at the
 writer, and restores the scope on the thread that publishes or cancels it.
 The application must keep the publisher alive until then. See
 [loan handoff](src/rmw_agnocast/test/topic_check.cpp) and the
-[transport counter](src/agnocastlib/src/agnocast_publisher.cpp).
+[transport counter](src/agnocast_transport/src/agnocast_publisher.cpp).
 
 ### When a reader destroys itself
 
@@ -204,7 +205,7 @@ must preserve the behavior that motivated the workaround.
 | Thread-local allocation counter managed partly by the RMW | A loan can move to another thread while heap interception is thread-local. | A transport-owned allocation scope restores the previous state on success, cancellation and exceptions, including cross-thread handoff. |
 | Reader join chain and library retention | The last owner can disappear inside a notification. | Independent worker state survives callback teardown, external finalization still waits, and no worker executes unloaded code. |
 | Periodic publisher reclamation | The writer can close before the last remote loan returns. | A transport completion signal permits exactly-once destruction after release or peer death without polling. |
-| [Failed pool tracking](src/agnocastlib/src/agnocast_subscription.cpp) | Reopening a name after PID reuse could map a different publisher's storage. | Stable pool identity permits recovery. Today an unavailable range rejects affected batches. Uncertain mapping state can stop new receives process-wide until restart. |
+| [Failed pool tracking](src/agnocast_transport/src/agnocast_subscription.cpp) | The first read transfers a pool descriptor only once. | On descriptor exhaustion the Pilot 4 driver rolls back reservations. A later call can retry. Mapping failure rejects affected batches. Uncertain mapping state can stop new receives process-wide until restart. |
 | Fatal transport count queries | Some inherited ioctl failure paths terminate the process. | Propagate an explicit unknown result without confusing a failed query with zero peers or a ready service. |
 | Separate graph records and driver registrations | ROS needs richer metadata than the transport exposes. | Define and test how observations converge after creation, teardown, descriptor exhaustion and process death. |
 | Experimental direct polling by topic | A wait set can sometimes avoid a worker handoff. | Preserve acquisition under slow callbacks, multiple waiters and notification registration before considering a different default. |
