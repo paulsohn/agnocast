@@ -18,6 +18,18 @@ LOCAL = "rmw_agnocast"
 NETWORK = "rmw_cyclonedds_cpp"
 
 
+def pool_rss_kib(smaps):
+    total = 0
+    pool = False
+    for line in smaps.splitlines():
+        if re.match(r"^[0-9a-f]+-[0-9a-f]+ ", line):
+            path = line.split(maxsplit=5)[5:]
+            pool = bool(path) and path[0].removesuffix(" (deleted)") == "/memfd:agnocast_shm"
+        elif pool and line.startswith("Rss:"):
+            total += int(line.split()[1])
+    return total
+
+
 class Interrupted(Exception):
     pass
 
@@ -84,9 +96,9 @@ class Run:
             fields = dict(line.split(":", 1) for line in (proc/"status").read_text().splitlines())
             anon[name] = int(fields["RssAnon"].split()[0])
             # Resident shared pages can be reusable even after their objects are free.
-            pools[name] = sum(int(m) for m in re.findall(
-                r"^.*?/dev/shm/agnocast@[^\n]*\n(?:[^\n]*\n){0,6}?Rss:\s+(\d+)",
-                (proc/"smaps").read_text(), re.MULTILINE))
+            # The kernel shows memfd mappings as /memfd:agnocast_shm (deleted).
+            # Track only the matching VMA's Rss line, independent of smaps field order.
+            pools[name] = pool_rss_kib((proc/"smaps").read_text())
             stats[name] = [int(fields["VmRSS"].split()[0]), int(fields["Threads"]),
                            len(list((proc/"fd").iterdir()))]
         shm = shutil.disk_usage("/dev/shm").used
