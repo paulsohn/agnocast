@@ -31,6 +31,8 @@ struct publisher_shm_info
 // Kernel-only counterpart to publisher_shm_info that carries the memfd file pointer.
 struct publisher_shm_info_internal
 {
+  struct mempool_entry * pool;
+  int reserved_fd;
   struct file * memf;
   uint64_t shm_addr;
   uint64_t shm_size;
