@@ -84,6 +84,7 @@ static inline void agnocast_eventfd_put(struct eventfd_ctx * ctx)
 
 struct process_info
 {
+  atomic_t exiting;
   enum process_role role;
   pid_t global_pid;
   struct mempool_entry * mempool_entry;
@@ -108,6 +109,8 @@ struct publisher_info
   uint32_t qos_depth;
   bool qos_is_transient_local;
   uint32_t entries_num;
+  bool removed;
+  bool awaiting_owner;  // Preserve addresses until the owner drains them.
   bool is_bridge;
   // The eventfd contexts PUBLISH signals, in no particular order. Membership depends only on the
   // endpoints, never on the message, so the list is built as endpoints register and publish only
@@ -130,6 +133,7 @@ static inline void free_publisher_info(struct publisher_info * pub_info)
 struct subscriber_info
 {
   topic_local_id_t id;
+  unsigned int reference_slot;
   // The endpoint's ROS domain (see publisher_info::domain_id).
   uint32_t domain_id;
   pid_t pid;
@@ -172,7 +176,10 @@ struct topic_struct
   struct rb_root entries;
   DECLARE_HASHTABLE(pub_info_htable, PUB_INFO_HASH_BITS);
   DECLARE_HASHTABLE(sub_info_htable, SUB_INFO_HASH_BITS);
+  // Handles stay unique for the topic lifetime. Only the internal reference slots
+  // are recycled, under global_htables_rwsem (write).
   topic_local_id_t current_pubsub_id;
+  DECLARE_BITMAP(subscriber_slots, MAX_SUBSCRIBER_NUM);
   int64_t current_entry_id;
   uint32_t ros2_subscriber_num;  // Updated by Bridge Manager
   uint32_t ros2_publisher_num;   // Updated by Bridge Manager
@@ -258,6 +265,7 @@ extern DECLARE_HASHTABLE(domain_rule_htable, TOPIC_HASH_BITS);
 // (removal and is_agnocast_pid() are by pid); a (ns, domain) lookup scans.
 struct discovery_agent_info
 {
+  atomic_t exiting;
   pid_t pid;
   const struct ipc_namespace * ipc_ns;
   uint32_t domain_id;
@@ -303,9 +311,12 @@ void agnocast_rebuild_notify_lists(struct topic_wrapper * wrapper);
 
 long agnocast_ioctl(struct file * file, unsigned int cmd, unsigned long arg);
 
-// Ring buffer to hold exited pids.
-// EXIT_QUEUE_SIZE (65536) far exceeds mempool_num (default 4096), and only Agnocast PIDs are
-// enqueued (via is_agnocast_pid()), each exiting at most once, so the ring buffer cannot overflow.
+// The ring holds PID hints. On overflow the worker scans marked records.
+extern bool rescan_exits;
+bool agnocast_mark_exiting(pid_t pid);
+void agnocast_drain_marked(pid_t pid);
+void agnocast_drain_marked_locked(pid_t pid);
+void agnocast_rescan_exits(void);
 // pid_queue_lock is a raw_spinlock_t and worker_wait an swait queue because
 // agnocast_enqueue_exit_pid() runs in tracepoint context, where sleeping locks are forbidden on
 // PREEMPT_RT (spinlock_t, including the one embedded in wait_queue_head, becomes a sleeping

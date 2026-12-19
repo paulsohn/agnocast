@@ -21,6 +21,7 @@ uint32_t queue_tail;
 struct task_struct * worker_task;
 DECLARE_SWAIT_QUEUE_HEAD(worker_wait);
 int has_new_pid;
+bool rescan_exits;
 
 struct tracepoint * tp_sched_process_exit;
 
@@ -48,17 +49,11 @@ static void pre_handler_subscriber_exit(struct topic_wrapper * wrapper, const pi
   struct hlist_node * tmp_leaving;
   hlist_for_each_entry_safe(sub_info, tmp_leaving, &leaving, node)
   {
-    const topic_local_id_t subscriber_id = sub_info->id;
+    const unsigned int slot = sub_info->reference_slot;
+    __clear_bit(slot, wrapper->topic->subscriber_slots);
 
     hlist_del(&sub_info->node);
     free_subscriber_info(sub_info);
-
-    if (subscriber_id < 0 || subscriber_id >= MAX_TOPIC_LOCAL_ID) {
-      dev_warn(
-        agnocast_device, "subscriber_id %d out of range [0, %d). (%s)\n", subscriber_id,
-        MAX_TOPIC_LOCAL_ID, __func__);
-      continue;
-    }
 
     struct rb_root * root = &wrapper->topic->entries;
     struct rb_node * node = rb_first(root);
@@ -67,7 +62,7 @@ static void pre_handler_subscriber_exit(struct topic_wrapper * wrapper, const pi
       node = rb_next(node);
 
       // The subscriber may not have referenced this entry, so the bit may already be 0.
-      clear_bit(subscriber_id, en->referencing_subscribers);
+      clear_bit(slot, en->referencing_subscribers);
 
       if (agnocast_is_referenced(en)) continue;
 
@@ -104,6 +99,11 @@ static void pre_handler_publisher_exit(struct topic_wrapper * wrapper, const pid
     if (pub_info->pid != pid) continue;
 
     const topic_local_id_t publisher_id = pub_info->id;
+    // No owner can retry after exit. Permit the pressure sweep to retire this
+    // record once the last outstanding subscriber reference has gone.
+    pub_info->removed = true;
+    pub_info->awaiting_owner = false;
+    pub_info->pid = -1;  // Never relink retained history to a recycled PID.
 
     // Publisher-side handles do not participate in reference counting, so we don't need
     // to remove publisher references. Just clean up entries that have no subscriber references.
@@ -242,7 +242,7 @@ void agnocast_process_exit(void * data, struct task_struct * task)
 
   // Skip non-Agnocast PIDs to avoid the full
   // enqueue → wake → dequeue → rwsem pipeline for unrelated exits.
-  if (is_agnocast_pid(task->tgid)) agnocast_enqueue_exit_pid(task->tgid);
+  agnocast_enqueue_exit_pid(task->tgid);
 }
 
 void agnocast_enqueue_exit_pid(const pid_t pid)
@@ -250,7 +250,9 @@ void agnocast_enqueue_exit_pid(const pid_t pid)
   unsigned long flags;
   uint32_t next;
 
-  bool need_wakeup = false;
+  // The tracepoint runs before PID reuse. Mark the registration itself,
+  // once, even if multiple threads observe the last live count.
+  if (!agnocast_mark_exiting(pid)) return;
 
   raw_spin_lock_irqsave(&pid_queue_lock, flags);
 
@@ -259,21 +261,13 @@ void agnocast_enqueue_exit_pid(const pid_t pid)
   if (next != queue_head) {  // queue is not full
     exit_pid_queue[queue_tail] = pid;
     queue_tail = next;
-    // Pairs with smp_load_acquire() in the worker thread; ensures the queue write
-    // is visible before the worker observes has_new_pid == 1.
-    smp_store_release(&has_new_pid, 1);
-    need_wakeup = true;
-  }
-
-  raw_spin_unlock_irqrestore(&pid_queue_lock, flags);
-
-  if (need_wakeup) {
-    swake_up_one(&worker_wait);
   } else {
-    dev_warn(
-      agnocast_device,
-      "exit_pid_queue is full! consider expanding the queue size. (enqueue_exit_pid)\n");
+    // The ring is a wakeup optimization. The marked records remain authoritative.
+    rescan_exits = true;
   }
+  smp_store_release(&has_new_pid, 1);
+  raw_spin_unlock_irqrestore(&pid_queue_lock, flags);
+  swake_up_one(&worker_wait);
 }
 
 // Caller holds global_htables_rwsem (write).
@@ -292,8 +286,8 @@ void agnocast_remove_discovery_agent_by_pid(const pid_t pid)
   }
 }
 
-// RCU-protected check: returns true if pid is a registered agnocast process or discovery agent.
-bool is_agnocast_pid(const pid_t pid)
+// With mark set, report only a new transition to exiting. Otherwise check membership.
+static bool lookup_registration(pid_t pid, bool mark)
 {
   struct process_info * proc_info;
   struct discovery_agent_info * agent;
@@ -302,17 +296,16 @@ bool is_agnocast_pid(const pid_t pid)
   hash_for_each_possible_rcu(proc_info_htable, proc_info, node, hash_min(pid, PROC_INFO_HASH_BITS))
   {
     if (proc_info->global_pid == pid) {
-      found = true;
+      found = !mark || !atomic_xchg(&proc_info->exiting, 1);
       break;
     }
   }
-  if (!found) {
+  if (!found || mark) {
     hash_for_each_possible_rcu(
       discovery_agent_htable, agent, node, hash_min(pid, DISCOVERY_AGENT_HASH_BITS))
     {
       if (agent->pid == pid) {
-        found = true;
-        break;
+        found |= !mark || !atomic_xchg(&agent->exiting, 1);
       }
     }
   }
@@ -320,40 +313,54 @@ bool is_agnocast_pid(const pid_t pid)
   return found;
 }
 
-// Called from sched_process_exit tracepoint. Not an ioctl function, so we manage locks here
-// directly.
+bool is_agnocast_pid(const pid_t pid)
+{
+  return lookup_registration(pid, false);
+}
+
+bool agnocast_mark_exiting(pid_t pid)
+{
+  return lookup_registration(pid, true);
+}
+
+#ifdef KUNIT_BUILD
 void agnocast_process_exit_cleanup(const pid_t pid)
 {
+  agnocast_mark_exiting(pid);
+  agnocast_drain_marked(pid);
+}
+#endif
+
+void agnocast_drain_marked(pid_t pid)
+{
   down_write(&global_htables_rwsem);
+  agnocast_drain_marked_locked(pid);
+  up_write(&global_htables_rwsem);
+}
 
-  // The discovery agent is tracked outside proc_info and has no proc_info entry, so drain it
-  // here before the proc_info lookup (which would otherwise return early for the agent's pid).
-  agnocast_remove_discovery_agent_by_pid(pid);
-
-  // The PID was already filtered by is_agnocast_pid() in the kprobe handler, but the state may
-  // have changed between then and now (e.g., the process was already cleaned up by a prior call).
-  struct process_info * proc_info = NULL;
-  uint32_t hash_val = hash_min(pid, PROC_INFO_HASH_BITS);
-  hash_for_each_possible(proc_info_htable, proc_info, node, hash_val)
+// Also called before registration. A delayed or duplicate notification
+// cannot match an unmarked replacement that happens to have the same PID.
+void agnocast_drain_marked_locked(pid_t pid)
+{
+  struct discovery_agent_info * agent;
+  struct hlist_node * tmp;
+  hash_for_each_possible_safe(
+    discovery_agent_htable, agent, tmp, node, hash_min(pid, DISCOVERY_AGENT_HASH_BITS))
   {
-    if (proc_info->global_pid == pid) {
-      break;
+    if (agent->pid == pid && atomic_read(&agent->exiting)) {
+      hash_del_rcu(&agent->node);
+      kfree_rcu(agent, rcu_head);
     }
   }
-
-  if (!proc_info || proc_info->global_pid != pid) {
-    up_write(&global_htables_rwsem);
-    return;
-  }
+  struct process_info * proc_info = agnocast_find_process_info(pid);
+  if (!proc_info || !atomic_read(&proc_info->exiting)) return;
 
   hash_del_rcu(&proc_info->node);
   kfree_rcu(proc_info, rcu_head);
-
   free_memory(pid);
 
   struct topic_wrapper * wrapper;
   struct hlist_node * node;
-  struct hlist_node * tmp;
   int bkt;
   hash_for_each_safe(topic_hashtable, bkt, node, wrapper, node)
   {
@@ -377,9 +384,26 @@ void agnocast_process_exit_cleanup(const pid_t pid)
     }
   }
 
-  up_write(&global_htables_rwsem);
-
 #ifndef KUNIT_BUILD
   dev_info(agnocast_device, "Process (pid=%d) has exited. (%s)\n", pid, __func__);
 #endif
+}
+
+void agnocast_rescan_exits(void)
+{
+  int bkt;
+  struct hlist_node * next;
+  struct process_info * proc;
+  struct discovery_agent_info * agent;
+  down_write(&global_htables_rwsem);
+  hash_for_each_safe(proc_info_htable, bkt, next, proc, node) {
+    if (atomic_read(&proc->exiting)) agnocast_drain_marked_locked(proc->global_pid);
+  }
+  hash_for_each_safe(discovery_agent_htable, bkt, next, agent, node) {
+    if (atomic_read(&agent->exiting)) {
+      hash_del_rcu(&agent->node);
+      kfree_rcu(agent, rcu_head);
+    }
+  }
+  up_write(&global_htables_rwsem);
 }

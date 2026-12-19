@@ -6,7 +6,7 @@
 #endif
 
 MODULE_LICENSE("Dual BSD/GPL");
-MODULE_VERSION(VERSION);
+MODULE_VERSION(DRIVER_VERSION);
 
 #ifndef KUNIT_BUILD
 static int agnocast_init(void)
