@@ -1,0 +1,23 @@
+#!/bin/busybox sh
+[ "$$" -eq 1 ] || exit 2
+export PATH=/bin
+/bin/busybox --install -s /bin
+trap 'echo VM_EXIT; poweroff -f' EXIT
+set -e
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev
+mkdir -p /dev/shm
+mount -t tmpfs tmpfs /dev/shm
+echo 512 >/proc/sys/kernel/pid_max
+for test in grant late abandon mount backlog overflow; do
+  driver=normal
+  if [ "$test" = backlog ]; then driver=small; fi
+  if [ "$test" = overflow ]; then driver=slow; fi
+  insmod "/$driver.ko" mempool_num=16
+  echo "$test $(cat /sys/module/agnocast/srcversion)"
+  /probe "$test"
+  rmmod agnocast
+done
+dmesg | grep -E 'rescan triggered|BUG:|WARNING:|Oops:|general protection fault|segfault|hung task' || true
+echo DONE

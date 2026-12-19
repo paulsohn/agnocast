@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
 #include "agnocast_internal.h"
+#include <linux/file.h>
 
 int major;
 struct class * agnocast_class;
@@ -13,9 +14,10 @@ unsigned int pool_records;
 
 void retire_pool(struct process_info * entry)
 {
-  if (entry->role != PROCESS_ROLE_UNLINK_DAEMON) --pool_records;
+  if (entry->pool_file) fput(entry->pool_file);
+  if (!entry->unnamed && entry->role != PROCESS_ROLE_UNLINK_DAEMON) --pool_records;
 #ifndef KUNIT_BUILD
-  mntput(entry->ipc_mount);
+  if (!entry->unnamed) mntput(entry->ipc_mount);
 #endif
   kfree_rcu(entry, rcu_head);
 }
@@ -372,7 +374,7 @@ void agnocast_drain_marked_locked(pid_t pid)
   if (!proc_info || !atomic_read(&proc_info->exiting)) return;
 
   hash_del_rcu(&proc_info->node);
-  if (proc_info->role == PROCESS_ROLE_UNLINK_DAEMON) {
+  if (proc_info->unnamed || proc_info->role == PROCESS_ROLE_UNLINK_DAEMON) {
     retire_pool(proc_info);
   } else {
     list_add_tail(&proc_info->pending, &pending_pools);

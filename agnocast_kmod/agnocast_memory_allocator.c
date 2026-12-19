@@ -2,6 +2,8 @@
 #include "agnocast_memory_allocator.h"
 
 #include <linux/mm.h>
+#include <linux/file.h>
+#include <linux/fs.h>
 #include <linux/module.h>
 #include <linux/moduleparam.h>
 #include <linux/overflow.h>
@@ -131,6 +133,7 @@ struct mempool_entry * assign_memory(const pid_t pid)
     return NULL;
   }
   new_entry->pid = pid;
+  new_entry->grant = NULL;
 
   spin_lock_irqsave(&mempool_lock, flags);
   for (int i = 0; i < mempool_num; i++) {
@@ -150,7 +153,31 @@ struct mempool_entry * assign_memory(const pid_t pid)
   return result;
 }
 
-int reference_memory(struct mempool_entry * mempool_entry, const pid_t pid)
+// The slot cannot be recycled until all mapping references are gone.
+// Transfer the subscriber's file reference even if the owner exited.
+struct file * take_mapping_grant(uint64_t pool_id, pid_t pid)
+{
+  unsigned long flags;
+  struct mapped_pid_entry * entry;
+  struct file * file = NULL;
+  spin_lock_irqsave(&mempool_lock, flags);
+  for (int i = 0; i < mempool_num; i++) {
+    if (!mempool_entries[i].mapped_num || mempool_entries[i].pool_id != pool_id) continue;
+    list_for_each_entry(entry, &mempool_entries[i].mapped_pid_head, list) {
+      if (entry->pid == pid) {
+        file = entry->grant;
+        entry->grant = NULL;
+        break;
+      }
+    }
+    break;
+  }
+  spin_unlock_irqrestore(&mempool_lock, flags);
+  return file;
+}
+
+int reference_memory(
+  struct mempool_entry * mempool_entry, const pid_t pid, struct file * file)
 {
   struct mapped_pid_entry * new_entry;
   struct mapped_pid_entry * entry;
@@ -172,6 +199,7 @@ int reference_memory(struct mempool_entry * mempool_entry, const pid_t pid)
       return -EEXIST;
     }
   }
+  new_entry->grant = file ? get_file(file) : NULL;
   list_add(&new_entry->list, &mempool_entry->mapped_pid_head);
   mempool_entry->mapped_num++;
   spin_unlock_irqrestore(&mempool_lock, flags);
@@ -191,6 +219,7 @@ void free_memory(const pid_t pid)
     {
       if (entry->pid == pid) {
         list_del(&entry->list);
+        if (entry->grant) fput(entry->grant);
         kfree(entry);
         mempool_entries[i].mapped_num--;
         break;
@@ -211,6 +240,7 @@ void exit_memory_allocator(void)
     list_for_each_entry_safe(entry, tmp, &mempool_entries[i].mapped_pid_head, list)
     {
       list_del(&entry->list);
+      if (entry->grant) fput(entry->grant);
       kfree(entry);
     }
     mempool_entries[i].mapped_num = 0;

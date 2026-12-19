@@ -344,6 +344,8 @@ struct ioctl_add_domain_bridge_prefix_args
 };
 
 #define AGNOCAST_GET_VERSION_CMD _IOR(0xA6, 1, struct ioctl_get_version_args)
+#define AGNOCAST_ADD_UNNAMED_PROCESS_CMD _IOWR(0xA6, 39, union ioctl_add_process_args)
+#define AGNOCAST_OPEN_POOL_CMD _IOW(0xA6, 40, uint64_t)
 #define AGNOCAST_ADD_PROCESS_CMD _IOWR(0xA6, 2, union ioctl_add_process_args)
 #define AGNOCAST_ADD_SUBSCRIBER_CMD _IOWR(0xA6, 3, union ioctl_add_subscriber_args)
 #define AGNOCAST_ADD_PUBLISHER_CMD _IOWR(0xA6, 4, union ioctl_add_publisher_args)

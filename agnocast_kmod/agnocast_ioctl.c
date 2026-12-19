@@ -3,6 +3,9 @@
 
 #include <linux/uaccess.h>
 #include <linux/random.h>
+#include <linux/file.h>
+#include <linux/magic.h>
+#include <linux/namei.h>
 
 #ifndef KUNIT_BUILD
 // Kernel module uses global PIDs, whereas user-space and the interface between them use local PIDs.
@@ -750,7 +753,8 @@ static int set_publisher_shm_info(
       continue;
     }
 
-    int ret = reference_memory(proc_info->mempool_entry, subscriber_pid);
+    if (proc_info->unnamed && !proc_info->pool_file) return -ENXIO;
+    int ret = reference_memory(proc_info->mempool_entry, subscriber_pid, proc_info->pool_file);
     if (ret < 0) {
       if (ret == -EEXIST) {
         continue;
@@ -841,9 +845,9 @@ static bool has_alive_unlink_daemon(const struct ipc_namespace * ipc_ns)
   return false;
 }
 
-int agnocast_ioctl_add_process(
+static int register_process(
   const pid_t pid, const struct ipc_namespace * ipc_ns, const enum process_role role,
-  const uint32_t domain_id, union ioctl_add_process_args * ioctl_ret)
+  const uint32_t domain_id, union ioctl_add_process_args * ioctl_ret, bool unnamed)
 {
   int ret = 0;
 
@@ -873,7 +877,7 @@ int agnocast_ioctl_add_process(
     ret = -EINVAL;
     goto unlock;
   }
-  ioctl_ret->ret_unlink_daemon_exist = has_alive_unlink_daemon(ipc_ns);
+  ioctl_ret->ret_unlink_daemon_exist = !unnamed && has_alive_unlink_daemon(ipc_ns);
   ioctl_ret->ret_bridge_daemon_exist = has_alive_bridge_manager(ipc_ns, domain_id);
   ioctl_ret->ret_discovery_agent_exist = (agnocast_find_discovery_agent(ipc_ns, domain_id) != NULL);
 
@@ -891,7 +895,7 @@ int agnocast_ioctl_add_process(
   // cookie on namespace destruction even if the mount is still referenced.
   struct process_info * old;
   struct process_info * next;
-  list_for_each_entry_safe(old, next, &pending_pools, pending) {
+  if (!unnamed) list_for_each_entry_safe(old, next, &pending_pools, pending) {
     if (!READ_ONCE(old->ipc_mount->mnt_sb->s_fs_info)) {
       list_del(&old->pending);
       retire_pool(old);
@@ -899,7 +903,7 @@ int agnocast_ioctl_add_process(
   }
 #endif
   // Always allow registration of a daemon to drain a full queue.
-  if (role != PROCESS_ROLE_UNLINK_DAEMON && pool_records >= EXIT_QUEUE_SIZE) {
+  if (!unnamed && role != PROCESS_ROLE_UNLINK_DAEMON && pool_records >= EXIT_QUEUE_SIZE) {
     ret = -ENOSPC;
     goto unlock;
   }
@@ -927,7 +931,7 @@ int agnocast_ioctl_add_process(
   }
 
 #ifndef KUNIT_BUILD
-  new_proc_info->ipc_mount = mntget(ipc_ns->mq_mnt);
+  new_proc_info->ipc_mount = unnamed ? NULL : mntget(ipc_ns->mq_mnt);
 #endif
   // Serialize allocation under global_htables_rwsem. Randomize the starting
   // point across module reloads. Zero means no outstanding pool.
@@ -935,7 +939,11 @@ int agnocast_ioctl_add_process(
   if (!generation) generation = get_random_u64();
   if (!++generation) ++generation;
   new_proc_info->pool_id = generation;
-  if (role != PROCESS_ROLE_UNLINK_DAEMON) ++pool_records;
+  new_proc_info->mempool_entry->pool_id = generation;
+  new_proc_info->unnamed = unnamed;
+  new_proc_info->pool_file = NULL;
+  new_proc_info->ipc_inum = unnamed ? ipc_ns->ns.inum : 0;
+  if (!unnamed && role != PROCESS_ROLE_UNLINK_DAEMON) ++pool_records;
   ioctl_ret->ret_pool_id = generation;
   new_proc_info->ipc_ns = ipc_ns;
   new_proc_info->domain_id =
@@ -951,6 +959,13 @@ int agnocast_ioctl_add_process(
 unlock:
   up_write(&global_htables_rwsem);
   return ret;
+}
+
+int agnocast_ioctl_add_process(
+  const pid_t pid, const struct ipc_namespace * ipc_ns, const enum process_role role,
+  const uint32_t domain_id, union ioctl_add_process_args * ioctl_ret)
+{
+  return register_process(pid, ipc_ns, role, domain_id, ioctl_ret, false);
 }
 
 int agnocast_ioctl_add_subscriber(
@@ -3044,7 +3059,76 @@ static long get_version_cmd(struct ioctl_get_version_args __user * arg)
   return ret;
 }
 
-static long add_process_cmd(union ioctl_add_process_args __user * arg)
+static long open_pool_cmd(u64 __user * arg)
+{
+  u64 id;
+  struct file * file;
+  struct path dir;
+  int fd, ret;
+  if (get_user(id, arg)) return -EFAULT;
+  fd = get_unused_fd_flags(O_CLOEXEC);
+  if (fd < 0) return fd;
+
+  down_read(&global_htables_rwsem);
+  struct process_info * caller = agnocast_find_process_info(current->tgid);
+  if (!caller || !caller->unnamed || !same_pool_namespace(caller, current->nsproxy->ipc_ns)) {
+    up_read(&global_htables_rwsem);
+    ret = -EPERM;
+    goto fail;
+  }
+  if (id != caller->pool_id) {
+    struct file * source = take_mapping_grant(id, current->tgid);
+    ret = !source ? -ENOENT : 0;
+    if (source && (!caller->pool_file ||
+        source->f_path.mnt->mnt_sb != caller->pool_file->f_path.mnt->mnt_sb)) {
+      ret = -EXDEV;
+    }
+    up_read(&global_htables_rwsem);
+    if (ret) {
+      if (source) fput(source);
+      goto fail;
+    }
+    file = dentry_open(&source->f_path, O_RDONLY | O_LARGEFILE, current_cred());
+    fput(source);
+    if (IS_ERR(file)) {
+      ret = PTR_ERR(file);
+      goto fail;
+    }
+  } else {
+    up_read(&global_htables_rwsem);
+    // Use the process's tmpfs so its existing /dev/shm capacity limit applies.
+    ret = kern_path("/dev/shm", LOOKUP_FOLLOW | LOOKUP_DIRECTORY, &dir);
+    if (ret) goto fail;
+    if (dir.mnt->mnt_sb->s_magic != TMPFS_MAGIC) {
+      path_put(&dir);
+      ret = -EOPNOTSUPP;
+      goto fail;
+    }
+    file = file_open_root(&dir, ".", O_TMPFILE | O_EXCL | O_LARGEFILE | O_RDWR, 0444);
+    path_put(&dir);
+    if (IS_ERR(file)) {
+      ret = PTR_ERR(file);
+      goto fail;
+    }
+    down_write(&global_htables_rwsem);
+    caller = agnocast_find_process_info(current->tgid);
+    if (!caller || caller->pool_id != id || caller->pool_file) {
+      up_write(&global_htables_rwsem);
+      fput(file);
+      ret = -EALREADY;
+      goto fail;
+    }
+    caller->pool_file = get_file(file);
+    up_write(&global_htables_rwsem);
+  }
+  fd_install(fd, file);
+  return fd;
+fail:
+  put_unused_fd(fd);
+  return ret;
+}
+
+static long add_process_cmd(union ioctl_add_process_args __user * arg, bool unnamed)
 {
   int ret = 0;
   const pid_t pid = current->tgid;
@@ -3054,7 +3138,8 @@ static long add_process_cmd(union ioctl_add_process_args __user * arg)
   if (copy_from_user(&add_process_args, arg, sizeof(add_process_args))) return -EFAULT;
   enum process_role role = (enum process_role)add_process_args.role;
   uint32_t domain_id = add_process_args.domain_id;
-  ret = agnocast_ioctl_add_process(pid, ipc_ns, role, domain_id, &add_process_args);
+  if (unnamed && role == PROCESS_ROLE_UNLINK_DAEMON) return -EINVAL;
+  ret = register_process(pid, ipc_ns, role, domain_id, &add_process_args, unnamed);
   if (ret == 0) {
     if (copy_to_user(arg, &add_process_args, sizeof(add_process_args))) return -EFAULT;
   }
@@ -3801,7 +3886,11 @@ long agnocast_ioctl(struct file * file, unsigned int cmd, unsigned long arg)
     case AGNOCAST_GET_VERSION_CMD:
       return get_version_cmd((struct ioctl_get_version_args __user *)arg);
     case AGNOCAST_ADD_PROCESS_CMD:
-      return add_process_cmd((union ioctl_add_process_args __user *)arg);
+      return add_process_cmd((union ioctl_add_process_args __user *)arg, false);
+    case AGNOCAST_ADD_UNNAMED_PROCESS_CMD:
+      return add_process_cmd((union ioctl_add_process_args __user *)arg, true);
+    case AGNOCAST_OPEN_POOL_CMD:
+      return open_pool_cmd((uint64_t __user *)arg);
     case AGNOCAST_ADD_SUBSCRIBER_CMD:
       return add_subscriber_cmd((union ioctl_add_subscriber_args __user *)arg);
     case AGNOCAST_ADD_PUBLISHER_CMD:

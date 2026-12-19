@@ -85,6 +85,9 @@ struct process_info
   // The RCU hash node may still be visible after moving to the pending list.
   struct list_head pending;
   u64 pool_id;
+  bool unnamed;
+  struct file * pool_file;
+  unsigned int ipc_inum;
 #ifndef KUNIT_BUILD
   struct vfsmount * ipc_mount;
 #endif
@@ -114,6 +117,8 @@ static inline bool same_pool_namespace(
 #ifdef KUNIT_BUILD
   return entry->ipc_ns == ipc_ns;
 #else
+  if (entry->unnamed)
+    return entry->ipc_ns == ipc_ns && entry->ipc_inum == ipc_ns->ns.inum;
   return entry->ipc_mount == ipc_ns->mq_mnt;
 #endif
 }

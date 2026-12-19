@@ -1,0 +1,5 @@
+/delayed.ko inflight 251098D73DAD34F1C513B69
+inflight replacement survived
+DONE
+VM_EXIT
+[    3.407027] reboot: Power down

@@ -39,25 +39,18 @@ std::mutex mmap_mtx;
 void * map_area(
   const uint64_t pool_id, const uint64_t shm_addr, const uint64_t shm_size, const bool writable)
 {
-  const std::string shm_name = create_shm_name(pool_id);
-
-  int oflag = writable ? O_CREAT | O_EXCL | O_RDWR : O_RDONLY;
-  const int shm_mode = 0666;
-  int shm_fd = shm_open(shm_name.c_str(), oflag, shm_mode);
-  if (shm_fd == -1) {
-    const int open_errno = errno;
-    RCUTILS_LOG_ERROR_NAMED(
-      ipc_logger, "shm_open failed: %s (pool=%s operation=%s caller_pid=%d)", strerror(open_errno),
-      shm_name.c_str(), writable ? "create" : "open", static_cast<int>(getpid()));
-    errno = open_errno;
+  // No persistent directory entry. The driver drops its file reference at
+  // process exit and outstanding reader mappings retain the underlying pages.
+  int shm_fd = ioctl(agnocast_fd, AGNOCAST_OPEN_POOL_CMD, &pool_id);
+  if (shm_fd < 0) {
+    const int error = errno;
+    RCUTILS_LOG_ERROR_NAMED(ipc_logger, "Open pool failed: %s", strerror(error));
+    errno = error;
     return nullptr;
   }
 
   auto cleanup_shm_fd = [&](int error) {
     close(shm_fd);
-    if (writable) {
-      shm_unlink(shm_name.c_str());
-    }
     errno = error;
   };
 
@@ -125,55 +118,6 @@ void map_read_only_area(const uint64_t pool_id, const uint64_t shm_addr, const u
   if (map_area(pool_id, shm_addr, shm_size, false) == nullptr) {
     throw std::system_error(errno, std::generic_category(), "map publisher pool");
   }
-}
-
-/// Remove pools owned by exited processes in this IPC namespace.
-[[noreturn]] static void poll_for_unlink()
-{
-  // Register so the kernel module can tell a live daemon from a dead one. No domain_id: the
-  // kernel module records this daemon as belonging to none.
-  union ioctl_add_process_args add_process_args = {};
-  add_process_args.role = PROCESS_ROLE_UNLINK_DAEMON;
-  if (ioctl(agnocast_fd, AGNOCAST_ADD_PROCESS_CMD, &add_process_args) < 0) {
-    RCUTILS_LOG_ERROR_NAMED(ipc_logger, "AGNOCAST_ADD_PROCESS_CMD failed: %s", strerror(errno));
-    close(agnocast_fd);
-    exit(EXIT_FAILURE);
-  }
-
-  // Another daemon won the race and registered first; this one has nothing to do.
-  if (add_process_args.ret_unlink_daemon_exist) {
-    close(agnocast_fd);
-    exit(EXIT_SUCCESS);
-  }
-
-  while (true) {
-    sleep(1);
-
-    struct ioctl_get_exit_process_args get_exit_process_args = {};
-    do {
-      if (ioctl(agnocast_fd, AGNOCAST_GET_EXIT_PROCESS_CMD, &get_exit_process_args) < 0) {
-        RCUTILS_LOG_ERROR_NAMED(ipc_logger, "AGNOCAST_GET_EXIT_PROCESS_CMD failed: %s", strerror(errno));
-        close(agnocast_fd);
-        exit(EXIT_FAILURE);
-      }
-
-      const auto pool_id = get_exit_process_args.ret_pool_id;
-      if (pool_id == 0) break;
-      const std::string shm_name = create_shm_name(pool_id);
-      // A previous daemon may have unlinked this generation just before it died.
-      if (shm_unlink(shm_name.c_str()) < 0 && errno != ENOENT) {
-        RCUTILS_LOG_ERROR_NAMED(ipc_logger, "Cannot unlink %s: %s", shm_name.c_str(), strerror(errno));
-        break;
-      }
-      get_exit_process_args.ack_pool_id = pool_id;
-    } while (true);
-
-    if (get_exit_process_args.ret_daemon_should_exit) {
-      break;
-    }
-  }
-
-  exit(0);
 }
 
 struct semver
@@ -294,72 +238,6 @@ bool is_version_consistent(
   return true;
 }
 
-/// Fork the pool cleanup daemon before the application starts its workers.
-static void spawn_unlink_daemon()
-{
-  auto fail = [](const char * err_fmt) {
-    RCUTILS_LOG_ERROR_NAMED(ipc_logger, err_fmt, strerror(errno));
-    close(agnocast_fd);
-    exit(EXIT_FAILURE);
-  };
-
-  pid_t pid = fork();
-  if (pid < 0) {
-    fail("fork failed: %s");
-  }
-  if (pid == 0) {
-    unsetenv("LD_PRELOAD");
-
-    // Redirect stdio to /dev/null when stdout or stderr is an inherited pipe or socket. In that
-    // case, a process may be reading from the pipe and waiting on it to close, which can cause
-    // the process to hang because the daemon never closes it. Redirecting to /dev/null works around
-    // this issue.
-    struct stat st_out = {};
-    struct stat st_err = {};
-    if (fstat(STDOUT_FILENO, &st_out) < 0) {
-      fail("fstat for stdout failed: %s");
-    }
-    if (fstat(STDERR_FILENO, &st_err) < 0) {
-      fail("fstat for stderr failed: %s");
-    }
-
-    if (
-      S_ISFIFO(st_out.st_mode) || S_ISFIFO(st_err.st_mode) || S_ISSOCK(st_out.st_mode) ||
-      S_ISSOCK(st_err.st_mode)) {
-      int devnull = open("/dev/null", O_RDWR);
-      if (devnull < 0) {
-        fail("Failed to open /dev/null: %s");
-      }
-
-      // Send the output to the terminal rather than discarding it. Must be opened before setsid(),
-      // which drops the controlling terminal /dev/tty resolves against. stdin stays on /dev/null
-      // because this is write-only, so reads see EOF rather than EBADF.
-      const int tty = open("/dev/tty", O_WRONLY);
-      const int out_fd = (tty >= 0) ? tty : devnull;
-
-      if (dup2(devnull, STDIN_FILENO) < 0) {
-        fail("dup2 for stdin failed: %s");
-      }
-      if (dup2(out_fd, STDOUT_FILENO) < 0) {
-        fail("dup2 for stdout failed: %s");
-      }
-      if (dup2(out_fd, STDERR_FILENO) < 0) {
-        fail("dup2 for stderr failed: %s");
-      }
-      if (out_fd != devnull) {
-        close(out_fd);
-      }
-      close(devnull);
-    }
-
-    if (setsid() == -1) {
-      fail("setsid failed: %s");
-    }
-
-    poll_for_unlink();
-  }
-}
-
 // The preloaded allocator consumes this pair by value through the C ABI.
 struct initialize_agnocast_result
 {
@@ -414,20 +292,14 @@ extern "C" initialize_agnocast_result initialize_agnocast(
   union ioctl_add_process_args add_process_args = {};
   add_process_args.role = PROCESS_ROLE_APPLICATION;
   add_process_args.domain_id = domain_id;
-  if (ioctl(agnocast_fd, AGNOCAST_ADD_PROCESS_CMD, &add_process_args) < 0) {
-    RCUTILS_LOG_ERROR_NAMED(ipc_logger, "AGNOCAST_ADD_PROCESS_CMD failed: %s", strerror(errno));
+  if (ioctl(agnocast_fd, AGNOCAST_ADD_UNNAMED_PROCESS_CMD, &add_process_args) < 0) {
+    RCUTILS_LOG_ERROR_NAMED(ipc_logger, "AGNOCAST_ADD_UNNAMED_PROCESS_CMD failed: %s", strerror(errno));
     close(agnocast_fd);
     exit(EXIT_FAILURE);
   }
 
   registered_domain_id = domain_id;
 
-  // Create a shm_unlink daemon process if it doesn't exist in its ipc namespace.
-  // ret_unlink_daemon_exist is only an early-out hint: poll_for_unlink() makes the singleton
-  // decision when it registers.
-  if (!add_process_args.ret_unlink_daemon_exist) {
-    spawn_unlink_daemon();
-  }
   if (agnocast_start_client_daemons) {
     agnocast_start_client_daemons(domain_id, add_process_args);
   }
