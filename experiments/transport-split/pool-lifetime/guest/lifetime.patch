@@ -1,0 +1,124 @@
+--- a/agnocast_internal.c
++++ b/agnocast_internal.c
+@@ -347,10 +347,14 @@
+     return;
+   }
+
++  if (proc_info->exited) {
++    up_write(&global_htables_rwsem);
++    return;
++  }
++
+   // No daemon can drain the daemon's own entry, so for this role registered means alive.
+   if (proc_info->role == PROCESS_ROLE_UNLINK_DAEMON) {
+-    hash_del_rcu(&proc_info->node);
+-    kfree_rcu(proc_info, rcu_head);
++    retire_process_record(proc_info);
+   } else {
+     // This proc_info will be removed from proc_info_htable later by the unlink daemon.
+     proc_info->exited = true;
+--- a/agnocast_internal.h
++++ b/agnocast_internal.h
+@@ -12,6 +12,7 @@
+ #include <linux/kthread.h>
+ #include <linux/mm.h>  // kvzalloc, kvfree
+ #include <linux/module.h>
++#include <linux/mount.h>
+ #include <linux/rwsem.h>
+ #include <linux/slab.h>  // kmalloc, kfree
+ #include <linux/tracepoint.h>
+@@ -82,6 +83,9 @@
+ {
+   bool exited;
+ #ifndef KUNIT_BUILD
++  // Prototype for kernels with POSIX mqueues. The mount outlives the
++  // namespace without keeping its tasks or IPC namespace alive.
++  struct vfsmount * ipc_mount;
+   u64 record_id;
+   unsigned int registered_ipc_inum;
+ #endif
+@@ -97,6 +101,15 @@
+   struct rcu_head rcu_head;
+ };
+
++static inline void retire_process_record(struct process_info * entry)
++{
++  hash_del_rcu(&entry->node);
++#ifndef KUNIT_BUILD
++  mntput(entry->ipc_mount);
++#endif
++  kfree_rcu(entry, rcu_head);
++}
++
+ extern DECLARE_HASHTABLE(proc_info_htable, PROC_INFO_HASH_BITS);
+
+ struct publisher_info
+--- a/agnocast_ioctl.c
++++ b/agnocast_ioctl.c
+@@ -868,6 +868,18 @@
+
+   down_write(&global_htables_rwsem);
+
++#ifndef KUNIT_BUILD
++  // Linux 6.12 clears the mqueue superblock cookie on final IPC namespace
++  // release. Reclaim abandoned records before checking for a duplicate PID.
++  struct process_info * old;
++  struct hlist_node * tmp;
++  int bkt;
++  hash_for_each_safe(proc_info_htable, bkt, tmp, old, node) {
++    if (old->exited && !READ_ONCE(old->ipc_mount->mnt_sb->s_fs_info))
++      retire_process_record(old);
++  }
++#endif
++
+   if (agnocast_find_process_info(pid)) {
+     dev_warn(agnocast_device, "Process (pid=%d) already exists. (%s)\n", pid, __func__);
+     ret = -EINVAL;
+@@ -911,6 +923,7 @@
+ #ifndef KUNIT_BUILD
+   // Assigned under global_htables_rwsem. Snapshot the live caller namespace at registration.
+   static u64 next_record_id;
++  new_proc_info->ipc_mount = mntget(ipc_ns->mq_mnt);
+   new_proc_info->record_id = ++next_record_id;
+   new_proc_info->registered_ipc_inum = ipc_ns->ns.inum;
+   dev_dbg(agnocast_device,
+@@ -1665,6 +1678,7 @@
+     }
+
+ #ifndef KUNIT_BUILD
++    if (proc_info->ipc_mount != ipc_ns->mq_mnt) continue;
+     dev_dbg(agnocast_device,
+             "pool_dequeue record=%llu global_pid=%d local_pid=%d registered_ipc=%u caller_ipc=%u\n",
+             proc_info->record_id, proc_info->global_pid, proc_info->local_pid,
+@@ -1688,8 +1702,7 @@
+   if (global_pid >= 0) {
+     struct process_info * proc_info = agnocast_find_process_info(global_pid);
+     if (proc_info) {
+-      hash_del_rcu(&proc_info->node);
+-      kfree_rcu(proc_info, rcu_head);
++      retire_process_record(proc_info);
+     }
+   }
+
+@@ -1701,8 +1714,7 @@
+   if (*ret_daemon_should_exit && global_pid < 0 && caller_pid >= 0) {
+     struct process_info * caller_info = agnocast_find_process_info(caller_pid);
+     if (caller_info && caller_info->role == PROCESS_ROLE_UNLINK_DAEMON) {
+-      hash_del_rcu(&caller_info->node);
+-      kfree_rcu(caller_info, rcu_head);
++      retire_process_record(caller_info);
+       free_memory(caller_pid);
+     }
+   }
+--- a/agnocast_exit.c
++++ b/agnocast_exit.c
+@@ -22,8 +22,7 @@
+   struct hlist_node * tmp;
+   hash_for_each_safe(proc_info_htable, bkt, tmp, proc_info, node)
+   {
+-    hash_del_rcu(&proc_info->node);
+-    kfree_rcu(proc_info, rcu_head);
++    retire_process_record(proc_info);
+   }
+   // No explicit synchronize_rcu() needed: kfree_rcu() defers freeing until after the grace period.
+ }

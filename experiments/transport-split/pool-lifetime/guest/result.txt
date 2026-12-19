@@ -1,0 +1,39 @@
+/base.ko orderly 27CBDFED535562AD78BEA25
+orderly=10
+/base.ko turnover 27CBDFED535562AD78BEA25
+turnover foreign=48 failed=0
+/base.ko recycle 27CBDFED535562AD78BEA25
+recycle foreign=0 failed=128
+/base.ko late 27CBDFED535562AD78BEA25
+late recovered=1
+/base.ko lost 27CBDFED535562AD78BEA25
+lost recovered=1
+/base.ko same 27CBDFED535562AD78BEA25
+same foreign=0 failed=240
+/lifetime.ko orderly 6DB7B50852B53E572E7EE7F
+orderly=10
+/lifetime.ko turnover 6DB7B50852B53E572E7EE7F
+turnover foreign=0 failed=0
+/lifetime.ko recycle 6DB7B50852B53E572E7EE7F
+recycle foreign=0 failed=0
+/lifetime.ko late 6DB7B50852B53E572E7EE7F
+late recovered=1
+/lifetime.ko lost 6DB7B50852B53E572E7EE7F
+lost recovered=1
+/lifetime.ko same 6DB7B50852B53E572E7EE7F
+same foreign=0 failed=241
+/prune.ko orderly B83AF582DC72460AB2E827B
+orderly=10
+/prune.ko turnover B83AF582DC72460AB2E827B
+turnover foreign=0 failed=0
+/prune.ko recycle B83AF582DC72460AB2E827B
+recycle foreign=0 failed=0
+/prune.ko late B83AF582DC72460AB2E827B
+late recovered=0
+/prune.ko lost B83AF582DC72460AB2E827B
+lost recovered=0
+/prune.ko same B83AF582DC72460AB2E827B
+same foreign=0 failed=0
+DONE
+VM_EXIT
+[   17.699096] reboot: Power down

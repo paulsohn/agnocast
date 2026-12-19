@@ -1,0 +1,46 @@
+--- a/agnocast_internal.c
++++ b/agnocast_internal.c
+@@ -321,6 +321,23 @@
+   return found;
+ }
+
++// Caller holds global_htables_rwsem for writing. Do not leave exit records
++// behind once there is nobody in this namespace to consume them.
++static void prune_abandoned_exits(const struct ipc_namespace * ipc_ns)
++{
++  struct process_info * entry;
++  struct hlist_node * tmp;
++  int bkt;
++  hash_for_each(proc_info_htable, bkt, entry, node) {
++    if (entry->ipc_ns == ipc_ns && !entry->exited) return;
++  }
++  hash_for_each_safe(proc_info_htable, bkt, tmp, entry, node) {
++    if (entry->ipc_ns != ipc_ns) continue;
++    hash_del_rcu(&entry->node);
++    kfree_rcu(entry, rcu_head);
++  }
++}
++
+ // Called from sched_process_exit tracepoint. Not an ioctl function, so we manage locks here
+ // directly.
+ void agnocast_process_exit_cleanup(const pid_t pid)
+@@ -347,6 +364,11 @@
+     return;
+   }
+
++  const struct ipc_namespace * ipc_ns = proc_info->ipc_ns;
++  if (proc_info->exited) {
++    up_write(&global_htables_rwsem);
++    return;
++  }
+   // No daemon can drain the daemon's own entry, so for this role registered means alive.
+   if (proc_info->role == PROCESS_ROLE_UNLINK_DAEMON) {
+     hash_del_rcu(&proc_info->node);
+@@ -356,6 +378,7 @@
+     proc_info->exited = true;
+   }
+
++  prune_abandoned_exits(ipc_ns);
+   free_memory(pid);
+
+   struct topic_wrapper * wrapper;

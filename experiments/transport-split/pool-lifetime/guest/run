@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Run from a fresh scratch directory. Driver changes apply only to guest copies.
+set -eo pipefail
+here=$(realpath "$(dirname "$0")")
+repo=$(git -C "$here" rev-parse --show-toplevel)
+k=$(realpath -e "${1:?pass a configured Linux kernel output directory}")
+mkdir init
+mkdir init/{bin,dev,sys,proc,tmp}
+cp /usr/bin/busybox init/bin
+install -m755 "$here/guest-init" init/init
+cmake -S "$here" -B out -DCMAKE_BUILD_TYPE=Release -DTRANSPORT="$repo/src/agnocast_transport"
+cmake --build out -j1
+cp out/probe init/
+for v in base lifetime prune; do
+  cp -r "$repo/agnocast_kmod" "$v"
+  if [[ $v != base ]]; then patch -s -d "$v" -p1 <"$here/$v.patch"; fi
+  make -s -C "$k" M="$PWD/$v" -j1 modules
+  cp "$v/agnocast.ko" "init/$v.ko"
+done
+(cd init;find . -print0 | cpio --null -o -H newc | gzip -1 >../init.gz)
+timeout 120 qemu-system-x86_64 -accel tcg -cpu max -smp 2 -m 768 -nodefaults -display none -no-reboot -serial stdio -kernel "$k/arch/x86/boot/bzImage" -append "console=ttyS0 quiet loglevel=3 panic=1 kunit.enable=0 rdinit=/init" -initrd init.gz -nic none | tr -d "\r" | tee result.txt
+grep -qx DONE result.txt
+if grep -Eq "BUG:|WARNING:|Oops:|general protection fault|segfault|hung task" result.txt;then exit 1;fi

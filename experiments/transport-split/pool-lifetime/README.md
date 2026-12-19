@@ -109,3 +109,6 @@ cannot remove a new pool after PID reuse. Exercise both native and RMW
 clients with the proposed driver and matching userspace. A passing
 [persistent benchmark session](../stage5/README.md#isolation-and-cleanup)
 alone does not qualify that change.
+
+The [guest experiment](guest/README.md) reproduces foreign records and
+registration failures separately and compares two unadopted driver changes.
