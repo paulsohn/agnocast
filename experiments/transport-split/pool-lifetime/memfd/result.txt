@@ -1,0 +1,22 @@
+control 6CCA46528AE270587150D33
+control round=0 maps=1 fd=5
+control round=1 maps=0 fd=-1
+late 6CCA46528AE270587150D33
+late round=0 maps=1 fd=5
+read after writer exit
+mount 6CCA46528AE270587150D33
+mount round=0 maps=1 fd=5
+mount round=1 maps=0 fd=-1
+receive 6CCA46528AE270587150D33
+first delivery: EMFILE
+receive round=1 maps=0 fd=-1
+take 6CCA46528AE270587150D33
+first delivery: EMFILE
+take round=1 maps=0 fd=-1
+mapped 6CCA46528AE270587150D33
+capacity at 15 publishers
+turnover 6CCA46528AE270587150D33
+450 registrations, 225 forced exits
+DONE
+VM_EXIT
+[    3.136398] reboot: Power down
