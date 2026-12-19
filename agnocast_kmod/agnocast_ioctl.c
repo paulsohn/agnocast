@@ -681,11 +681,26 @@ static int insert_message_entry(
   return 0;
 }
 
+static void release_fds(struct publisher_shm_info_internal * infos, uint32_t count)
+{
+  for (uint32_t i = 0; i < count; ++i) {
+    if (infos[i].reserved_fd >= 0) put_unused_fd(infos[i].reserved_fd);
+  }
+}
+
+static void cancel_mappings(
+  struct publisher_shm_info_internal * infos, uint32_t count, pid_t subscriber)
+{
+  release_fds(infos, count);
+  for (uint32_t i = 0; i < count; ++i) cancel_mapping(infos[i].pool, subscriber);
+}
+
 static int set_publisher_shm_info(
   const struct topic_wrapper * wrapper, const pid_t subscriber_pid, const bool sub_is_bridge,
   struct publisher_shm_info_internal * pub_shm_infos, uint32_t pub_shm_infos_size,
   uint32_t * ret_pub_shm_num)
 {
+  int ret;
   uint32_t publisher_num = 0;
   struct publisher_info * pub_info;
   int bkt;
@@ -709,7 +724,7 @@ static int set_publisher_shm_info(
     }
 
     struct file * memf = NULL;
-    int ret = reference_memory(proc_info->mempool_entry, subscriber_pid, &memf);
+    ret = reference_memory(proc_info->mempool_entry, subscriber_pid, &memf);
     if (ret < 0) {
       if (ret == -EEXIST) {
         continue;
@@ -717,7 +732,7 @@ static int set_publisher_shm_info(
         dev_warn(
           agnocast_device, "Process (pid=%d) failed to reference memory of (pid=%d). (%s)\n",
           subscriber_pid, pub_info->pid, __func__);
-        return ret;
+        goto cancel;
       }
     }
 
@@ -727,9 +742,24 @@ static int set_publisher_shm_info(
         "The number of publisher processes to be mapped exceeds the buffer size "
         "(pub_shm_infos_size=%u, topic_name=%s, subscriber_pid=%d). (%s)\n",
         pub_shm_infos_size, wrapper->key, subscriber_pid, __func__);
-      return -ENOBUFS;
+      cancel_mapping(proc_info->mempool_entry, subscriber_pid);
+      ret = -ENOBUFS;
+      goto cancel;
     }
 
+    // Reserve the whole batch before advancing the subscriber cursor.
+    // The direct KUnit calls do not install descriptors in a user process.
+    int fd = -1;
+#ifndef KUNIT_BUILD
+    fd = get_unused_fd_flags(O_CLOEXEC);
+    if (fd < 0) {
+      cancel_mapping(proc_info->mempool_entry, subscriber_pid);
+      ret = fd;
+      goto cancel;
+    }
+#endif
+    pub_shm_infos[publisher_num].reserved_fd = fd;
+    pub_shm_infos[publisher_num].pool = proc_info->mempool_entry;
     pub_shm_infos[publisher_num].memf = memf;
     pub_shm_infos[publisher_num].shm_addr = proc_info->mempool_entry->addr;
     pub_shm_infos[publisher_num].shm_size = mempool_size_bytes;
@@ -739,56 +769,31 @@ static int set_publisher_shm_info(
   *ret_pub_shm_num = publisher_num;
 
   return 0;
+
+cancel:
+  cancel_mappings(pub_shm_infos, publisher_num, subscriber_pid);
+  return ret;
 }
 
 static int export_publisher_shm_info_to_user(
-  struct publisher_shm_info_internal * pub_shm_infos, uint32_t pub_shm_size,
-  struct publisher_shm_info __user * pub_shm_info_uaddr)
+  struct publisher_shm_info_internal * infos, uint32_t count,
+  struct publisher_shm_info __user * dest)
 {
-  int ret;
-
-  int32_t * memfds = kcalloc(pub_shm_size, sizeof(int32_t), GFP_KERNEL);
-  if (!memfds) {
-    return -ENOMEM;
-  }
-
-  uint32_t populated_memfd_num = 0;
-  for (uint32_t i = 0; i < pub_shm_size; ++i) {
-    ret = memfds[i] = get_unused_fd_flags(O_CLOEXEC);
-    if (memfds[i] < 0) {
-      break;
-    }
-    populated_memfd_num += 1;
-  }
-  if (populated_memfd_num < pub_shm_size) {
-    goto put_and_free;
-  }
-
-  for (uint32_t i = 0; i < pub_shm_size; ++i) {
-    struct publisher_shm_info user_info;
-    user_info.shm_addr = pub_shm_infos[i].shm_addr;
-    user_info.shm_size = pub_shm_infos[i].shm_size;
-    user_info.memfd = memfds[i];
-    if (copy_to_user(&pub_shm_info_uaddr[i], &user_info, sizeof(struct publisher_shm_info))) {
-      ret = -EFAULT;
-      goto put_and_free;
+  for (uint32_t i = 0; i < count; ++i) {
+    struct publisher_shm_info info = {
+      .shm_addr = infos[i].shm_addr,
+      .shm_size = infos[i].shm_size,
+      .memfd = infos[i].reserved_fd,
+    };
+    if (copy_to_user(&dest[i], &info, sizeof(info))) {
+      release_fds(infos, count);
+      return -EFAULT;
     }
   }
-
-  for (uint32_t i = 0; i < populated_memfd_num; ++i) {
-    get_file(pub_shm_infos[i].memf);
-    fd_install(memfds[i], pub_shm_infos[i].memf);
+  for (uint32_t i = 0; i < count; ++i) {
+    fd_install(infos[i].reserved_fd, get_file(infos[i].memf));
   }
-
-  kfree(memfds);
   return 0;
-
-put_and_free:
-  for (uint32_t i = 0; i < populated_memfd_num; ++i) {
-    put_unused_fd(memfds[i]);
-  }
-  kfree(memfds);
-  return ret;
 }
 
 int agnocast_ioctl_get_version(struct ioctl_get_version_args * ioctl_ret)
@@ -1309,26 +1314,24 @@ int agnocast_ioctl_receive_msg(
     goto unlock_all;
   }
 
+  ioctl_ret->ret_pub_shm_num = 0;
+  if (sub_info->need_mmap_update) {
+    ret = set_publisher_shm_info(
+      wrapper, sub_info->pid, sub_info->is_bridge, pub_shm_infos, pub_shm_infos_size,
+      &ioctl_ret->ret_pub_shm_num);
+    if (ret < 0) goto unlock_all;
+  }
+
   ret = receive_msg_core(wrapper, sub_info, subscriber_id, ioctl_ret);
   if (ret < 0) {
-    goto unlock_all;
-  }
-
-  // Check if there is any publisher that need to be mmapped
-  if (!sub_info->need_mmap_update) {
-    ioctl_ret->ret_pub_shm_num = 0;
-    goto unlock_all;
-  }
-
-  ret = set_publisher_shm_info(
-    wrapper, sub_info->pid, sub_info->is_bridge, pub_shm_infos, pub_shm_infos_size,
-    &ioctl_ret->ret_pub_shm_num);
-  if (ret < 0) {
-    goto unlock_all;
+    goto cancel;
   }
 
   sub_info->need_mmap_update = false;
+  goto unlock_all;
 
+cancel:
+  cancel_mappings(pub_shm_infos, ioctl_ret->ret_pub_shm_num, sub_info->pid);
 unlock_all:
   up_read(&wrapper->topic->rwsem);
 unlock_only_global:
@@ -1365,6 +1368,14 @@ int agnocast_ioctl_take_msg(
     goto unlock_all;
   }
 
+  ioctl_ret->ret_pub_shm_num = 0;
+  if (sub_info->need_mmap_update) {
+    ret = set_publisher_shm_info(
+      wrapper, sub_info->pid, sub_info->is_bridge, pub_shm_infos, pub_shm_infos_size,
+      &ioctl_ret->ret_pub_shm_num);
+    if (ret < 0) goto unlock_all;
+  }
+
   // These remains 0 if no message is found to take.
   ioctl_ret->ret_addr = 0;
   ioctl_ret->ret_entry_id = -1;
@@ -1387,7 +1398,7 @@ int agnocast_ioctl_take_msg(
     const int deliverable = is_entry_deliverable(wrapper, sub_info, en);
     if (deliverable < 0) {
       ret = deliverable;
-      goto unlock_all;
+      goto cancel;
     }
     if (deliverable == 0) {
       continue;
@@ -1403,7 +1414,7 @@ int agnocast_ioctl_take_msg(
     // reference is reused instead of a second being taken.
     ret = add_subscriber_reference(candidate_en, subscriber_id, allow_same_message);
     if (ret < 0 && !(allow_same_message && ret == -EALREADY)) {
-      goto unlock_all;
+      goto cancel;
     }
     ret = 0;
 
@@ -1413,21 +1424,11 @@ int agnocast_ioctl_take_msg(
     sub_info->latest_received_entry_id = ioctl_ret->ret_entry_id;
   }
 
-  // Check if there is any publisher that need to be mmapped
-  if (!sub_info->need_mmap_update) {
-    ioctl_ret->ret_pub_shm_num = 0;
-    goto unlock_all;
-  }
-
-  ret = set_publisher_shm_info(
-    wrapper, sub_info->pid, sub_info->is_bridge, pub_shm_infos, pub_shm_infos_size,
-    &ioctl_ret->ret_pub_shm_num);
-  if (ret < 0) {
-    goto unlock_all;
-  }
-
   sub_info->need_mmap_update = false;
+  goto unlock_all;
 
+cancel:
+  cancel_mappings(pub_shm_infos, ioctl_ret->ret_pub_shm_num, sub_info->pid);
 unlock_all:
   up_read(&wrapper->topic->rwsem);
 unlock_only_global:
@@ -3015,6 +3016,7 @@ static long receive_msg_cmd(union ioctl_receive_msg_args __user * arg)
   }
 
   if (copy_to_user(arg, &receive_msg_args, sizeof(receive_msg_args))) {
+    release_fds(pub_shm_infos, receive_msg_args.ret_pub_shm_num);
     kfree(pub_shm_infos);
     return -EFAULT;
   }
@@ -3089,6 +3091,7 @@ static long take_msg_cmd(union ioctl_take_msg_args __user * arg)
   }
 
   if (copy_to_user(arg, &take_args, sizeof(take_args))) {
+    release_fds(pub_shm_infos, take_args.ret_pub_shm_num);
     kfree(pub_shm_infos);
     return -EFAULT;
   }

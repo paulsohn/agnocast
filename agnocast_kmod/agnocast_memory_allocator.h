@@ -52,5 +52,6 @@ struct mempool_entry * assign_memory(const pid_t pid);
 int register_memory_file(struct mempool_entry * mempool_entry, struct file * memf);
 // On success, returns a borrowed reference to the entry's memory file.
 int reference_memory(struct mempool_entry * mempool_entry, const pid_t pid, struct file ** memf);
+void cancel_mapping(struct mempool_entry * pool, pid_t subscriber);
 void free_memory(const pid_t pid);
 void exit_memory_allocator(void);

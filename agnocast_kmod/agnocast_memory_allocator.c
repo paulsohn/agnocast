@@ -209,6 +209,24 @@ int reference_memory(struct mempool_entry * mempool_entry, const pid_t pid, stru
   return 0;
 }
 
+// Cancel only a new subscriber reference from this ioctl. The caller
+// holds the global read lock, so the owner still pins the pool.
+void cancel_mapping(struct mempool_entry * pool, pid_t subscriber)
+{
+  struct mapped_pid_entry * entry;
+  unsigned long flags;
+  spin_lock_irqsave(&mempool_lock, flags);
+  list_for_each_entry(entry, &pool->mapped_pid_head, list) {
+    if (entry->pid == subscriber) {
+      list_del(&entry->list);
+      pool->mapped_num--;
+      kfree(entry);
+      break;
+    }
+  }
+  spin_unlock_irqrestore(&mempool_lock, flags);
+}
+
 void free_memory(const pid_t pid)
 {
   struct mapped_pid_entry * entry;
