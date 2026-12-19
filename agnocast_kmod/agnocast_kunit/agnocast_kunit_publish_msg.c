@@ -701,7 +701,7 @@ void test_case_publish_msg_no_process(struct kunit * test)
   KUNIT_ASSERT_EQ(test, global_pid, exiting_pid);
   KUNIT_ASSERT_EQ(test, get_exit_args.ret_pid, exiting_pid);
   bool daemon_should_exit = false;
-  agnocast_commit_exit_process(current->nsproxy->ipc_ns, global_pid, -1, &daemon_should_exit);
+  agnocast_commit_exit_process(current->nsproxy->ipc_ns, get_exit_args.ret_pool_id, -1, &daemon_should_exit);
 
   union ioctl_publish_msg_args ioctl_publish_msg_ret;
 

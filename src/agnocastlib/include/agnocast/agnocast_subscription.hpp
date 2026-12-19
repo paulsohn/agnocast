@@ -24,8 +24,6 @@ class Node;
 
 extern std::mutex mmap_mtx;
 
-void map_read_only_area(const pid_t pid, const uint64_t shm_addr, const uint64_t shm_size);
-
 // Get the default callback group from an agnocast::Node for tracepoint use.
 // Defined in .cpp to avoid circular inclusion between agnocast_subscription.hpp and
 // agnocast_node.hpp.

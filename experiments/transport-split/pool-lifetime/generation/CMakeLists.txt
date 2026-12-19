@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.16)
+project(pilot_cleanup CXX)
+add_executable(probe probe.cpp)
+target_include_directories(probe PRIVATE "${TRANSPORT}/include")
+target_link_options(probe PRIVATE -static)

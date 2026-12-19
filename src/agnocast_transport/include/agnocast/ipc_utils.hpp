@@ -35,8 +35,8 @@ uint32_t get_registered_domain_id() noexcept;
 bool is_in_local_mempool(const void * data, std::size_t bytes) noexcept;
 
 /// Identify the pool created by the given publisher process.
-std::string create_shm_name(pid_t pid);
+std::string create_shm_name(uint64_t pool_id);
 /// Map a newly discovered pool while holding mmap_mtx across receive and mapping.
-void * map_writable_area(pid_t pid, uint64_t shm_addr, uint64_t shm_size);
-void map_read_only_area(pid_t pid, uint64_t shm_addr, uint64_t shm_size);
+void * map_writable_area(uint64_t pool_id, uint64_t shm_addr, uint64_t shm_size);
+void map_read_only_area(uint64_t pool_id, uint64_t shm_addr, uint64_t shm_size);
 }  // namespace agnocast

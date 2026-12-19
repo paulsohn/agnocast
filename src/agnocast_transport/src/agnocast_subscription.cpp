@@ -102,15 +102,15 @@ void read_and_map(Args & batch, uint16_t & granted)
   for (uint32_t i = 0; i < batch.ret_pub_shm_num; ++i) {
     const auto & pub = publishers[i];
     try {
-      map_read_only_area(pub.pid, pub.shm_addr, pub.shm_size);
+      map_read_only_area(pub.pool_id, pub.shm_addr, pub.shm_size);
     } catch (const std::system_error & e) {
       unavailable.push_back({pub, e.code().value()});
     }
   }
   incomplete = false;
 
-  // The driver pins the address range for this process. A PID may be
-  // reused, so reopening the same name later could map a different pool.
+  // The driver pins the address range for this process. Once a generation
+  // has been unlinked, its name cannot be reopened to recover a grant.
   if (unavailable.empty()) return;
   for (uint16_t i = 0; i < granted; ++i) {
     uint64_t address;

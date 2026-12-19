@@ -1,0 +1,20 @@
+/generation.ko orderly D5BC561C44533FA6226978F
+orderly=10
+/generation.ko turnover D5BC561C44533FA6226978F
+turnover foreign=0 failed=0
+/generation.ko recycle D5BC561C44533FA6226978F
+recycle foreign=0 failed=0
+/generation.ko late D5BC561C44533FA6226978F
+late recovered=1
+/generation.ko lost D5BC561C44533FA6226978F
+lost recovered=1
+/generation.ko unlinked D5BC561C44533FA6226978F
+unlinked recovered=1
+/generation.ko same D5BC561C44533FA6226978F
+backlog drained=450
+same foreign=0 failed=0
+/generation.ko delayed D5BC561C44533FA6226978F
+delayed pid=490 distinct generations, replacement readable, stale ack ignored
+DONE
+VM_EXIT
+[    7.185516] reboot: Power down

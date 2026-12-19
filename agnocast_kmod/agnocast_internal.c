@@ -8,6 +8,18 @@ struct device * agnocast_device;
 DECLARE_RWSEM(global_htables_rwsem);
 
 DEFINE_HASHTABLE(proc_info_htable, PROC_INFO_HASH_BITS);
+LIST_HEAD(pending_pools);
+unsigned int pool_records;
+
+void retire_pool(struct process_info * entry)
+{
+  if (entry->role != PROCESS_ROLE_UNLINK_DAEMON) --pool_records;
+#ifndef KUNIT_BUILD
+  mntput(entry->ipc_mount);
+#endif
+  kfree_rcu(entry, rcu_head);
+}
+
 DEFINE_HASHTABLE(discovery_agent_htable, DISCOVERY_AGENT_HASH_BITS);
 DEFINE_HASHTABLE(topic_hashtable, TOPIC_HASH_BITS);
 DEFINE_HASHTABLE(bridge_htable, TOPIC_HASH_BITS);
@@ -72,7 +84,7 @@ static void pre_handler_subscriber_exit(struct topic_wrapper * wrapper, const pi
       {
         if (pub_info->id == en->publisher_id) {
           const struct process_info * pub_proc_info = agnocast_find_process_info(pub_info->pid);
-          if (!pub_proc_info || pub_proc_info->exited) {
+          if (!pub_proc_info) {
             publisher_exited = true;
           }
           break;
@@ -105,6 +117,8 @@ static void pre_handler_publisher_exit(struct topic_wrapper * wrapper, const pid
     // record once the last outstanding subscriber reference has gone.
     pub_info->removed = true;
     pub_info->awaiting_owner = false;
+    // A retained entry must never acquire a new owner when this PID recycles.
+    pub_info->pid = -1;
 
     // Publisher-side handles do not participate in reference counting, so we don't need
     // to remove publisher references. Just clean up entries that have no subscriber references.
@@ -347,13 +361,11 @@ void agnocast_process_exit_cleanup(const pid_t pid)
     return;
   }
 
-  // No daemon can drain the daemon's own entry, so for this role registered means alive.
+  hash_del_rcu(&proc_info->node);
   if (proc_info->role == PROCESS_ROLE_UNLINK_DAEMON) {
-    hash_del_rcu(&proc_info->node);
-    kfree_rcu(proc_info, rcu_head);
+    retire_pool(proc_info);
   } else {
-    // This proc_info will be removed from proc_info_htable later by the unlink daemon.
-    proc_info->exited = true;
+    list_add_tail(&proc_info->pending, &pending_pools);
   }
 
   free_memory(pid);

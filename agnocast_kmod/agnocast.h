@@ -25,6 +25,7 @@ struct publisher_shm_info
   pid_t pid;  // Must be a local PID, not a global PID
   uint64_t shm_addr;
   uint64_t shm_size;
+  uint64_t pool_id;
 };
 struct name_info
 {
@@ -68,6 +69,7 @@ union ioctl_add_process_args {
     bool ret_unlink_daemon_exist;
     bool ret_bridge_daemon_exist;
     bool ret_discovery_agent_exist;
+    uint64_t ret_pool_id;
   };
 };
 
@@ -198,6 +200,9 @@ struct ioctl_get_exit_process_args
 {
   bool ret_daemon_should_exit;
   pid_t ret_pid;
+  // Confirm the previous unlink before asking for another pool.
+  uint64_t ack_pool_id;
+  uint64_t ret_pool_id;
 };
 
 struct ioctl_get_subscriber_qos_args
@@ -344,10 +349,10 @@ struct ioctl_add_domain_bridge_prefix_args
 #define AGNOCAST_ADD_PUBLISHER_CMD _IOWR(0xA6, 4, union ioctl_add_publisher_args)
 #define AGNOCAST_RELEASE_SUB_REF_CMD _IOW(0xA6, 6, struct ioctl_update_entry_args)
 #define AGNOCAST_PUBLISH_MSG_CMD _IOWR(0xA6, 7, union ioctl_publish_msg_args)
-#define AGNOCAST_RECEIVE_MSG_CMD _IOWR(0xA6, 8, union ioctl_receive_msg_args)
-#define AGNOCAST_TAKE_MSG_CMD _IOWR(0xA6, 9, union ioctl_take_msg_args)
+#define AGNOCAST_RECEIVE_MSG_CMD _IOWR(0xA6, 37, union ioctl_receive_msg_args)
+#define AGNOCAST_TAKE_MSG_CMD _IOWR(0xA6, 38, union ioctl_take_msg_args)
 #define AGNOCAST_GET_SUBSCRIBER_NUM_CMD _IOWR(0xA6, 10, union ioctl_get_subscriber_num_args)
-#define AGNOCAST_GET_EXIT_PROCESS_CMD _IOR(0xA6, 11, struct ioctl_get_exit_process_args)
+#define AGNOCAST_GET_EXIT_PROCESS_CMD _IOWR(0xA6, 11, struct ioctl_get_exit_process_args)
 #define AGNOCAST_GET_SUBSCRIBER_QOS_CMD _IOWR(0xA6, 12, struct ioctl_get_subscriber_qos_args)
 #define AGNOCAST_GET_PUBLISHER_QOS_CMD _IOWR(0xA6, 13, struct ioctl_get_publisher_qos_args)
 #define AGNOCAST_ADD_BRIDGE_CMD _IOWR(0xA6, 14, struct ioctl_add_bridge_args)
@@ -573,7 +578,7 @@ pid_t agnocast_ioctl_get_exit_process(
   const struct ipc_namespace * ipc_ns, struct ioctl_get_exit_process_args * ioctl_ret);
 
 void agnocast_commit_exit_process(
-  const struct ipc_namespace * ipc_ns, pid_t global_pid, pid_t caller_pid,
+  const struct ipc_namespace * ipc_ns, uint64_t pool_id, pid_t caller_pid,
   bool * ret_daemon_should_exit);
 
 void agnocast_process_exit_cleanup(const pid_t pid);

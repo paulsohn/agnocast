@@ -32,9 +32,9 @@ uint32_t get_ros_domain_id()
   return static_cast<uint32_t>(value);
 }
 
-std::string create_shm_name(const pid_t pid)
+std::string create_shm_name(const uint64_t pool_id)
 {
-  return "/agnocast@" + std::to_string(pid);
+  return "/agnocast@g" + std::to_string(pool_id);
 }
 
 }  // namespace agnocast

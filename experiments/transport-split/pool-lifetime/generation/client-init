@@ -1,0 +1,29 @@
+#!/bin/busybox sh
+# This file runs only as PID 1 inside the disposable guest.
+[ "$$" -eq 1 ] || exit 2
+export PATH=/bin
+/bin/busybox --install -s /bin
+trap 'echo VM_EXIT; dmesg | grep -E "BUG:|WARNING:|Oops:|general protection fault|segfault|hung task" || true; poweroff -f' EXIT
+set -e
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev
+mkdir -p /dev/shm /dev/pts
+mount -t tmpfs tmpfs /dev/shm
+mount -t devpts devpts /dev/pts
+hostname agnoguest
+ip link set lo up
+share(){ mount -t 9p -o trans=virtio,version=9p2000.L,cache=loose,msize=524288,ro "$1" "$2"; }
+share usr /usr
+share ros /opt/ros/lyrical
+share ws /ws
+ln -sf /usr/bin/bash /bin/bash
+export HOME=/tmp PYTHONDONTWRITEBYTECODE=1 RMW_IMPLEMENTATION=rmw_cyclonedds_cpp ROS_DOMAIN_ID=173
+cd /ws
+insmod /generation.ko
+test "$(cat /sys/module/agnocast/srcversion)" = "$(cat /driver.id)"
+PATH=/usr/bin:/bin /usr/bin/bash -e /run.sh
+sleep 3
+ls /dev/shm
+test -z "$(find /dev/shm -name 'agnocast@g*')"
+echo VM_PASS

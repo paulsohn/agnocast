@@ -69,7 +69,7 @@ initialize_agnocast_result acquire_agnocast_resources_for_bridge()
   }
 
   void * mempool_ptr =
-    map_writable_area(getpid(), add_process_args.ret_addr, add_process_args.ret_shm_size);
+    map_writable_area(add_process_args.ret_pool_id, add_process_args.ret_addr, add_process_args.ret_shm_size);
 
   if (mempool_ptr == nullptr) {
     throw std::runtime_error("map_writable_area failed.");

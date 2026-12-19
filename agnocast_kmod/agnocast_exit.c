@@ -23,7 +23,12 @@ static void remove_all_process_info(void)
   hash_for_each_safe(proc_info_htable, bkt, tmp, proc_info, node)
   {
     hash_del_rcu(&proc_info->node);
-    kfree_rcu(proc_info, rcu_head);
+    retire_pool(proc_info);
+  }
+  struct process_info * next;
+  list_for_each_entry_safe(proc_info, next, &pending_pools, pending) {
+    list_del(&proc_info->pending);
+    retire_pool(proc_info);
   }
   // No explicit synchronize_rcu() needed: kfree_rcu() defers freeing until after the grace period.
 }

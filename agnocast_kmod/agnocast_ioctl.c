@@ -2,6 +2,7 @@
 #include "agnocast_internal.h"
 
 #include <linux/uaccess.h>
+#include <linux/random.h>
 
 #ifndef KUNIT_BUILD
 // Kernel module uses global PIDs, whereas user-space and the interface between them use local PIDs.
@@ -614,8 +615,6 @@ static struct entry_node * find_message_entry(
 static int get_process_num_except_unlink_daemon(const struct ipc_namespace * ipc_ns);
 static int get_process_num_in_domain_except_unlink_daemon(
   const struct ipc_namespace * ipc_ns, const uint32_t domain_id);
-static int get_alive_process_num_in_domain_except_unlink_daemon(
-  const struct ipc_namespace * ipc_ns, const uint32_t domain_id);
 
 // Release subscriber reference from message entry (set boolean flag to false).
 // Called when subscriber's last ipc_shared_ptr reference is destroyed.
@@ -747,7 +746,7 @@ static int set_publisher_shm_info(
     }
 
     const struct process_info * proc_info = agnocast_find_process_info(pub_info->pid);
-    if (!proc_info || proc_info->exited) {
+    if (!proc_info) {
       continue;
     }
 
@@ -791,6 +790,7 @@ static int set_publisher_shm_info(
     pub_shm_infos[publisher_num].pid = pub_info->pid;
 #endif
 
+    pub_shm_infos[publisher_num].pool_id = proc_info->pool_id;
     pub_shm_infos[publisher_num].shm_addr = proc_info->mempool_entry->addr;
     pub_shm_infos[publisher_num].shm_size = mempool_size_bytes;
     publisher_num++;
@@ -819,7 +819,7 @@ static bool has_alive_bridge_manager(const struct ipc_namespace * ipc_ns, const 
   {
     if (
       ipc_eq(ipc_ns, proc_info->ipc_ns) && proc_info->domain_id == domain_id &&
-      proc_info->role == PROCESS_ROLE_BRIDGE_MANAGER && !proc_info->exited) {
+      proc_info->role == PROCESS_ROLE_BRIDGE_MANAGER) {
       return true;
     }
   }
@@ -886,13 +886,30 @@ int agnocast_ioctl_add_process(
     goto unlock;
   }
 
+#ifndef KUNIT_BUILD
+  // Experimental Linux 6.12 lifetime witness. mq_clear_sbinfo clears the
+  // cookie on namespace destruction even if the mount is still referenced.
+  struct process_info * old;
+  struct process_info * next;
+  list_for_each_entry_safe(old, next, &pending_pools, pending) {
+    if (!READ_ONCE(old->ipc_mount->mnt_sb->s_fs_info)) {
+      list_del(&old->pending);
+      retire_pool(old);
+    }
+  }
+#endif
+  // Always allow registration of a daemon to drain a full queue.
+  if (role != PROCESS_ROLE_UNLINK_DAEMON && pool_records >= EXIT_QUEUE_SIZE) {
+    ret = -ENOSPC;
+    goto unlock;
+  }
+
   struct process_info * new_proc_info = kmalloc(sizeof(struct process_info), GFP_KERNEL);
   if (!new_proc_info) {
     ret = -ENOMEM;
     goto unlock;
   }
 
-  new_proc_info->exited = false;
   new_proc_info->role = role;
   new_proc_info->global_pid = pid;
 #ifndef KUNIT_BUILD
@@ -909,15 +926,16 @@ int agnocast_ioctl_add_process(
   }
 
 #ifndef KUNIT_BUILD
-  // Assigned under global_htables_rwsem. Snapshot the live caller namespace at registration.
-  static u64 next_record_id;
-  new_proc_info->record_id = ++next_record_id;
-  new_proc_info->registered_ipc_inum = ipc_ns->ns.inum;
-  dev_dbg(agnocast_device,
-          "pool_register record=%llu global_pid=%d local_pid=%d ipc=%u role=%u\n",
-          new_proc_info->record_id, pid, new_proc_info->local_pid,
-          new_proc_info->registered_ipc_inum, (unsigned int)role);
+  new_proc_info->ipc_mount = mntget(ipc_ns->mq_mnt);
 #endif
+  // Serialize allocation under global_htables_rwsem. Randomize the starting
+  // point across module reloads. Zero means no outstanding pool.
+  static u64 generation;
+  if (!generation) generation = get_random_u64();
+  if (!++generation) ++generation;
+  new_proc_info->pool_id = generation;
+  if (role != PROCESS_ROLE_UNLINK_DAEMON) ++pool_records;
+  ioctl_ret->ret_pool_id = generation;
   new_proc_info->ipc_ns = ipc_ns;
   new_proc_info->domain_id =
     (role == PROCESS_ROLE_UNLINK_DAEMON) ? AGNOCAST_DOMAIN_ID_NONE : domain_id;
@@ -1194,7 +1212,7 @@ static int is_entry_deliverable(
   if (pub_info->removed) return 0;
 
   const struct process_info * proc_info = agnocast_find_process_info(pub_info->pid);
-  if (!proc_info || proc_info->exited) {
+  if (!proc_info) {
     return 0;
   }
 
@@ -1640,73 +1658,49 @@ int agnocast_ioctl_get_publisher_num(
   return 0;
 }
 
-// Two-phase ioctl for exit process cleanup:
-//   Phase 1 (agnocast_ioctl_get_exit_process): report the exited pid, leaving proc_info in place.
-//   Phase 2 (agnocast_commit_exit_process): free proc_info.
-//
-// Splitting the two lets the dispatch handler copy ret_pid out with no lock held, and only commit
-// once that copy succeeded: a failed copy returns -EFAULT before Phase 2, so the entry is not
-// dropped kernel-side.
+// Only the unlink daemon consumes this queue. Return the same generation
+// until userspace confirms unlink, including after a daemon restart.
+static struct process_info * first_pending(const struct ipc_namespace * ipc_ns)
+{
+  struct process_info * entry;
+  list_for_each_entry(entry, &pending_pools, pending) {
+    if (same_pool_namespace(entry, ipc_ns)) return entry;
+  }
+  return NULL;
+}
+
 pid_t agnocast_ioctl_get_exit_process(
   const struct ipc_namespace * ipc_ns, struct ioctl_get_exit_process_args * ioctl_ret)
 {
-  ioctl_ret->ret_pid = -1;
-  ioctl_ret->ret_daemon_should_exit = false;
-  pid_t global_pid = -1;
-
   down_read(&global_htables_rwsem);
-
-  struct process_info * proc_info;
-  int bkt;
-  hash_for_each(proc_info_htable, bkt, proc_info, node)
-  {
-    if (!ipc_eq(proc_info->ipc_ns, ipc_ns) || !proc_info->exited) {
-      continue;
-    }
-
-#ifndef KUNIT_BUILD
-    dev_dbg(agnocast_device,
-            "pool_dequeue record=%llu global_pid=%d local_pid=%d registered_ipc=%u caller_ipc=%u\n",
-            proc_info->record_id, proc_info->global_pid, proc_info->local_pid,
-            proc_info->registered_ipc_inum, ipc_ns->ns.inum);
-#endif
-    ioctl_ret->ret_pid = proc_info->local_pid;
-    global_pid = proc_info->global_pid;
-    break;
-  }
-
+  const struct process_info * entry = first_pending(ipc_ns);
+  const pid_t pid = entry ? entry->global_pid : -1;
+  ioctl_ret->ret_pid = entry ? entry->local_pid : -1;
+  ioctl_ret->ret_pool_id = entry ? entry->pool_id : 0;
   up_read(&global_htables_rwsem);
-  return global_pid;
+  return pid;
 }
 
 void agnocast_commit_exit_process(
-  const struct ipc_namespace * ipc_ns, pid_t global_pid, pid_t caller_pid,
+  const struct ipc_namespace * ipc_ns, uint64_t pool_id, pid_t caller_pid,
   bool * ret_daemon_should_exit)
 {
   down_write(&global_htables_rwsem);
-
-  if (global_pid >= 0) {
-    struct process_info * proc_info = agnocast_find_process_info(global_pid);
-    if (proc_info) {
-      hash_del_rcu(&proc_info->node);
-      kfree_rcu(proc_info, rcu_head);
-    }
+  struct process_info * entry = first_pending(ipc_ns);
+  if (entry && entry->pool_id == pool_id) {
+    list_del(&entry->pending);
+    retire_pool(entry);
   }
-
-  *ret_daemon_should_exit = (get_process_num_except_unlink_daemon(ipc_ns) == 0);
-
-  // Deregistering only on death would leave a window where a starting process is told a daemon
-  // exists and skips spawning its replacement. Restricted to the idle poll because that is the
-  // only call whose flag poll_for_unlink() acts on; the drain loop discards the rest.
-  if (*ret_daemon_should_exit && global_pid < 0 && caller_pid >= 0) {
-    struct process_info * caller_info = agnocast_find_process_info(caller_pid);
-    if (caller_info && caller_info->role == PROCESS_ROLE_UNLINK_DAEMON) {
-      hash_del_rcu(&caller_info->node);
-      kfree_rcu(caller_info, rcu_head);
+  *ret_daemon_should_exit =
+    !first_pending(ipc_ns) && get_process_num_except_unlink_daemon(ipc_ns) == 0;
+  if (*ret_daemon_should_exit && !pool_id && caller_pid >= 0) {
+    struct process_info * caller = agnocast_find_process_info(caller_pid);
+    if (caller && caller->role == PROCESS_ROLE_UNLINK_DAEMON) {
+      hash_del_rcu(&caller->node);
+      retire_pool(caller);
       free_memory(caller_pid);
     }
   }
-
   up_write(&global_htables_rwsem);
 }
 
@@ -1816,7 +1810,7 @@ static int add_unique_node(struct node_name_collector * col, const char * name, 
 static bool owner_is_alive(const pid_t pid)
 {
   const struct process_info * proc_info = agnocast_find_process_info(pid);
-  return proc_info && !proc_info->exited;
+  return proc_info;
 }
 
 // Collects the nodes owning an endpoint of one topic. Caller holds global_htables_rwsem.
@@ -2303,7 +2297,7 @@ int agnocast_ioctl_remove_subscriber(
     {
       if (pub_info->id == en->publisher_id) {
         const struct process_info * proc_info = agnocast_find_process_info(pub_info->pid);
-        if (!proc_info || proc_info->exited) {
+        if (!proc_info) {
           publisher_exited = true;
         }
         break;
@@ -2913,28 +2907,6 @@ static int get_process_num_in_domain_except_unlink_daemon(
   return count;
 }
 
-// Like get_process_num_in_domain_except_unlink_daemon() but also excludes processes that have
-// exited and are still pending cleanup. The discovery agent tracks live endpoints, so an exited
-// entry that lingers until the unlink daemon drains it must not gate the agent's spawn or
-// self-exit. Its domain_id reaches this unvalidated from user space, so the daemon has to be
-// excluded by role: a caller passing AGNOCAST_DOMAIN_ID_NONE would otherwise match it.
-static int get_alive_process_num_in_domain_except_unlink_daemon(
-  const struct ipc_namespace * ipc_ns, const uint32_t domain_id)
-{
-  int count = 0;
-  struct process_info * proc_info;
-  int bkt_proc_info;
-  hash_for_each(proc_info_htable, bkt_proc_info, proc_info, node)
-  {
-    if (
-      ipc_eq(ipc_ns, proc_info->ipc_ns) && proc_info->domain_id == domain_id &&
-      !proc_info->exited && proc_info->role != PROCESS_ROLE_UNLINK_DAEMON) {
-      count++;
-    }
-  }
-  return count;
-}
-
 int agnocast_ioctl_notify_bridge_shutdown(const pid_t pid)
 {
   down_write(&global_htables_rwsem);
@@ -2975,13 +2947,13 @@ int agnocast_ioctl_discovery_agent_should_exit(
   if (!commit) {
     down_read(&global_htables_rwsem);
     *ret_should_exit =
-      (get_alive_process_num_in_domain_except_unlink_daemon(ipc_ns, domain_id) == 0);
+      (get_process_num_in_domain_except_unlink_daemon(ipc_ns, domain_id) == 0);
     up_read(&global_htables_rwsem);
     return 0;
   }
 
   down_write(&global_htables_rwsem);
-  if (get_alive_process_num_in_domain_except_unlink_daemon(ipc_ns, domain_id) == 0) {
+  if (get_process_num_in_domain_except_unlink_daemon(ipc_ns, domain_id) == 0) {
     agnocast_remove_discovery_agent_by_pid(pid);
     *ret_should_exit = true;
   } else {
@@ -3313,25 +3285,25 @@ static long get_exit_process_cmd(struct ioctl_get_exit_process_args __user * arg
 {
   const struct ipc_namespace * ipc_ns = current->nsproxy->ipc_ns;
 
-  struct ioctl_get_exit_process_args get_exit_process_args = {};
+  struct ioctl_get_exit_process_args result = {};
+  if (get_user(result.ack_pool_id, &arg->ack_pool_id)) return -EFAULT;
+  down_read(&global_htables_rwsem);
+  const struct process_info * caller = agnocast_find_process_info(current->tgid);
+  const bool daemon = caller && caller->role == PROCESS_ROLE_UNLINK_DAEMON &&
+                      same_pool_namespace(caller, ipc_ns);
+  up_read(&global_htables_rwsem);
+  if (!daemon) return -EPERM;
 
-  const pid_t global_pid = agnocast_ioctl_get_exit_process(ipc_ns, &get_exit_process_args);
-
-  // Copy ret_pid to user-space BEFORE commit.
-  // ret_daemon_should_exit is not yet known and will be patched after commit.
-  if (copy_to_user(arg, &get_exit_process_args, sizeof(get_exit_process_args))) return -EFAULT;
-
-  // Commit: free proc_info. Safe because user-space already has ret_pid.
-  bool daemon_should_exit = false;
-  agnocast_commit_exit_process(ipc_ns, global_pid, current->tgid, &daemon_should_exit);
-
-  // Patch ret_daemon_should_exit. Not fatal: when a pid was returned, its proc_info has already
-  // been committed, so -EFAULT would make the daemon exit while discarding the ret_pid whose shm
-  // needs unlinking; the flag is advisory and re-derived on the next poll.
-  if (copy_to_user(&arg->ret_daemon_should_exit, &daemon_should_exit, sizeof(daemon_should_exit))) {
-    dev_warn(agnocast_device, "Failed to report the daemon exit flag. (%s)\n", __func__);
+  if (result.ack_pool_id) {
+    bool idle;
+    agnocast_commit_exit_process(ipc_ns, result.ack_pool_id, current->tgid, &idle);
   }
-  return 0;
+  agnocast_ioctl_get_exit_process(ipc_ns, &result);
+  if (!result.ret_pool_id) {
+    // Recheck under the write lock before deregistering the last daemon.
+    agnocast_commit_exit_process(ipc_ns, 0, current->tgid, &result.ret_daemon_should_exit);
+  }
+  return copy_to_user(arg, &result, sizeof(result)) ? -EFAULT : 0;
 }
 
 static long get_topic_list_cmd(union ioctl_topic_list_args __user * arg)
@@ -3966,9 +3938,7 @@ int agnocast_get_alive_proc_num(void)
   int bkt_proc_info;
   hash_for_each(proc_info_htable, bkt_proc_info, proc_info, node)
   {
-    if (!proc_info->exited) {
-      count++;
-    }
+    count++;
   }
   return count;
 }
@@ -3990,16 +3960,9 @@ int agnocast_get_discovery_agent_num(void)
 
 bool agnocast_is_proc_exited(const pid_t pid)
 {
-  struct process_info * proc_info;
-  hash_for_each_possible(proc_info_htable, proc_info, node, hash_min(pid, PROC_INFO_HASH_BITS))
-  {
-    if (proc_info->global_pid == pid) {
-      if (proc_info->exited) {
-        return true;
-      } else {
-        return false;
-      }
-    }
+  struct process_info * entry;
+  list_for_each_entry(entry, &pending_pools, pending) {
+    if (entry->global_pid == pid) return true;
   }
   return false;
 }

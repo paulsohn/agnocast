@@ -37,9 +37,9 @@ int agnocast_fd = -1;
 std::mutex mmap_mtx;
 
 void * map_area(
-  const pid_t pid, const uint64_t shm_addr, const uint64_t shm_size, const bool writable)
+  const uint64_t pool_id, const uint64_t shm_addr, const uint64_t shm_size, const bool writable)
 {
-  const std::string shm_name = create_shm_name(pid);
+  const std::string shm_name = create_shm_name(pool_id);
 
   int oflag = writable ? O_CREAT | O_EXCL | O_RDWR : O_RDONLY;
   const int shm_mode = 0666;
@@ -109,20 +109,20 @@ bool is_in_local_mempool(const void * data, std::size_t bytes) noexcept
          address - local_pool_begin <= local_pool_size - bytes && getpid() == local_pool_pid;
 }
 
-void * map_writable_area(const pid_t pid, const uint64_t shm_addr, const uint64_t shm_size)
+void * map_writable_area(const uint64_t pool_id, const uint64_t shm_addr, const uint64_t shm_size)
 {
-  void * const pool = map_area(pid, shm_addr, shm_size, true);
+  void * const pool = map_area(pool_id, shm_addr, shm_size, true);
   if (pool != nullptr) {
-    local_pool_pid = pid;
+    local_pool_pid = getpid();
     local_pool_begin = reinterpret_cast<uintptr_t>(pool);
     local_pool_size = shm_size;
   }
   return pool;
 }
 
-void map_read_only_area(const pid_t pid, const uint64_t shm_addr, const uint64_t shm_size)
+void map_read_only_area(const uint64_t pool_id, const uint64_t shm_addr, const uint64_t shm_size)
 {
-  if (map_area(pid, shm_addr, shm_size, false) == nullptr) {
+  if (map_area(pool_id, shm_addr, shm_size, false) == nullptr) {
     throw std::system_error(errno, std::generic_category(), "map publisher pool");
   }
 }
@@ -157,11 +157,16 @@ void map_read_only_area(const pid_t pid, const uint64_t shm_addr, const uint64_t
         exit(EXIT_FAILURE);
       }
 
-      if (get_exit_process_args.ret_pid > 0) {
-        const std::string shm_name = create_shm_name(get_exit_process_args.ret_pid);
-        shm_unlink(shm_name.c_str());
+      const auto pool_id = get_exit_process_args.ret_pool_id;
+      if (pool_id == 0) break;
+      const std::string shm_name = create_shm_name(pool_id);
+      // A previous daemon may have unlinked this generation just before it died.
+      if (shm_unlink(shm_name.c_str()) < 0 && errno != ENOENT) {
+        RCUTILS_LOG_ERROR_NAMED(ipc_logger, "Cannot unlink %s: %s", shm_name.c_str(), strerror(errno));
+        break;
       }
-    } while (get_exit_process_args.ret_pid > 0);
+      get_exit_process_args.ack_pool_id = pool_id;
+    } while (true);
 
     if (get_exit_process_args.ret_daemon_should_exit) {
       break;
@@ -427,7 +432,7 @@ extern "C" initialize_agnocast_result initialize_agnocast(
     agnocast_start_client_daemons(domain_id, add_process_args);
   }
   void * mempool_ptr =
-    map_writable_area(getpid(), add_process_args.ret_addr, add_process_args.ret_shm_size);
+    map_writable_area(add_process_args.ret_pool_id, add_process_args.ret_addr, add_process_args.ret_shm_size);
   if (mempool_ptr == nullptr) {
     close(agnocast_fd);
     exit(EXIT_FAILURE);

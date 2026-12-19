@@ -4,6 +4,10 @@ set -eo pipefail
 here=$(realpath "$(dirname "$0")")
 repo=$(git -C "$here" rev-parse --show-toplevel)
 k=$(realpath -e "${1:?pass a configured Linux kernel output directory}")
+# The historical probes and patches use the pre-generation ioctl ABI.
+mkdir baseline
+git -C "$repo" archive f31d0d92 agnocast_kmod src/agnocast_transport/include | tar -x -C baseline
+repo=$PWD/baseline
 mkdir init
 mkdir init/{bin,dev,sys,proc,tmp}
 cp /usr/bin/busybox init/bin

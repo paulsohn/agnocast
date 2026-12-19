@@ -12,6 +12,7 @@
 #include <linux/kthread.h>
 #include <linux/mm.h>  // kvzalloc, kvfree
 #include <linux/module.h>
+#include <linux/mount.h>
 #include <linux/rwsem.h>
 #include <linux/slab.h>  // kmalloc, kfree
 #include <linux/tracepoint.h>
@@ -80,10 +81,11 @@ static inline void agnocast_eventfd_put(struct eventfd_ctx * ctx)
 
 struct process_info
 {
-  bool exited;
+  // The RCU hash node may still be visible after moving to the pending list.
+  struct list_head pending;
+  u64 pool_id;
 #ifndef KUNIT_BUILD
-  u64 record_id;
-  unsigned int registered_ipc_inum;
+  struct vfsmount * ipc_mount;
 #endif
   enum process_role role;
   pid_t global_pid;
@@ -98,6 +100,22 @@ struct process_info
 };
 
 extern DECLARE_HASHTABLE(proc_info_htable, PROC_INFO_HASH_BITS);
+
+// Protected by global_htables_rwsem. Reserve a cleanup slot at registration
+// so exit never has to allocate or discard an unacknowledged generation.
+extern struct list_head pending_pools;
+extern unsigned int pool_records;
+void retire_pool(struct process_info * entry);
+
+static inline bool same_pool_namespace(
+  const struct process_info * entry, const struct ipc_namespace * ipc_ns)
+{
+#ifdef KUNIT_BUILD
+  return entry->ipc_ns == ipc_ns;
+#else
+  return entry->ipc_mount == ipc_ns->mq_mnt;
+#endif
+}
 
 struct publisher_info
 {
@@ -263,9 +281,7 @@ extern DECLARE_HASHTABLE(domain_rule_htable, TOPIC_HASH_BITS);
 
 // The discovery agent's liveness, owned by the kmod so the fork gate and the
 // singleton claim share one source of truth (no userspace flock). Hashed by pid
-// (removal and is_agnocast_pid() are by pid); a (ns, domain) lookup scans. Unlike
-// process_info there is no `exited` flag: the entry is removed the moment the
-// agent exits, so "registered" always means "alive".
+// (removal and is_agnocast_pid() are by pid); a (ns, domain) lookup scans.
 struct discovery_agent_info
 {
   pid_t pid;

@@ -7,11 +7,8 @@
 
 static const pid_t PID = 1000;
 
-// get_exit_process_cmd tolerates a failed ret_daemon_should_exit copy_to_user because the flag is
-// re-derived on the next poll. That fallback only works if agnocast_commit_exit_process() derives
-// the flag unconditionally, including on an idle poll where Phase 1 found nothing and passes
-// global_pid == -1. These cases pin that down so gating the derivation behind global_pid >= 0
-// cannot silently strand the daemon.
+// Acknowledging the last generation and polling an empty queue both derive
+// the idle flag. Only the empty poll can deregister the daemon.
 
 static void setup_one_process(struct kunit * test, const pid_t pid)
 {
@@ -31,7 +28,7 @@ void test_case_get_exit_process_idle_poll_empty_namespace(struct kunit * test)
     agnocast_ioctl_get_exit_process(current->nsproxy->ipc_ns, &get_exit_process_args);
 
   bool daemon_should_exit = false;
-  agnocast_commit_exit_process(current->nsproxy->ipc_ns, global_pid, -1, &daemon_should_exit);
+  agnocast_commit_exit_process(current->nsproxy->ipc_ns, get_exit_process_args.ret_pool_id, -1, &daemon_should_exit);
 
   // Assert
   KUNIT_EXPECT_EQ(test, global_pid, -1);
@@ -50,7 +47,7 @@ void test_case_get_exit_process_idle_poll_process_remains(struct kunit * test)
     agnocast_ioctl_get_exit_process(current->nsproxy->ipc_ns, &get_exit_process_args);
 
   bool daemon_should_exit = true;
-  agnocast_commit_exit_process(current->nsproxy->ipc_ns, global_pid, -1, &daemon_should_exit);
+  agnocast_commit_exit_process(current->nsproxy->ipc_ns, get_exit_process_args.ret_pool_id, -1, &daemon_should_exit);
 
   // Assert
   KUNIT_EXPECT_EQ(test, global_pid, -1);
@@ -70,7 +67,7 @@ void test_case_get_exit_process_commit_last_process(struct kunit * test)
     agnocast_ioctl_get_exit_process(current->nsproxy->ipc_ns, &get_exit_process_args);
 
   bool daemon_should_exit = false;
-  agnocast_commit_exit_process(current->nsproxy->ipc_ns, global_pid, -1, &daemon_should_exit);
+  agnocast_commit_exit_process(current->nsproxy->ipc_ns, get_exit_process_args.ret_pool_id, -1, &daemon_should_exit);
 
   struct ioctl_get_exit_process_args next_args = {};
   const pid_t next_global_pid =
@@ -78,7 +75,7 @@ void test_case_get_exit_process_commit_last_process(struct kunit * test)
 
   bool next_daemon_should_exit = false;
   agnocast_commit_exit_process(
-    current->nsproxy->ipc_ns, next_global_pid, -1, &next_daemon_should_exit);
+    current->nsproxy->ipc_ns, next_args.ret_pool_id, -1, &next_daemon_should_exit);
 
   // Assert: the flag is still derived on the idle poll that follows the commit.
   KUNIT_EXPECT_EQ(test, global_pid, PID);

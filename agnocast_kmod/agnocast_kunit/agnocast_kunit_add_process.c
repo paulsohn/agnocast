@@ -201,7 +201,7 @@ void test_case_add_process_unlink_daemon_is_not_counted_as_work(struct kunit * t
 
   // Act
   bool daemon_should_exit = false;
-  agnocast_commit_exit_process(current->nsproxy->ipc_ns, -1, -1, &daemon_should_exit);
+  agnocast_commit_exit_process(current->nsproxy->ipc_ns, 0, -1, &daemon_should_exit);
 
   // Assert
   KUNIT_EXPECT_TRUE(test, daemon_should_exit);
@@ -236,7 +236,7 @@ void test_case_add_process_unlink_daemon_removed_on_death(struct kunit * test)
   KUNIT_EXPECT_EQ(
     test, agnocast_ioctl_get_exit_process(current->nsproxy->ipc_ns, &exit_args), app_pid);
   bool daemon_should_exit = false;
-  agnocast_commit_exit_process(current->nsproxy->ipc_ns, app_pid, -1, &daemon_should_exit);
+  agnocast_commit_exit_process(current->nsproxy->ipc_ns, app_args.ret_pool_id, -1, &daemon_should_exit);
   KUNIT_EXPECT_EQ(test, agnocast_ioctl_get_exit_process(current->nsproxy->ipc_ns, &exit_args), -1);
 }
 
@@ -264,7 +264,7 @@ void test_case_add_process_unlink_daemon_stays_registered_while_draining(struct 
 
   // Act
   bool daemon_should_exit = false;
-  agnocast_commit_exit_process(current->nsproxy->ipc_ns, app_pid, daemon_pid, &daemon_should_exit);
+  agnocast_commit_exit_process(current->nsproxy->ipc_ns, app_args.ret_pool_id, daemon_pid, &daemon_should_exit);
 
   // Assert
   KUNIT_EXPECT_TRUE(test, daemon_should_exit);
@@ -293,7 +293,7 @@ void test_case_add_process_unlink_daemon_deregisters_when_told_to_exit(struct ku
 
   // Act
   bool daemon_should_exit = false;
-  agnocast_commit_exit_process(current->nsproxy->ipc_ns, -1, daemon_pid, &daemon_should_exit);
+  agnocast_commit_exit_process(current->nsproxy->ipc_ns, 0, daemon_pid, &daemon_should_exit);
 
   // Assert
   KUNIT_EXPECT_TRUE(test, daemon_should_exit);
@@ -322,7 +322,7 @@ void test_case_add_process_unlink_daemon_deregistration_frees_its_mempool_slot(s
       daemon_pid, current->nsproxy->ipc_ns, PROCESS_ROLE_UNLINK_DAEMON, 0, &daemon_args),
     0);
   bool daemon_should_exit = false;
-  agnocast_commit_exit_process(current->nsproxy->ipc_ns, -1, daemon_pid, &daemon_should_exit);
+  agnocast_commit_exit_process(current->nsproxy->ipc_ns, 0, daemon_pid, &daemon_should_exit);
   KUNIT_ASSERT_TRUE(test, daemon_should_exit);
 
   // Act

@@ -279,6 +279,9 @@ void test_case_get_node_names_excludes_an_exited_process(struct kunit * test)
   agnocast_enqueue_exit_pid(current->tgid);
   msleep(20);
   KUNIT_ASSERT_TRUE(test, agnocast_is_proc_exited(current->tgid));
+  // The table helper resolves the calling process's domain. Register a new
+  // generation in that domain and ensure PID reuse cannot revive the old node.
+  setup_process(test, current->tgid, DOMAIN_ID);
   KUNIT_ASSERT_TRUE(
     test, agnocast_is_in_publisher_htable(TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id));
 

@@ -1,0 +1,90 @@
+agnocast@g5160191003576242913  agnocast@g5160191003576242916  lttng-ust-wait-8
+agnocast@g5160191003576242915  agnocast_type_registry	      lttng-ust-wait-8-0
+[INFO] [1797648041.147581356] [cie_subscriber]: subscribe message: id=0
+Test project /tmp/contracts
+    Start 1: graph_api
+1/3 Test #1: graph_api ........................   Passed    0.39 sec
+    Start 6: buffer_ipc
+2/3 Test #6: buffer_ipc .......................   Passed    0.44 sec
+    Start 9: deadline
+3/3 Test #9: deadline .........................   Passed    2.44 sec
+
+100% tests passed, 0 tests failed out of 3
+
+Total Test time (real) =   3.28 sec
+Native callbacks 2 -> 37
+Test project /tmp/contracts
+      Start  1: graph_api
+ 1/31 Test  #1: graph_api ........................   Passed    0.41 sec
+      Start  2: buffer_roundtrip
+ 2/31 Test  #2: buffer_roundtrip .................   Passed    0.39 sec
+      Start  3: buffer_c_typesupport
+ 3/31 Test  #3: buffer_c_typesupport .............   Passed    0.95 sec
+      Start  4: buffer_loan_ipc
+ 4/31 Test  #4: buffer_loan_ipc ..................   Passed    0.42 sec
+      Start  5: buffer_loan_disabled
+ 5/31 Test  #5: buffer_loan_disabled .............   Passed    0.42 sec
+      Start  6: buffer_ipc
+ 6/31 Test  #6: buffer_ipc .......................   Passed    0.44 sec
+      Start  7: buffer_pressure
+ 7/31 Test  #7: buffer_pressure ..................   Passed    1.07 sec
+      Start  8: dispatcher
+ 8/31 Test  #8: dispatcher .......................   Passed    1.19 sec
+      Start  9: deadline
+ 9/31 Test  #9: deadline .........................   Passed    2.44 sec
+      Start 10: retirement
+10/31 Test #10: retirement .......................   Passed    0.51 sec
+      Start 11: retirement_direct
+11/31 Test #11: retirement_direct ................   Passed    0.39 sec
+      Start 12: rosout
+12/31 Test #12: rosout ...........................   Passed   25.63 sec
+      Start 13: concurrent_clients
+13/31 Test #13: concurrent_clients ...............   Passed    0.54 sec
+      Start 14: topic_copy
+14/31 Test #14: topic_copy .......................   Passed    0.42 sec
+      Start 15: topic_loan
+15/31 Test #15: topic_loan .......................   Passed    0.40 sec
+      Start 16: topic_handoff
+16/31 Test #16: topic_handoff ....................   Passed    0.39 sec
+      Start 17: topic_batch
+17/31 Test #17: topic_batch ......................   Passed    0.69 sec
+      Start 18: topic_domain
+18/31 Test #18: topic_domain .....................   Passed    0.73 sec
+      Start 19: topic_long
+19/31 Test #19: topic_long .......................   Passed    0.72 sec
+      Start 20: topics
+20/31 Test #20: topics ...........................   Passed    0.64 sec
+      Start 21: history
+21/31 Test #21: history ..........................   Passed    0.34 sec
+      Start 22: best_available
+22/31 Test #22: best_available ...................   Passed    0.34 sec
+      Start 23: lease
+23/31 Test #23: lease ............................   Passed    1.58 sec
+      Start 24: poll_default
+24/31 Test #24: poll_default .....................   Passed    0.67 sec
+      Start 25: poll_events
+25/31 Test #25: poll_events ......................   Passed    0.35 sec
+      Start 26: background_error
+26/31 Test #26: background_error .................   Passed    0.34 sec
+      Start 27: background_bad_alloc
+27/31 Test #27: background_bad_alloc .............   Passed    0.34 sec
+      Start 28: direct_error
+28/31 Test #28: direct_error .....................   Passed    0.34 sec
+      Start 29: direct_bad_alloc
+29/31 Test #29: direct_bad_alloc .................   Passed    0.34 sec
+      Start 30: direct_wait_error
+30/31 Test #30: direct_wait_error ................   Passed    0.34 sec
+      Start 31: direct_wait_bad_alloc
+31/31 Test #31: direct_wait_bad_alloc ............   Passed    0.34 sec
+
+100% tests passed, 0 tests failed out of 31
+
+Total Test time (real) =  44.16 sec
+agnocast_type_registry
+lttng-ust-wait-8
+lttng-ust-wait-8-0
+rmw_agnocast_graph_v1_0_4026531839_173
+rmw_agnocast_graph_v1_0_4026531839_73
+VM_PASS
+VM_EXIT
+[   50.914247] reboot: Power down
