@@ -12,6 +12,8 @@ Depends: ${misc:Depends}, dkms, linux-headers-generic | linux-headers
 Provides: agnocast-kmod
 Conflicts: agnocast-kmod, agnocast-kmod-v2.4.1
 Replaces: agnocast-kmod-v2.4.1
-Description: Agnocast driver with deferred publisher history reclamation
- DKMS builds the agnocast kernel module for use with rmw_agnocast.
- This replaces the upstream driver and retains the 2.4.1 ioctl protocol.
+Description: Pilot 4 Agnocast driver for shared memfd pools
+ DKMS builds this module for the matching Pilot 4 transport used by
+ the native Agnocast client and rmw_agnocast. It replaces the upstream
+ driver. The reported protocol version is 2.4.1, but the pool registration
+ interface is incompatible with stock 2.4.1 and Pilot 3.
