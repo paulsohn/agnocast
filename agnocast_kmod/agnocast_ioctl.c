@@ -826,16 +826,15 @@ static bool has_alive_bridge_manager(const struct ipc_namespace * ipc_ns, const 
   return false;
 }
 
-// Namespace-scoped, unlike the bridge manager. Liveness lags the exit worker: a daemon killed
-// abruptly still reads as alive until the worker drains its pid, so a process registering in that
-// window is not told to spawn a replacement.
+// An exiting daemon cannot service a new registration even before the worker runs.
 static bool has_alive_unlink_daemon(const struct ipc_namespace * ipc_ns)
 {
   struct process_info * proc_info;
   int bkt;
   hash_for_each(proc_info_htable, bkt, proc_info, node)
   {
-    if (ipc_eq(ipc_ns, proc_info->ipc_ns) && proc_info->role == PROCESS_ROLE_UNLINK_DAEMON) {
+    if (same_pool_namespace(proc_info, ipc_ns) && !atomic_read(&proc_info->exiting) &&
+        proc_info->role == PROCESS_ROLE_UNLINK_DAEMON) {
       return true;
     }
   }
@@ -868,6 +867,7 @@ int agnocast_ioctl_add_process(
 
   down_write(&global_htables_rwsem);
 
+  agnocast_drain_marked_locked(pid);
   if (agnocast_find_process_info(pid)) {
     dev_warn(agnocast_device, "Process (pid=%d) already exists. (%s)\n", pid, __func__);
     ret = -EINVAL;
@@ -910,6 +910,7 @@ int agnocast_ioctl_add_process(
     goto unlock;
   }
 
+  atomic_set(&new_proc_info->exiting, 0);
   new_proc_info->role = role;
   new_proc_info->global_pid = pid;
 #ifndef KUNIT_BUILD
@@ -2911,7 +2912,7 @@ int agnocast_ioctl_notify_bridge_shutdown(const pid_t pid)
 {
   down_write(&global_htables_rwsem);
   struct process_info * proc_info = agnocast_find_process_info(pid);
-  if (proc_info) {
+  if (proc_info && proc_info->role == PROCESS_ROLE_BRIDGE_MANAGER) {
     proc_info->role = PROCESS_ROLE_APPLICATION;
   }
   up_write(&global_htables_rwsem);
@@ -2975,6 +2976,7 @@ int agnocast_ioctl_add_discovery_agent(
   ioctl_ret->ret_owned_by_caller = false;
   down_write(&global_htables_rwsem);
 
+  agnocast_drain_marked_locked(pid);
   existing = agnocast_find_discovery_agent(ipc_ns, domain_id);
   if (existing) {
     ioctl_ret->ret_owned_by_caller = (existing->pid == pid);
@@ -2986,6 +2988,7 @@ int agnocast_ioctl_add_discovery_agent(
     ret = -ENOMEM;
     goto unlock;
   }
+  atomic_set(&agent->exiting, 0);
   agent->pid = pid;
   agent->ipc_ns = ipc_ns;
   agent->domain_id = domain_id;
@@ -3019,7 +3022,7 @@ int agnocast_ioctl_check_and_request_bridge_shutdown(
   // unrelated domain is busy. The manager itself is the remaining process (count == 1).
   if (get_process_num_in_domain_except_unlink_daemon(ipc_ns, get_process_domain_id(pid)) <= 1) {
     struct process_info * proc_info = agnocast_find_process_info(pid);
-    if (proc_info) {
+    if (proc_info && proc_info->role == PROCESS_ROLE_BRIDGE_MANAGER) {
       proc_info->role = PROCESS_ROLE_APPLICATION;
     }
     ioctl_ret->ret_should_shutdown = true;

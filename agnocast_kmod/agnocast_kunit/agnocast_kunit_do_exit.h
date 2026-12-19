@@ -3,6 +3,7 @@
 #include <kunit/test.h>
 
 #define TEST_CASES_DO_EXIT                                                                     \
+  KUNIT_CASE(test_case_delayed_exit), \
   KUNIT_CASE(test_case_is_agnocast_pid), KUNIT_CASE(test_case_do_exit),                        \
     KUNIT_CASE(test_case_do_exit_many), KUNIT_CASE(test_case_do_exit_with_publisher),          \
     KUNIT_CASE(test_case_do_exit_with_subscriber),                                             \
@@ -18,6 +19,7 @@
     KUNIT_CASE(test_case_do_exit_releases_notify_contexts_of_multiple_subscribers)
 
 void test_case_is_agnocast_pid(struct kunit * test);
+void test_case_delayed_exit(struct kunit * test);
 void test_case_do_exit(struct kunit * test);
 void test_case_do_exit_many(struct kunit * test);
 void test_case_do_exit_with_publisher(struct kunit * test);

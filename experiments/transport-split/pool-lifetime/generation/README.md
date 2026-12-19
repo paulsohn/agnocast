@@ -101,3 +101,19 @@ retrying an initial missing agnocast_main.o link failure.
 * The kernel exit worker still receives numeric PIDs. The probe tests reuse
   after worker cleanup, not reuse while exit events are in flight. Validate
   that race separately. No latency qualification or host adoption yet.
+
+## Delayed worker follow-up
+
+After running the named generation probe, run `bash "$scripts/run-delayed" "$kernel"`
+in the same scratch directory with KVM. A scratch-only two-second delay
+after the first dequeue permits real PID reuse before processing. The new
+owner registered immediately, survived the stale notification, rejected
+duplicate registration while alive, and left exactly two generations for
+cleanup. The tracepoint now marks registrations before queueing PID hints.
+A full ring requests a scan of marked registrations.
+
+KUnit passed 283/283, including repeated delayed hints for an application
+and a discovery agent. The guest also confirmed a remaining limitation.
+When an IPC namespace died and the tmpfs mount survived, its named file
+remained. The probe explicitly removed it. This is a negative control for
+testing unnamed pools. The earlier result.txt records the initial version.

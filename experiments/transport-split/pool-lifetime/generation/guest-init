@@ -11,7 +11,7 @@ mkdir -p /dev/shm
 mount -t tmpfs tmpfs /dev/shm
 echo 512 >/proc/sys/kernel/pid_max
 for driver in /*.ko; do
- for test in orderly turnover recycle late lost unlinked same delayed; do
+ for test in orderly turnover recycle late lost unlinked same delayed mount; do
   insmod "$driver"
   echo "$driver $test $(cat /sys/module/agnocast/srcversion)"
   /probe "$test"

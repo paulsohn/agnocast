@@ -131,9 +131,72 @@ static int take(int fd) {
   return args.ret_pid;
 }
 
+static void inflight() {
+  const int daemon = register_process(PROCESS_ROLE_UNLINK_DAEMON);
+  require(daemon >= 0, "daemon");
+  // The test driver delays the first dequeued event. Reuse that PID
+  // before the worker can run, then verify the new owner survives it.
+  pid_t old = -1;
+  for (int i = 0; i < 512; ++i) {
+    old = fork();
+    if (!old) {
+      if (getpid() < 300) _exit(1);
+      require(register_process(PROCESS_ROLE_APPLICATION) >= 0, "old");
+      _exit(0);
+    }
+    if (!reap(old)) break;
+  }
+  for (int i = 0; i < 1024; ++i) {
+    auto child = fork();
+    if (!child) {
+      if (getpid() != old) _exit(0);
+      require(register_process(PROCESS_ROLE_APPLICATION) >= 0, "reuse before cleanup");
+      sleep(3);
+      require(register_process(PROCESS_ROLE_APPLICATION) < 0 && errno == EINVAL,
+              "replacement was removed");
+      _exit(0);
+    }
+    reap(child);
+    if (child != old) continue;
+    usleep(50000);
+    auto first = poll_pool(daemon);
+    auto second = poll_pool(daemon, first.ret_pool_id);
+    require(first.ret_pid == old && second.ret_pid == old &&
+            first.ret_pool_id != second.ret_pool_id, "generations");
+    require(poll_pool(daemon, second.ret_pool_id).ret_daemon_should_exit, "drain");
+    puts("inflight replacement survived");
+    return;
+  }
+  require(false, "no reuse");
+}
+
+static void surviving_mount() {
+  int ready[2];
+  require(pipe(ready) == 0, "pipe");
+  pid_t child = fork();
+  if (!child) {
+    require(unshare(CLONE_NEWIPC) == 0, "ipc");
+    require(register_process(PROCESS_ROLE_APPLICATION) >= 0, "owner");
+    require(shm_open(pool_name(own_pool).c_str(), O_CREAT | O_EXCL | O_RDWR, 0600) >= 0, "pool");
+    require(write(ready[1], &own_pool, sizeof(own_pool)) == sizeof(own_pool), "ready");
+    _exit(0);
+  }
+  close(ready[1]);
+  reap(child);
+  uint64_t id;
+  require(read(ready[0], &id, sizeof(id)) == sizeof(id), "id");
+  usleep(50000);
+  int fd = register_process(PROCESS_ROLE_UNLINK_DAEMON);
+  require(fd >= 0 && !poll_pool(fd).ret_pool_id, "foreign cleanup");
+  require(shm_unlink(pool_name(id).c_str()) == 0, "expected orphan");
+  puts("surviving mount: foreign cleanup prevented, orphan confirmed and removed");
+}
+
 int main(int argc, char** argv) {
   require(argc == 2 && getppid() == 1, "guest only");
   setbuf(stdout, nullptr);
+  if (!strcmp(argv[1], "inflight")) { inflight(); return 0; }
+  if (!strcmp(argv[1], "mount")) { surviving_mount(); return 0; }
   if (strcmp(argv[1], "delayed") == 0) {
     delayed_unlink();
     return 0;

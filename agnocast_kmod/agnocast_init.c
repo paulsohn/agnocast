@@ -35,6 +35,7 @@ static int exit_worker_thread(void * data)
       pid_t pid;
       unsigned long flags;
       bool got_pid = false;
+      bool rescan;
 
       spin_lock_irqsave(&pid_queue_lock, flags);
 
@@ -44,15 +45,18 @@ static int exit_worker_thread(void * data)
         got_pid = true;
       }
 
+      rescan = rescan_exits;
+      rescan_exits = false;
+
       // Release ensures the queue-drain reads complete before has_new_pid is cleared,
       // preventing the enqueuer from seeing a stale 0 after re-checking the queue.
       if (queue_head == queue_tail) smp_store_release(&has_new_pid, 0);
 
       spin_unlock_irqrestore(&pid_queue_lock, flags);
 
+      if (rescan) agnocast_rescan_exits();
       if (!got_pid) break;
-
-      agnocast_process_exit_cleanup(pid);
+      agnocast_drain_marked(pid);
     }
   }
 

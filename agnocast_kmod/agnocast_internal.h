@@ -81,6 +81,7 @@ static inline void agnocast_eventfd_put(struct eventfd_ctx * ctx)
 
 struct process_info
 {
+  atomic_t exiting;
   // The RCU hash node may still be visible after moving to the pending list.
   struct list_head pending;
   u64 pool_id;
@@ -284,6 +285,7 @@ extern DECLARE_HASHTABLE(domain_rule_htable, TOPIC_HASH_BITS);
 // (removal and is_agnocast_pid() are by pid); a (ns, domain) lookup scans.
 struct discovery_agent_info
 {
+  atomic_t exiting;
   pid_t pid;
   const struct ipc_namespace * ipc_ns;
   uint32_t domain_id;
@@ -329,9 +331,8 @@ void agnocast_rebuild_notify_lists(struct topic_wrapper * wrapper);
 
 long agnocast_ioctl(struct file * file, unsigned int cmd, unsigned long arg);
 
-// Ring buffer to hold exited pids.
-// EXIT_QUEUE_SIZE (65536) far exceeds mempool_num (default 4096), and only Agnocast PIDs are
-// enqueued (via is_agnocast_pid()), each exiting at most once, so the ring buffer cannot overflow.
+// The ring holds PID hints only. A full ring requests a scan of the
+// authoritative exit marks, including discovery agents.
 extern spinlock_t pid_queue_lock;
 extern pid_t exit_pid_queue[EXIT_QUEUE_SIZE];
 extern uint32_t queue_head;
@@ -341,6 +342,11 @@ extern uint32_t queue_tail;
 extern struct task_struct * worker_task;
 extern struct wait_queue_head worker_wait;
 extern int has_new_pid;
+extern bool rescan_exits;
+bool agnocast_mark_exiting(pid_t pid);
+void agnocast_drain_marked(pid_t pid);
+void agnocast_drain_marked_locked(pid_t pid);
+void agnocast_rescan_exits(void);
 
 extern struct tracepoint * tp_sched_process_exit;
 

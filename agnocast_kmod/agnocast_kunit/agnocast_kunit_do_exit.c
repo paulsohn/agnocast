@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
 #include "agnocast_kunit_do_exit.h"
 
-#include "../agnocast.h"
+#include "../agnocast_internal.h"
 #include "../agnocast_memory_allocator.h"
 #include "agnocast_kunit_eventfd.h"
 
@@ -108,6 +108,35 @@ void test_case_is_agnocast_pid(struct kunit * test)
 
   // Assert: unregistered PID should not be found
   KUNIT_EXPECT_FALSE(test, is_agnocast_pid(PID_BASE + 999));
+}
+
+void test_case_delayed_exit(struct kunit * test)
+{
+  const struct ipc_namespace * ns = current->nsproxy->ipc_ns;
+  union ioctl_add_process_args first = {}, second = {};
+  struct ioctl_get_exit_process_args exit = {};
+  struct ioctl_add_discovery_agent_args agent = {};
+
+  KUNIT_ASSERT_EQ(test, agnocast_ioctl_add_process(PID_BASE, ns, PROCESS_ROLE_APPLICATION, 0, &first), 0);
+  KUNIT_ASSERT_TRUE(test, agnocast_mark_exiting(PID_BASE));
+  KUNIT_EXPECT_FALSE(test, agnocast_mark_exiting(PID_BASE));
+  KUNIT_ASSERT_EQ(test, agnocast_ioctl_add_process(PID_BASE, ns, PROCESS_ROLE_APPLICATION, 0, &second), 0);
+  KUNIT_EXPECT_NE(test, first.ret_pool_id, second.ret_pool_id);
+  agnocast_drain_marked(PID_BASE);
+  agnocast_drain_marked(PID_BASE);
+  KUNIT_EXPECT_EQ(test, agnocast_get_alive_proc_num(), 1);
+  KUNIT_EXPECT_EQ(test, agnocast_ioctl_get_exit_process(ns, &exit), PID_BASE);
+  KUNIT_EXPECT_EQ(test, exit.ret_pool_id, first.ret_pool_id);
+
+  KUNIT_ASSERT_EQ(test, agnocast_ioctl_add_discovery_agent(PID_BASE + 1, ns, 0, &agent), 0);
+  KUNIT_ASSERT_TRUE(test, agnocast_mark_exiting(PID_BASE + 1));
+  KUNIT_ASSERT_EQ(test, agnocast_ioctl_add_discovery_agent(PID_BASE + 1, ns, 0, &agent), 0);
+  agnocast_drain_marked(PID_BASE + 1);
+  KUNIT_EXPECT_EQ(test, agnocast_get_discovery_agent_num(), 1);
+  KUNIT_ASSERT_TRUE(test, agnocast_mark_exiting(PID_BASE));
+  agnocast_rescan_exits();
+  KUNIT_EXPECT_EQ(test, agnocast_get_alive_proc_num(), 0);
+  KUNIT_EXPECT_EQ(test, agnocast_get_discovery_agent_num(), 1);
 }
 
 void test_case_do_exit(struct kunit * test)
