@@ -1,0 +1,59 @@
+Testing raw
+raw retry read x
+raw writer=0 round=0 errno=24 mappings=1
+raw writer=0 round=1 errno=0 mappings=0
+raw writer=1 round=0 errno=0 mappings=1
+raw writer=1 round=1 errno=0 mappings=0
+raw retained=1 pages
+raw pages recovered after reader exit
+Testing control
+control writer=0 round=0 errno=0 mappings=1
+control writer=0 round=1 errno=0 mappings=0
+control writer=1 round=0 errno=0 mappings=1
+control writer=1 round=1 errno=0 mappings=0
+control retained=2 pages
+control pages recovered after reader exit
+Testing fd
+[ERROR] [Agnocast]: Open pool failed: Too many open files
+fd writer=0 round=0 errno=24 mappings=1
+fd writer=0 round=1 errno=24 mappings=0
+fd writer=1 round=0 errno=0 mappings=1
+fd writer=1 round=1 errno=0 mappings=0
+fd retained=2 pages
+fd pages recovered after reader exit
+Testing collision
+[ERROR] [Agnocast]: mmap failed: File exists
+collision writer=0 round=0 errno=17 mappings=1
+collision writer=0 round=1 errno=17 mappings=0
+collision writer=1 round=0 errno=0 mappings=1
+collision writer=1 round=1 errno=0 mappings=0
+collision retained=1 pages
+collision pages recovered after reader exit
+Testing discard
+discard capacity at 15 publishers, retained=15 pages
+discard pages recovered after reader exit
+Testing pressure
+[ERROR] [Agnocast]: Open pool failed: Too many open files
+[ERROR] [Agnocast]: Open pool failed: Too many open files
+[ERROR] [Agnocast]: Open pool failed: Too many open files
+[ERROR] [Agnocast]: Open pool failed: Too many open files
+[ERROR] [Agnocast]: Open pool failed: Too many open files
+[ERROR] [Agnocast]: Open pool failed: Too many open files
+[ERROR] [Agnocast]: Open pool failed: Too many open files
+[ERROR] [Agnocast]: Open pool failed: Too many open files
+[ERROR] [Agnocast]: Open pool failed: Too many open files
+[ERROR] [Agnocast]: Open pool failed: Too many open files
+[ERROR] [Agnocast]: Open pool failed: Too many open files
+[ERROR] [Agnocast]: Open pool failed: Too many open files
+[ERROR] [Agnocast]: Open pool failed: Too many open files
+[ERROR] [Agnocast]: Open pool failed: Too many open files
+[ERROR] [Agnocast]: Open pool failed: Too many open files
+pressure capacity at 15 publishers, retained=15 pages
+pressure pages recovered after reader exit
+Testing mapped
+mapped capacity at 15 publishers, retained=15 pages
+mapped pages recovered after reader exit
+lttng-ust-wait-8    lttng-ust-wait-8-0
+VM_PASS
+VM_EXIT
+[    8.239503] reboot: Power down

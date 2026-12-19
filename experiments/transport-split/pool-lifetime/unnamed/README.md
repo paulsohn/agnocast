@@ -79,3 +79,42 @@ descriptor exhaustion, mount mismatches and unconsumed grants in a
 long-lived reader. Readers currently require the same tmpfs superblock.
 The first-open lookup scans allocator slots. Measure startup and steady
 state separately. Run longer integrated churn before host qualification.
+
+## Long-lived reader follow-up
+
+On 19 December 2026 the [retry probe](retry/retry.cpp) exercised the same
+driver (7413BC55A0A9A120D73EFBF) with 16 pool slots. It registers via ioctl
+without the heap hook, calls the actual transport receive_and_map, and
+releases each granted message even after mapping errors. It touches one page
+per writer. See the [transcript](retry/result.txt). VM_PASS means the
+experiment finished and tmpfs free space recovered between cases. The
+probe reports failures of automatic recovery as observations.
+
+* Lowering the reader's soft descriptor limit to zero produced EMFILE.
+  Restoring it allowed a direct open of the original grant and a successful
+  read. Through the transport, a second publication from the same writer
+  still raised EMFILE. A new writer succeeded in the same reader.
+* Reserving the first writer's address caused EEXIST. Removing the
+  reservation did not restore delivery on the second publication.
+  Unlike EMFILE, this failure happens after open consumed the grant.
+* With one reader alive, the sixteenth successive writer failed to register
+  after 15 writers exited. Discarded grants, failed opens and successful
+  mappings all retained 15 pages and occupied 15 slots. Free page counts
+  recovered after reader exit in all seven scenarios. The small test limit
+  exposes the lifetime rule and does not predict the time to exhaustion
+  with a default configuration.
+
+The transport caches failed ranges, and the driver advertises a mapping
+only once. A future retry protocol must preserve access to the file through
+mmap and distinguish an unused reservation from a successful mapping.
+Reclaiming successful mappings needs separate evidence that no reader can
+still dereference a loan. A publisher exit alone is insufficient.
+
+To replay, copy retry/ as /ws/src/pool_retry and fixture.hpp to /ws/src/
+in the Lyrical workspace above. With the transport overlay sourced, run
+
+    colcon build --base-paths src --packages-select pool_retry --executor sequential --cmake-args -DCMAKE_BUILD_TYPE=Release
+
+In a fresh scratch directory prepare init/generation.ko as above, then run
+
+    bash "$scripts/../generation/run-clients" "$kernel" "$lyrical_root" "$workspace" "$hook" retry

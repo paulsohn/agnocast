@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.18)
+project(pool_retry)
+find_package(agnocast_transport REQUIRED)
+add_executable(pool_retry retry.cpp)
+target_link_libraries(pool_retry PRIVATE agnocast_transport::agnocast_transport)
+install(TARGETS pool_retry DESTINATION bin)

@@ -18,6 +18,10 @@ ln -sfn usr/lib live/lib
 ln -sfn usr/lib64 live/lib64
 install -m755 "$here/client-init" live/init
 cp "$here/clients.bash" live/run.sh
+if [[ ${5:-} == retry ]]; then
+  cp "$here/../unnamed/retry/check.bash" live/run.sh
+  sed -i "s|^insmod /generation.ko$|insmod /generation.ko mempool_num=16|" live/init
+fi
 cp "$hook" live/libagnocast_heaphook.so
 cp init/generation.ko live/
 modinfo -F srcversion live/generation.ko >live/driver.id
@@ -29,5 +33,9 @@ timeout 480 qemu-system-x86_64 -enable-kvm -cpu host -smp 4 -m 2304 -nodefaults 
  -virtfs local,path="$ws",mount_tag=ws,security_model=none,readonly=on \
  | tr -d "\r" | tee clients.log
 grep -qx VM_PASS clients.log
-grep -q '0 tests failed.*out of 31' clients.log
+if [[ ${5:-} == retry ]]; then
+  test "$(grep -c 'pages recovered after reader exit' clients.log)" = 7
+else
+  grep -q '0 tests failed.*out of 31' clients.log
+fi
 if grep -Eq 'Skipped|Not Run|BUG:|WARNING:|Oops:|general protection fault|segfault|hung task' clients.log; then exit 1; fi
