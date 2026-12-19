@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -eo pipefail
 cd "$(dirname "$0")"
-d=$(dirname "$PWD")
+if [[ -z ${BENCH_CONTAINER:-} ]];then exec bash session matrix "$@";fi
 function launch_case() {
   local a=$1 kind=$2 n=$3 frames=60
   if [[ $n == 0 ]];then frames=14;fi
@@ -12,9 +12,17 @@ function launch_case() {
   echo "$(date -Is) $name"
   local log=$name.log
   local rc=0
-  bash "$d/$a/launch" "$(cat env)
-kind=$kind n=$n frames=$frames
-$(cat work)" >"$log" 2>&1 || rc=$?
+  docker exec -w "/arms/$a" -e "kind=$kind" -e "n=$n" -e "frames=$frames" \
+    "$BENCH_CONTAINER" bash -ec '
+      source /opt/ros/lyrical/setup.bash
+      source /bench/env
+      flock /tmp/group.lock timeout -k 5 180 python3 /bench/reap.py
+    ' >"$log" 2>&1 || rc=$?
+  if ((rc>1)) || ! grep '^cleanup cwd=' "$log" >>cleanup.log; then
+    echo "Unsafe to continue after $name (status $rc)" >&2
+    tail -10 "$log" >&2
+    exit 70
+  fi
   case $kind in
     export*|import*) [[ $(grep -c "^delivery," "$log") == 120 ]] || rc=13;;
     service|bridge) [[ $(grep -c '^rtt,' "$log") == 220 ]] || rc=11;;

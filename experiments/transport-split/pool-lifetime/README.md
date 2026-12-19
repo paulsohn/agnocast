@@ -89,3 +89,23 @@ container teardown. A clean driver may have no queued old records.
 The series stops on the first missing live name. Review each trace for
 registration errors and timestamps in addition to checking snapshots.
 No driver reload, driver edits or system logging changes were made.
+
+## Pilot impact
+
+The tagged v0.1.0-pilot.3 sources have the same cleanup behavior. In
+agnocast_kmod/agnocast_ioctl.c, ipc_eq compares pointers and
+agnocast_ioctl_get_exit_process returns the local PID. In
+src/agnocastlib/src/agnocast.cpp, poll_for_unlink differs from the split
+transport in the logger name only. The driver commits the exit record
+after copying the PID to userspace, before the daemon calls shm_unlink.
+The issue therefore belongs below both clients. The reproducer did not
+exercise an RMW workload or establish the incidence in other deployments.
+
+Keep Pilot 3 as the comparison baseline. Treat rapid container replacement
+on a shared driver as unqualified. Before recommending a successor, repeat
+the fresh-namespace tests after both abrupt and graceful shutdown, check
+that abandoned records are reclaimed, and verify that delayed cleanup
+cannot remove a new pool after PID reuse. Exercise both native and RMW
+clients with the proposed driver and matching userspace. A passing
+[persistent benchmark session](../stage5/README.md#isolation-and-cleanup)
+alone does not qualify that change.

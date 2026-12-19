@@ -87,15 +87,27 @@ daemon work. Treat CPU as diagnostic only.
 
 ## Replay notes
 
-This is a lab fixture, not a portable installer. Use the private Lyrical
-Docker setup in the parent report with separate directories A/ws and B/ws
-mounted at /ws, and this directory at the same level as A and B on the host.
-Each arm's executable shell wrapper named launch runs its argument as a
-Bash script from /ws with Lyrical sourced, the driver identity checked,
-the same hook at /libagnocast_heaphook.so and AGNOCAST_HOOK set. Mount
-the Autoware src tree read-only at /aw and CUDA 13 at /usr/local/cuda-13.0.
-Use a fresh private IPC and PID namespace per launch group. Keep the same
-3 GiB limit and monitor host memory. Leave enough disk for the MCAP files.
+The tables above are the original fresh-container run. See the
+[pool lifetime investigation](../pool-lifetime/README.md) for evidence
+that the cleanup daemon can unlink a live pool during container turnover.
+Keep these tables as historical data. Compare new results in a separate
+directory.
+
+Use the private Lyrical Docker setup in the parent report. Prepare sibling
+directories A/ws, B/ws and bench. Copy only the following files from this
+directory into the empty bench directory.
+
+    cp CMakeLists.txt client.cpp server.cpp topic.cpp host_cloud_view.hpp crop.py "$run/bench/"
+    cp core extra prepare env preflight session reap.py matrix queue work retry "$run/bench/"
+    cp micro.py report.py summarize.py "$run/bench/"
+
+Each arm still needs its build wrapper named launch with the workspace at
+/ws, Autoware src at /aw and CUDA 13 at /usr/local/cuda-13.0. Put identical
+Pilot 3 hook binaries at A/hook.so and B/hook.so. For execution, export
+LYRICAL_ROOT (absolute Lyrical filesystem root), LYRICAL_IMAGE (Docker
+image name) and AUTOWARE_SRC (absolute path to the Autoware src tree).
+CUDA_HOME defaults to /usr/local/cuda-13.0. The host must have Docker
+access and the Pilot 3 driver. The guest needs flock and timeout.
 
 Use b152ca90 for both source trees. In A replace src/agnocastlib with
 7297b517 and omit src/agnocast_transport. Seed both isolated install trees
@@ -111,7 +123,7 @@ for the following inputs.
    Install that script as ws/compose.py. Run core in both containers.
 2. Use standalone/workload-results/final-19183e3/scripts/probe/sample.cpp
    alongside this CMakeLists.txt, server.cpp, client.cpp and topic.cpp in
-   ws/payload. Put micro.py and preflight in ws/. Use the same aw/ packages as
+   ws/payload. Put preflight in ws/ for prepare. Use the same aw/ packages as
    Stage 4. The companion Autoware working tree at a39a3587894c6b613db8e16a4b3fa96531149f4a
    supplies the installed managed_transform_buffer, point_cloud_msg_wrapper,
    autoware_sensing_msgs, autoware_internal_msgs and autoware_internal_debug_msgs.
@@ -122,11 +134,65 @@ for the following inputs.
    This is a benchmark-only input adapter. Use the included crop.py, adapted from run_detail.py
    from build/early/generic/dec18 at ws/crop.py with /ws/src changed to /aw.
    Create ws/out/sweep. Run bash prepare A B on the host.
-4. Run bash queue on the host. If the failed file contains entries, preserve
-   comparison.csv as initial.csv and run bash matrix retry. Regenerate
-   with python3 report.py and python3 summarize.py. Keep raw logs and
-   .ok files in the run directory. Never reuse this directory for a new
-   experiment. The saved scripts consolidate the original shell fragments.
+4. From bench, run one of the following commands per fresh output tree.
+
+       bash queue --check
+
+   This runs round zero only. For the complete comparison including
+   round zero, use a fresh bench directory with the build check logs
+   and empty A/ws/out and B/ws/out directories.
+
+       bash queue
+
+   Check progress, cleanup.log and host (Unix seconds and available KiB).
+   If a measured group failed, preserve the first report and use the
+   paired retry procedure below. Skip the copy and retry for a clean run.
+
+       cp comparison.csv initial.csv
+       bash matrix retry
+       python3 report.py
+       python3 summarize.py
+
    For failed repeats only, use bash matrix retry retry-failures last-failures
-   before regenerating the reports. The script adds 100 to the input round
-   number each time. The raw workspace for this run is /tmp/restore3/bench.
+   before regenerating the reports. Each retry adds 100 to the input round
+   number. Keep raw logs and .ok markers. The original raw workspace was
+   /tmp/restore3/bench.
+
+## Isolation and cleanup
+
+One queue invocation shares a private IPC and PID namespace across both
+arms. Each retry invocation starts its own session. Only the selected
+arm's overlay is sourced in each new process. The installs are read-only.
+Each group gets a temporary home and scratch directory. Docker limits
+memory to 3 GiB and the host checks available memory and disk before
+starting each group.
+
+Before the first group, a short hook-only process gives the cleanup daemon
+a chance to drain old records. A Linux subreaper waits for detached
+children after each group, outside the workload timer. It checks for
+remaining Agnocast pools before and after each group. An ordinary workload
+failure can be recorded and paired for retry. A missing cleanup confirmation,
+abnormal daemon exit, timeout or leftover pool stops the session. Inspect
+the group log and start clean after resolving the cause. Never unlink
+live pools manually.
+
+This limits exposure to namespace turnover. It cannot guarantee that the
+driver has no stale records, or protect against forced teardown or PID
+reuse. Keep the original fresh-container reproducer for transport testing.
+
+## Harness verification, 19 December 2026
+
+On driver D4B462B6C139F3CCA296C16 the first harness trial exposed an
+install symlink in the runtime mapping check. Binding each resolved
+install directly kept the expected /arms/A and /arms/B paths without
+weakening the check. In /tmp/restore3/drained/bench, bash queue --check
+passed all 34 round-zero groups in one session. Starting another queue
+in that directory was rejected.
+
+In a separate retry session, two intentionally unknown groups failed
+cleanly. Both arms then passed regions and straight50 in round 101.
+The report paired the four successful groups. In a third private session
+a dummy /dev/shm/agnocast@sentinel file caused exit 70 before the first
+workload, and the next group never started. All three containers were
+removed. These are functional checks only. The eight timed rounds and
+the archived comparison above have not been regenerated.

@@ -2,6 +2,7 @@ TIMEFORMAT="child_cpu %U %S"
 time {
 case "$kind" in
   export*|import*)
+    rm -f /tmp/rx-ready
     export AGNOCAST_BRIDGE_MODE=ON WORDS=${kind//[a-z]/}
     bin=install/payload_matrix/bin/rtt_topic
     native=(env LD_PRELOAD="$AGNOCAST_HOOK" NATIVE=1)
@@ -14,10 +15,10 @@ case "$kind" in
     wait "$sub"
     trap - EXIT
     ;;
-  preflight) bash preflight ;;
-  micro) python3 micro.py native "$n" ;;
+  preflight) bash /bench/preflight ;;
+  micro) python3 /bench/micro.py native "$n" ;;
   single*|cie*)
-    export RESULT=/ws/out/$kind-$n PERIOD=$((1000/${kind//[a-z]/}))
+    export RESULT=$PWD/out/$kind-$n PERIOD=$((1000/${kind//[a-z]/}))
     python3 compose.py native --executor "${kind//[0-9]/}" --frames "$frames" --cases separate ipc fanout mixed
     ;;
   straight*|branched*)
@@ -43,5 +44,6 @@ case "$kind" in
     sleep .7
     if [[ $kind == bridge ]];then BRIDGED=1 "$bin/rtt_client";else LD_PRELOAD=$AGNOCAST_HOOK "$bin/rtt_client";fi
     ;;
+  *) echo "Unknown group $kind" >&2; exit 2 ;;
 esac
 }

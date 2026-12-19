@@ -3,9 +3,9 @@ export ENABLE_AGNOCAST=1 AGNOCAST_BRIDGE_MODE=OFF AGNOCAST_NO_DISCOVERY_AGENT=1 
 export LD_LIBRARY_PATH=/usr/local/cuda-13.0/lib64:$LD_LIBRARY_PATH
 export BENCH_HEAPHOOK="$AGNOCAST_HOOK"
 export CYCLONEDDS_URI='<CycloneDDS><Domain><General><Interfaces><NetworkInterface name="lo"/></Interfaces><AllowMulticast>false</AllowMulticast></General><Discovery><ParticipantIndex>auto</ParticipantIndex><MaxAutoParticipantIndex>80</MaxAutoParticipantIndex><Peers><Peer Address="127.0.0.1"/></Peers></Discovery></Domain></CycloneDDS>'
-export EXPECTED=/ws/install/rcl/lib/librcl.so:/ws/install/rclcpp/lib/librclcpp.so:$AGNOCAST_HOOK
+export EXPECTED=$PWD/install/rcl/lib/librcl.so:$PWD/install/rclcpp/lib/librclcpp.so:$AGNOCAST_HOOK
 if [[ -e install/agnocast_transport ]];then
-  export EXPECTED=$EXPECTED:/ws/install/agnocast_transport/lib/libagnocast.so:/ws/install/agnocastlib/lib/libagnocast_client.so
+  export EXPECTED=$EXPECTED:$PWD/install/agnocast_transport/lib/libagnocast.so:$PWD/install/agnocastlib/lib/libagnocast_client.so
 else
-  export EXPECTED=$EXPECTED:/ws/install/agnocastlib/lib/libagnocast.so
+  export EXPECTED=$EXPECTED:$PWD/install/agnocastlib/lib/libagnocast.so
 fi

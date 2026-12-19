@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# One private IPC namespace for both arms and all rounds of a comparison.
+set -eo pipefail
+cd "$(dirname "$0")"
+: "${LYRICAL_ROOT:?Set the Lyrical root filesystem path}"
+: "${AUTOWARE_SRC:?Set the Autoware src path}"
+: "${LYRICAL_IMAGE:?Set the Lyrical Docker image}"
+test "$(cat /sys/module/agnocast/srcversion)" = D4B462B6C139F3CCA296C16
+cmp ../A/hook.so ../B/hook.so
+mounts=()
+for a in A B; do
+  ws=$(realpath -e "../$a/ws")
+  mkdir -p "$ws/out/sweep"
+  # Bind the resolved install directly, even for a symlinked build tree.
+  mounts+=(-v "$ws/compose.py:/arms/$a/compose.py:ro"
+           -v "$ws/crop.py:/arms/$a/crop.py:ro"
+           -v "$(realpath -e "$ws/install"):/arms/$a/install:ro"
+           -v "$ws/out:/arms/$a/out")
+done
+root=$LYRICAL_ROOT
+export BENCH_CONTAINER
+BENCH_CONTAINER=$(docker run --rm -d --network none --ipc=private \
+  --memory 3g --memory-swap 3g --shm-size 1g --device /dev/agnocast \
+  --user "$(id -u):$(id -g)" -v "$root/usr:/usr:ro" \
+  -v "$root/etc/alternatives:/etc/alternatives:ro" -v "$root/etc/ld.so.cache:/etc/ld.so.cache:ro" \
+  -v "$root/opt/ros/lyrical:/opt/ros/lyrical:ro" -v "$AUTOWARE_SRC:/aw:ro" \
+  -v "${CUDA_HOME:-/usr/local/cuda-13.0}:/usr/local/cuda-13.0:ro" \
+  -v "$(realpath -e ../A/hook.so):/libagnocast_heaphook.so:ro" \
+  -v "$PWD:/bench:ro" "${mounts[@]}" -e AGNOCAST_HOOK=/libagnocast_heaphook.so \
+  -e ROS_DOMAIN_ID=87 -e OPENBLAS_NUM_THREADS=1 -e HOME=/tmp \
+  --entrypoint bash "$LYRICAL_IMAGE" -c 'trap "exit 0" TERM INT; sleep infinity & wait')
+# If the host loses docker exec on interrupt, let the active group finish.
+finish() {
+  kill "$monitor" 2>/dev/null || true
+  docker exec "$BENCH_CONTAINER" flock -w 190 /tmp/group.lock true ||
+    echo "Could not confirm orderly group shutdown" >&2
+  docker stop -t 10 "$BENCH_CONTAINER" >/dev/null
+}
+while true; do
+  awk '/MemAvailable/{print systime(), $2}' /proc/meminfo
+  sleep 2
+done >>host &
+monitor=$!
+trap finish EXIT
+trap 'exit 130' INT TERM
+echo "Session $BENCH_CONTAINER" >>cleanup.log
+docker exec -w /arms/B "$BENCH_CONTAINER" bash -ec '
+  source /opt/ros/lyrical/setup.bash
+  source /bench/env
+  flock /tmp/group.lock timeout -k 3 20 python3 /bench/reap.py --prime
+' >>cleanup.log 2>&1
+bash "$@"

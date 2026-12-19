@@ -9,7 +9,7 @@ import tempfile
 import time
 import traceback
 
-base = Path('/ws/out')
+base = Path.cwd() / 'out'
 arm, trial = sys.argv[1:]
 shared = arm in ('native','cpp')
 env = os.environ.copy()
@@ -35,11 +35,9 @@ def run(kind,size,hops,hz):
     print(label,flush=True)
     path=base/'sweep'/label
     if path.with_suffix('.csv').exists():
-        return
+        raise FileExistsError(path.with_suffix('.csv'))
     mode='native' if arm=='native' else 'ros'
-    exe=Path('/ws/install/payload_matrix/bin')/(mode+'_'+('image' if kind=='view' else kind))
-    if arm=='native' and kind=='image':
-        exe=Path('/ws/install/payload_matrix/bin/native_image')
+    exe=Path.cwd() / 'install/payload_matrix/bin'/(mode+'_'+('image' if kind=='view' else kind))
     childenv=env.copy()
     if kind=='view':
         childenv['PAYLOAD_VIEW']='1'
