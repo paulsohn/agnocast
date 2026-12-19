@@ -1,3 +1,9 @@
+rmw-agnocast-kmod (2.4.1+rmw.2-1) noble; urgency=medium
+
+  * Use the Pilot 4 memfd transport and reader retirement protocol.
+
+ -- Paul Sohn <paulsohn@users.noreply.github.com>  Sat, 19 Dec 2026 13:00:00 +0900
+
 rmw-agnocast-kmod (2.4.1+rmw.1-1) noble; urgency=medium
 
   * Distinguish the deferred history driver from upstream 2.4.1.

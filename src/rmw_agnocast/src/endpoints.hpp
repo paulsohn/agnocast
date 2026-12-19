@@ -4,7 +4,7 @@
 #include "graph.hpp"
 #include "transport.hpp"
 
-#include <agnocast/agnocast_publisher.hpp>
+#include <agnocast/ipc_publisher.hpp>
 #include <rosidl_buffer/buffer.hpp>
 #include <rcpputils/shared_library.hpp>
 
@@ -153,7 +153,7 @@ struct Writer : Endpoint
 {
   // Reserve one queue node while creation can still fail cleanly.
   std::list<RetiredWriter> retirement;
-  agnocast::TypeErasedPublisher publisher;
+  agnocast::IpcPublisher publisher;
   rmw_gid_t gid{};
   std::mutex send_mutex;
   uint64_t sequence{};

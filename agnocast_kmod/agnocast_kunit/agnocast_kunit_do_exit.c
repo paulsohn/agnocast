@@ -2,6 +2,7 @@
 #include "agnocast_kunit_do_exit.h"
 
 #include "../agnocast.h"
+#include "../agnocast_internal.h"
 #include "../agnocast_memory_allocator.h"
 #include "agnocast_kunit_eventfd.h"
 
@@ -27,7 +28,6 @@ static void setup_processes(struct kunit * test, const int process_num)
     int ret = agnocast_ioctl_add_process(
       pid, current->nsproxy->ipc_ns, PROCESS_ROLE_APPLICATION, 0, &ioctl_ret);
     KUNIT_ASSERT_EQ(test, ret, 0);
-    KUNIT_ASSERT_FALSE(test, agnocast_is_proc_exited(pid));
   }
   KUNIT_ASSERT_EQ(test, agnocast_get_alive_proc_num(), process_num);
 }
@@ -39,7 +39,6 @@ static uint64_t setup_one_process(struct kunit * test, const pid_t pid)
     pid, current->nsproxy->ipc_ns, PROCESS_ROLE_APPLICATION, 0, &ioctl_ret);
 
   KUNIT_ASSERT_EQ(test, ret, 0);
-  KUNIT_ASSERT_FALSE(test, agnocast_is_proc_exited(pid));
 
   return ioctl_ret.ret_addr;
 }
@@ -110,6 +109,31 @@ void test_case_is_agnocast_pid(struct kunit * test)
   KUNIT_EXPECT_FALSE(test, is_agnocast_pid(PID_BASE + 999));
 }
 
+void test_case_delayed_exit(struct kunit * test)
+{
+  const struct ipc_namespace * ns = current->nsproxy->ipc_ns;
+  union ioctl_add_process_args first = {}, second = {};
+  struct ioctl_add_discovery_agent_args agent = {};
+
+  KUNIT_ASSERT_EQ(test, agnocast_ioctl_add_process(PID_BASE, ns, PROCESS_ROLE_APPLICATION, 0, &first), 0);
+  KUNIT_ASSERT_TRUE(test, agnocast_mark_exiting(PID_BASE));
+  KUNIT_EXPECT_FALSE(test, agnocast_mark_exiting(PID_BASE));
+  KUNIT_ASSERT_EQ(test, agnocast_ioctl_add_process(PID_BASE, ns, PROCESS_ROLE_APPLICATION, 0, &second), 0);
+  agnocast_drain_marked(PID_BASE);
+  agnocast_drain_marked(PID_BASE);
+  KUNIT_EXPECT_EQ(test, agnocast_get_alive_proc_num(), 1);
+
+  KUNIT_ASSERT_EQ(test, agnocast_ioctl_add_discovery_agent(PID_BASE + 1, ns, 0, &agent), 0);
+  KUNIT_ASSERT_TRUE(test, agnocast_mark_exiting(PID_BASE + 1));
+  KUNIT_ASSERT_EQ(test, agnocast_ioctl_add_discovery_agent(PID_BASE + 1, ns, 0, &agent), 0);
+  agnocast_drain_marked(PID_BASE + 1);
+  KUNIT_EXPECT_EQ(test, agnocast_get_discovery_agent_num(), 1);
+  KUNIT_ASSERT_TRUE(test, agnocast_mark_exiting(PID_BASE));
+  agnocast_rescan_exits();
+  KUNIT_EXPECT_EQ(test, agnocast_get_alive_proc_num(), 0);
+  KUNIT_EXPECT_EQ(test, agnocast_get_discovery_agent_num(), 1);
+}
+
 void test_case_do_exit(struct kunit * test)
 {
   // Arrange
@@ -124,7 +148,6 @@ void test_case_do_exit(struct kunit * test)
 
   // Assert
   KUNIT_EXPECT_EQ(test, agnocast_get_alive_proc_num(), 0);
-  KUNIT_EXPECT_TRUE(test, agnocast_is_proc_exited(PID_BASE));
 }
 
 void test_case_do_exit_many(struct kunit * test)
@@ -146,10 +169,6 @@ void test_case_do_exit_many(struct kunit * test)
 
   // Assert
   KUNIT_EXPECT_EQ(test, agnocast_get_alive_proc_num(), 0);
-  for (int i = 0; i < agnocast_process_num; i++) {
-    const pid_t pid = PID_BASE + i;
-    KUNIT_EXPECT_TRUE(test, agnocast_is_proc_exited(pid));
-  }
 }
 
 void test_case_do_exit_with_publisher(struct kunit * test)
@@ -284,10 +303,10 @@ void test_case_do_exit_with_many_pubsub_in_different_processes_and_publisher_exi
   KUNIT_EXPECT_EQ(test, ret2, 0);
   KUNIT_EXPECT_EQ(test, ret3, 0);
   KUNIT_EXPECT_EQ(test, agnocast_get_alive_proc_num(), 3);
-  KUNIT_EXPECT_TRUE(test, agnocast_is_proc_exited(publisher_pid1));
-  KUNIT_EXPECT_FALSE(test, agnocast_is_proc_exited(publisher_pid2));
-  KUNIT_EXPECT_FALSE(test, agnocast_is_proc_exited(subscriber_pid1));
-  KUNIT_EXPECT_FALSE(test, agnocast_is_proc_exited(subscriber_pid2));
+  KUNIT_EXPECT_FALSE(test, agnocast_is_proc_alive(publisher_pid1));
+  KUNIT_EXPECT_TRUE(test, agnocast_is_proc_alive(publisher_pid2));
+  KUNIT_EXPECT_TRUE(test, agnocast_is_proc_alive(subscriber_pid1));
+  KUNIT_EXPECT_TRUE(test, agnocast_is_proc_alive(subscriber_pid2));
   KUNIT_EXPECT_EQ(test, agnocast_get_topic_num(current->nsproxy->ipc_ns), 1);
   KUNIT_EXPECT_TRUE(test, agnocast_is_in_topic_htable(TOPIC_NAME, current->nsproxy->ipc_ns));
   KUNIT_EXPECT_EQ(test, get_publisher_num_args.ret_publisher_num, 1);
@@ -347,10 +366,10 @@ void test_case_do_exit_with_many_pubsub_in_different_processes_and_subscriber_ex
   KUNIT_EXPECT_EQ(test, ret2, 0);
   KUNIT_EXPECT_EQ(test, ret3, 0);
   KUNIT_EXPECT_EQ(test, agnocast_get_alive_proc_num(), 3);
-  KUNIT_EXPECT_FALSE(test, agnocast_is_proc_exited(publisher_pid1));
-  KUNIT_EXPECT_FALSE(test, agnocast_is_proc_exited(publisher_pid2));
-  KUNIT_EXPECT_TRUE(test, agnocast_is_proc_exited(subscriber_pid1));
-  KUNIT_EXPECT_FALSE(test, agnocast_is_proc_exited(subscriber_pid2));
+  KUNIT_EXPECT_TRUE(test, agnocast_is_proc_alive(publisher_pid1));
+  KUNIT_EXPECT_TRUE(test, agnocast_is_proc_alive(publisher_pid2));
+  KUNIT_EXPECT_FALSE(test, agnocast_is_proc_alive(subscriber_pid1));
+  KUNIT_EXPECT_TRUE(test, agnocast_is_proc_alive(subscriber_pid2));
   KUNIT_EXPECT_EQ(test, agnocast_get_topic_num(current->nsproxy->ipc_ns), 1);
   KUNIT_EXPECT_TRUE(test, agnocast_is_in_topic_htable(TOPIC_NAME, current->nsproxy->ipc_ns));
   KUNIT_EXPECT_EQ(test, get_publisher_num_args.ret_publisher_num, 2);
@@ -640,7 +659,7 @@ void test_case_do_exit_with_multi_references_subscriber_exit_first(struct kunit 
   KUNIT_ASSERT_EQ(test, ret3, 0);
   KUNIT_EXPECT_EQ(test, ret4, 0);
   KUNIT_EXPECT_EQ(test, agnocast_get_alive_proc_num(), 1);
-  KUNIT_EXPECT_FALSE(test, agnocast_is_proc_exited(publisher_pid));
+  KUNIT_EXPECT_TRUE(test, agnocast_is_proc_alive(publisher_pid));
   KUNIT_EXPECT_EQ(test, agnocast_get_topic_num(current->nsproxy->ipc_ns), 1);
   KUNIT_EXPECT_TRUE(test, agnocast_is_in_topic_htable(TOPIC_NAME, current->nsproxy->ipc_ns));
   KUNIT_EXPECT_EQ(test, get_publisher_num_args.ret_publisher_num, 1);
@@ -694,7 +713,7 @@ void test_case_do_exit_releases_notify_context(struct kunit * test)
   // Act
   agnocast_enqueue_exit_pid(subscriber_pid);
   msleep(20);  // wait for exit_worker_thread to handle process exit
-  KUNIT_ASSERT_TRUE(test, agnocast_is_proc_exited(subscriber_pid));
+  KUNIT_ASSERT_EQ(test, agnocast_get_alive_proc_num(), 0);
 
   // Assert
   const struct agnocast_kunit_eventfd_slot * slot = agnocast_kunit_eventfd_slot_of(eventfd);
@@ -728,7 +747,7 @@ void test_case_do_exit_releases_notify_contexts_of_multiple_subscribers(struct k
   // Act
   agnocast_enqueue_exit_pid(subscriber_pid);
   msleep(20);  // wait for exit_worker_thread to handle process exit
-  KUNIT_ASSERT_TRUE(test, agnocast_is_proc_exited(subscriber_pid));
+  KUNIT_ASSERT_EQ(test, agnocast_get_alive_proc_num(), 0);
 
   // Assert
   for (int eventfd = 0; eventfd < subscriber_num; eventfd++) {

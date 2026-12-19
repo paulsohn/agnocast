@@ -418,7 +418,7 @@ struct RetiredWriter
   };
   std::unique_ptr<void, CloseModule> module;
   Finalizer finalize;
-  std::optional<agnocast::TypeErasedPublisher> publisher;
+  std::optional<agnocast::IpcPublisher> publisher;
 
   explicit RetiredWriter(const Writer & writer)
   {

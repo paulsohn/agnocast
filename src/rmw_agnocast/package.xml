@@ -8,7 +8,7 @@
   <buildtool_depend>ament_cmake</buildtool_depend>
 
   <depend>agnocast_buffer</depend>
-  <depend>agnocastlib</depend>
+  <depend>agnocast_transport</depend>
   <depend>ament_index_cpp</depend>
   <depend>fastcdr</depend>
   <depend>rcpputils</depend>

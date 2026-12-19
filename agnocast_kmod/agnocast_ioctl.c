@@ -1,31 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
 #include "agnocast_internal.h"
 
-#include <linux/uaccess.h>
-
-#ifndef KUNIT_BUILD
-// Kernel module uses global PIDs, whereas user-space and the interface between them use local PIDs.
-// Thus, PIDs must be converted from global to local before they are passed from kernel to user.
-static pid_t convert_pid_to_local(pid_t global_pid)
-{
-  rcu_read_lock();
-
-  struct pid * pid_struct = find_pid_ns(global_pid, &init_pid_ns);
-  if (!pid_struct) {
-    dev_warn(
-      agnocast_device, "Cannot convert global pid=%d to local pid (%s)\n", global_pid, __func__);
-    rcu_read_unlock();
-    return -1;
-  }
-
-  const pid_t local_pid = pid_vnr(pid_struct);
-
-  rcu_read_unlock();
-
-  return local_pid;
-}
-#endif
-
 static bool ipc_eq(const struct ipc_namespace * ipc_ns1, const struct ipc_namespace * ipc_ns2)
 {
   return ipc_ns1 == ipc_ns2;
@@ -611,11 +586,7 @@ static struct entry_node * find_message_entry(
 }
 
 // Forward declaration
-static int get_process_num_except_unlink_daemon(const struct ipc_namespace * ipc_ns);
-static int get_process_num_in_domain_except_unlink_daemon(
-  const struct ipc_namespace * ipc_ns, const uint32_t domain_id);
-static int get_alive_process_num_in_domain_except_unlink_daemon(
-  const struct ipc_namespace * ipc_ns, const uint32_t domain_id);
+static int get_process_num_in_domain(const struct ipc_namespace * ipc_ns, const uint32_t domain_id);
 
 // Release subscriber reference from message entry (set boolean flag to false).
 // Called when subscriber's last ipc_shared_ptr reference is destroyed.
@@ -724,11 +695,26 @@ static int insert_message_entry(
   return 0;
 }
 
+static void release_fds(struct publisher_shm_info_internal * infos, uint32_t count)
+{
+  for (uint32_t i = 0; i < count; ++i) {
+    if (infos[i].reserved_fd >= 0) put_unused_fd(infos[i].reserved_fd);
+  }
+}
+
+static void cancel_mappings(
+  struct publisher_shm_info_internal * infos, uint32_t count, pid_t subscriber)
+{
+  release_fds(infos, count);
+  for (uint32_t i = 0; i < count; ++i) cancel_mapping(infos[i].pool, subscriber);
+}
+
 static int set_publisher_shm_info(
   const struct topic_wrapper * wrapper, const pid_t subscriber_pid, const bool sub_is_bridge,
-  struct publisher_shm_info * pub_shm_infos, uint32_t pub_shm_infos_size,
+  struct publisher_shm_info_internal * pub_shm_infos, uint32_t pub_shm_infos_size,
   uint32_t * ret_pub_shm_num)
 {
+  int ret;
   uint32_t publisher_num = 0;
   struct publisher_info * pub_info;
   int bkt;
@@ -747,28 +733,20 @@ static int set_publisher_shm_info(
     }
 
     const struct process_info * proc_info = agnocast_find_process_info(pub_info->pid);
-    if (!proc_info || proc_info->exited) {
+    if (!proc_info) {
       continue;
     }
 
-    int ret = reference_memory(proc_info->mempool_entry, subscriber_pid);
+    struct file * memf = NULL;
+    ret = reference_memory(proc_info->mempool_entry, subscriber_pid, &memf);
     if (ret < 0) {
       if (ret == -EEXIST) {
         continue;
-      } else if (ret == -ENOMEM) {
-        dev_warn(
-          agnocast_device,
-          "Failed to allocate memory for mapping from pid=%d to process (pid=%d)'s memory pool. "
-          "(%s)\n",
-          subscriber_pid, pub_info->pid, __func__);
-        return ret;
       } else {
         dev_warn(
-          agnocast_device,
-          "Unreachable: process (pid=%d) failed to reference memory of (pid=%d). "
-          "(%s)\n",
+          agnocast_device, "Process (pid=%d) failed to reference memory of (pid=%d). (%s)\n",
           subscriber_pid, pub_info->pid, __func__);
-        return ret;
+        goto cancel;
       }
     }
 
@@ -778,19 +756,25 @@ static int set_publisher_shm_info(
         "The number of publisher processes to be mapped exceeds the buffer size "
         "(pub_shm_infos_size=%u, topic_name=%s, subscriber_pid=%d). (%s)\n",
         pub_shm_infos_size, wrapper->key, subscriber_pid, __func__);
-      return -ENOBUFS;
+      cancel_mapping(proc_info->mempool_entry, subscriber_pid);
+      ret = -ENOBUFS;
+      goto cancel;
     }
 
+    // Reserve the whole batch before advancing the subscriber cursor.
+    // The direct KUnit calls do not install descriptors in a user process.
+    int fd = -1;
 #ifndef KUNIT_BUILD
-    const pid_t local_pid = convert_pid_to_local(pub_info->pid);
-    if (local_pid == -1) {
-      return -ESRCH;
+    fd = get_unused_fd_flags(O_CLOEXEC);
+    if (fd < 0) {
+      cancel_mapping(proc_info->mempool_entry, subscriber_pid);
+      ret = fd;
+      goto cancel;
     }
-    pub_shm_infos[publisher_num].pid = local_pid;
-#else
-    pub_shm_infos[publisher_num].pid = pub_info->pid;
 #endif
-
+    pub_shm_infos[publisher_num].reserved_fd = fd;
+    pub_shm_infos[publisher_num].pool = proc_info->mempool_entry;
+    pub_shm_infos[publisher_num].memf = memf;
     pub_shm_infos[publisher_num].shm_addr = proc_info->mempool_entry->addr;
     pub_shm_infos[publisher_num].shm_size = mempool_size_bytes;
     publisher_num++;
@@ -798,6 +782,31 @@ static int set_publisher_shm_info(
 
   *ret_pub_shm_num = publisher_num;
 
+  return 0;
+
+cancel:
+  cancel_mappings(pub_shm_infos, publisher_num, subscriber_pid);
+  return ret;
+}
+
+static int export_publisher_shm_info_to_user(
+  struct publisher_shm_info_internal * infos, uint32_t count,
+  struct publisher_shm_info __user * dest)
+{
+  for (uint32_t i = 0; i < count; ++i) {
+    struct publisher_shm_info info = {
+      .shm_addr = infos[i].shm_addr,
+      .shm_size = infos[i].shm_size,
+      .memfd = infos[i].reserved_fd,
+    };
+    if (copy_to_user(&dest[i], &info, sizeof(info))) {
+      release_fds(infos, count);
+      return -EFAULT;
+    }
+  }
+  for (uint32_t i = 0; i < count; ++i) {
+    fd_install(infos[i].reserved_fd, get_file(infos[i].memf));
+  }
   return 0;
 }
 
@@ -819,23 +828,7 @@ static bool has_alive_bridge_manager(const struct ipc_namespace * ipc_ns, const 
   {
     if (
       ipc_eq(ipc_ns, proc_info->ipc_ns) && proc_info->domain_id == domain_id &&
-      proc_info->role == PROCESS_ROLE_BRIDGE_MANAGER && !proc_info->exited) {
-      return true;
-    }
-  }
-  return false;
-}
-
-// Namespace-scoped, unlike the bridge manager. Liveness lags the exit worker: a daemon killed
-// abruptly still reads as alive until the worker drains its pid, so a process registering in that
-// window is not told to spawn a replacement.
-static bool has_alive_unlink_daemon(const struct ipc_namespace * ipc_ns)
-{
-  struct process_info * proc_info;
-  int bkt;
-  hash_for_each(proc_info_htable, bkt, proc_info, node)
-  {
-    if (ipc_eq(ipc_ns, proc_info->ipc_ns) && proc_info->role == PROCESS_ROLE_UNLINK_DAEMON) {
+      proc_info->role == PROCESS_ROLE_BRIDGE_MANAGER) {
       return true;
     }
   }
@@ -848,41 +841,27 @@ int agnocast_ioctl_add_process(
 {
   int ret = 0;
 
-  if (
-    role != PROCESS_ROLE_APPLICATION && role != PROCESS_ROLE_BRIDGE_MANAGER &&
-    role != PROCESS_ROLE_UNLINK_DAEMON) {
+  if (role != PROCESS_ROLE_APPLICATION && role != PROCESS_ROLE_BRIDGE_MANAGER) {
     dev_warn(
       agnocast_device, "Process (pid=%d) has an unknown role (%u). (%s)\n", pid, (uint32_t)role,
       __func__);
     return -EINVAL;
   }
 
-  // AGNOCAST_DOMAIN_ID_NONE marks the daemon as belonging to no domain, so no other process may
-  // hold it. The daemon's own domain_id is assigned below regardless of what it sends.
-  if (role != PROCESS_ROLE_UNLINK_DAEMON && domain_id == AGNOCAST_DOMAIN_ID_NONE) {
-    dev_warn(
-      agnocast_device, "Process (pid=%d) cannot use the reserved domain_id (%u). (%s)\n", pid,
-      domain_id, __func__);
-    return -EINVAL;
-  }
-
   down_write(&global_htables_rwsem);
+  agnocast_drain_marked_locked(pid);
 
   if (agnocast_find_process_info(pid)) {
     dev_warn(agnocast_device, "Process (pid=%d) already exists. (%s)\n", pid, __func__);
     ret = -EINVAL;
     goto unlock;
   }
-  ioctl_ret->ret_unlink_daemon_exist = has_alive_unlink_daemon(ipc_ns);
   ioctl_ret->ret_bridge_daemon_exist = has_alive_bridge_manager(ipc_ns, domain_id);
   ioctl_ret->ret_discovery_agent_exist = (agnocast_find_discovery_agent(ipc_ns, domain_id) != NULL);
 
   // Deciding under the write lock add_process already holds is what stops two daemons starting
   // at once from both registering.
   if (role == PROCESS_ROLE_BRIDGE_MANAGER && ioctl_ret->ret_bridge_daemon_exist) {
-    goto unlock;
-  }
-  if (role == PROCESS_ROLE_UNLINK_DAEMON && ioctl_ret->ret_unlink_daemon_exist) {
     goto unlock;
   }
 
@@ -892,14 +871,9 @@ int agnocast_ioctl_add_process(
     goto unlock;
   }
 
-  new_proc_info->exited = false;
+  atomic_set(&new_proc_info->exiting, 0);
   new_proc_info->role = role;
   new_proc_info->global_pid = pid;
-#ifndef KUNIT_BUILD
-  new_proc_info->local_pid = convert_pid_to_local(pid);
-#else
-  new_proc_info->local_pid = pid;
-#endif
   new_proc_info->mempool_entry = assign_memory(pid);
   if (!new_proc_info->mempool_entry) {
     dev_warn(agnocast_device, "Process (pid=%d) failed to allocate memory. (%s)\n", pid, __func__);
@@ -908,19 +882,8 @@ int agnocast_ioctl_add_process(
     goto unlock;
   }
 
-#ifndef KUNIT_BUILD
-  // Assigned under global_htables_rwsem. Snapshot the live caller namespace at registration.
-  static u64 next_record_id;
-  new_proc_info->record_id = ++next_record_id;
-  new_proc_info->registered_ipc_inum = ipc_ns->ns.inum;
-  dev_dbg(agnocast_device,
-          "pool_register record=%llu global_pid=%d local_pid=%d ipc=%u role=%u\n",
-          new_proc_info->record_id, pid, new_proc_info->local_pid,
-          new_proc_info->registered_ipc_inum, (unsigned int)role);
-#endif
   new_proc_info->ipc_ns = ipc_ns;
-  new_proc_info->domain_id =
-    (role == PROCESS_ROLE_UNLINK_DAEMON) ? AGNOCAST_DOMAIN_ID_NONE : domain_id;
+  new_proc_info->domain_id = domain_id;
 
   INIT_HLIST_NODE(&new_proc_info->node);
   uint32_t hash_val = hash_min(new_proc_info->global_pid, PROC_INFO_HASH_BITS);
@@ -931,6 +894,37 @@ int agnocast_ioctl_add_process(
 
 unlock:
   up_write(&global_htables_rwsem);
+  return ret;
+}
+
+int agnocast_ioctl_register_process_shm(const pid_t pid, const int32_t memfd)
+{
+  int ret;
+
+  struct file * memf = fget(memfd);
+  if (!memf) {
+    return -EBADF;
+  }
+
+  down_read(&global_htables_rwsem);
+
+  struct process_info * proc_info = agnocast_find_process_info(pid);
+  if (!proc_info) {
+    dev_warn(agnocast_device, "Process (pid=%d) does not exist. (%s)\n", pid, __func__);
+    fput(memf);
+    ret = -EINVAL;
+    goto unlock;
+  }
+
+  ret = register_memory_file(proc_info->mempool_entry, memf);
+  if (ret < 0) {
+    dev_warn(
+      agnocast_device, "Process (pid=%d) failed to register memory file. (%s)\n", pid, __func__);
+    goto unlock;
+  }
+
+unlock:
+  up_read(&global_htables_rwsem);
   return ret;
 }
 
@@ -1194,7 +1188,7 @@ static int is_entry_deliverable(
   if (pub_info->removed) return 0;
 
   const struct process_info * proc_info = agnocast_find_process_info(pub_info->pid);
-  if (!proc_info || proc_info->exited) {
+  if (!proc_info) {
     return 0;
   }
 
@@ -1282,7 +1276,7 @@ static int receive_msg_core(
 
 int agnocast_ioctl_receive_msg(
   const char * topic_name, const struct ipc_namespace * ipc_ns,
-  const topic_local_id_t subscriber_id, struct publisher_shm_info * pub_shm_infos,
+  const topic_local_id_t subscriber_id, struct publisher_shm_info_internal * pub_shm_infos,
   uint32_t pub_shm_infos_size, union ioctl_receive_msg_args * ioctl_ret)
 {
   int ret = 0;
@@ -1339,26 +1333,24 @@ int agnocast_ioctl_receive_msg(
     goto unlock_all;
   }
 
+  ioctl_ret->ret_pub_shm_num = 0;
+  if (sub_info->need_mmap_update) {
+    ret = set_publisher_shm_info(
+      wrapper, sub_info->pid, sub_info->is_bridge, pub_shm_infos, pub_shm_infos_size,
+      &ioctl_ret->ret_pub_shm_num);
+    if (ret < 0) goto unlock_all;
+  }
+
   ret = receive_msg_core(wrapper, sub_info, ioctl_ret);
   if (ret < 0) {
-    goto unlock_all;
-  }
-
-  // Check if there is any publisher that need to be mmapped
-  if (!sub_info->need_mmap_update) {
-    ioctl_ret->ret_pub_shm_num = 0;
-    goto unlock_all;
-  }
-
-  ret = set_publisher_shm_info(
-    wrapper, sub_info->pid, sub_info->is_bridge, pub_shm_infos, pub_shm_infos_size,
-    &ioctl_ret->ret_pub_shm_num);
-  if (ret < 0) {
-    goto unlock_all;
+    goto cancel;
   }
 
   sub_info->need_mmap_update = false;
+  goto unlock_all;
 
+cancel:
+  cancel_mappings(pub_shm_infos, ioctl_ret->ret_pub_shm_num, sub_info->pid);
 unlock_all:
   up_read(&wrapper->topic->rwsem);
 unlock_only_global:
@@ -1369,7 +1361,7 @@ unlock_only_global:
 int agnocast_ioctl_take_msg(
   const char * topic_name, const struct ipc_namespace * ipc_ns,
   const topic_local_id_t subscriber_id, bool allow_same_message,
-  struct publisher_shm_info * pub_shm_infos, uint32_t pub_shm_infos_size,
+  struct publisher_shm_info_internal * pub_shm_infos, uint32_t pub_shm_infos_size,
   union ioctl_take_msg_args * ioctl_ret)
 {
   int ret = 0;
@@ -1395,6 +1387,14 @@ int agnocast_ioctl_take_msg(
     goto unlock_all;
   }
 
+  ioctl_ret->ret_pub_shm_num = 0;
+  if (sub_info->need_mmap_update) {
+    ret = set_publisher_shm_info(
+      wrapper, sub_info->pid, sub_info->is_bridge, pub_shm_infos, pub_shm_infos_size,
+      &ioctl_ret->ret_pub_shm_num);
+    if (ret < 0) goto unlock_all;
+  }
+
   // These remains 0 if no message is found to take.
   ioctl_ret->ret_addr = 0;
   ioctl_ret->ret_entry_id = -1;
@@ -1417,7 +1417,7 @@ int agnocast_ioctl_take_msg(
     const int deliverable = is_entry_deliverable(wrapper, sub_info, en);
     if (deliverable < 0) {
       ret = deliverable;
-      goto unlock_all;
+      goto cancel;
     }
     if (deliverable == 0) {
       continue;
@@ -1433,7 +1433,7 @@ int agnocast_ioctl_take_msg(
     // reference is reused instead of a second being taken.
     ret = add_subscriber_reference(candidate_en, sub_info, allow_same_message);
     if (ret < 0 && !(allow_same_message && ret == -EALREADY)) {
-      goto unlock_all;
+      goto cancel;
     }
     ret = 0;
 
@@ -1443,21 +1443,11 @@ int agnocast_ioctl_take_msg(
     sub_info->latest_received_entry_id = ioctl_ret->ret_entry_id;
   }
 
-  // Check if there is any publisher that need to be mmapped
-  if (!sub_info->need_mmap_update) {
-    ioctl_ret->ret_pub_shm_num = 0;
-    goto unlock_all;
-  }
-
-  ret = set_publisher_shm_info(
-    wrapper, sub_info->pid, sub_info->is_bridge, pub_shm_infos, pub_shm_infos_size,
-    &ioctl_ret->ret_pub_shm_num);
-  if (ret < 0) {
-    goto unlock_all;
-  }
-
   sub_info->need_mmap_update = false;
+  goto unlock_all;
 
+cancel:
+  cancel_mappings(pub_shm_infos, ioctl_ret->ret_pub_shm_num, sub_info->pid);
 unlock_all:
   up_read(&wrapper->topic->rwsem);
 unlock_only_global:
@@ -1640,76 +1630,6 @@ int agnocast_ioctl_get_publisher_num(
   return 0;
 }
 
-// Two-phase ioctl for exit process cleanup:
-//   Phase 1 (agnocast_ioctl_get_exit_process): report the exited pid, leaving proc_info in place.
-//   Phase 2 (agnocast_commit_exit_process): free proc_info.
-//
-// Splitting the two lets the dispatch handler copy ret_pid out with no lock held, and only commit
-// once that copy succeeded: a failed copy returns -EFAULT before Phase 2, so the entry is not
-// dropped kernel-side.
-pid_t agnocast_ioctl_get_exit_process(
-  const struct ipc_namespace * ipc_ns, struct ioctl_get_exit_process_args * ioctl_ret)
-{
-  ioctl_ret->ret_pid = -1;
-  ioctl_ret->ret_daemon_should_exit = false;
-  pid_t global_pid = -1;
-
-  down_read(&global_htables_rwsem);
-
-  struct process_info * proc_info;
-  int bkt;
-  hash_for_each(proc_info_htable, bkt, proc_info, node)
-  {
-    if (!ipc_eq(proc_info->ipc_ns, ipc_ns) || !proc_info->exited) {
-      continue;
-    }
-
-#ifndef KUNIT_BUILD
-    dev_dbg(agnocast_device,
-            "pool_dequeue record=%llu global_pid=%d local_pid=%d registered_ipc=%u caller_ipc=%u\n",
-            proc_info->record_id, proc_info->global_pid, proc_info->local_pid,
-            proc_info->registered_ipc_inum, ipc_ns->ns.inum);
-#endif
-    ioctl_ret->ret_pid = proc_info->local_pid;
-    global_pid = proc_info->global_pid;
-    break;
-  }
-
-  up_read(&global_htables_rwsem);
-  return global_pid;
-}
-
-void agnocast_commit_exit_process(
-  const struct ipc_namespace * ipc_ns, pid_t global_pid, pid_t caller_pid,
-  bool * ret_daemon_should_exit)
-{
-  down_write(&global_htables_rwsem);
-
-  if (global_pid >= 0) {
-    struct process_info * proc_info = agnocast_find_process_info(global_pid);
-    if (proc_info) {
-      hash_del_rcu(&proc_info->node);
-      kfree_rcu(proc_info, rcu_head);
-    }
-  }
-
-  *ret_daemon_should_exit = (get_process_num_except_unlink_daemon(ipc_ns) == 0);
-
-  // Deregistering only on death would leave a window where a starting process is told a daemon
-  // exists and skips spawning its replacement. Restricted to the idle poll because that is the
-  // only call whose flag poll_for_unlink() acts on; the drain loop discards the rest.
-  if (*ret_daemon_should_exit && global_pid < 0 && caller_pid >= 0) {
-    struct process_info * caller_info = agnocast_find_process_info(caller_pid);
-    if (caller_info && caller_info->role == PROCESS_ROLE_UNLINK_DAEMON) {
-      hash_del_rcu(&caller_info->node);
-      kfree_rcu(caller_info, rcu_head);
-      free_memory(caller_pid);
-    }
-  }
-
-  up_write(&global_htables_rwsem);
-}
-
 // Intentionally namespace-scoped, not caller-domain-scoped: this returns every
 // domain's topics, each stamped with its domain_id, rather than filtering to the
 // caller's ROS_DOMAIN_ID. get_topic_*_info takes a domain input and filters here;
@@ -1815,8 +1735,7 @@ static int add_unique_node(struct node_name_collector * col, const char * name, 
 // Caller holds global_htables_rwsem.
 static bool owner_is_alive(const pid_t pid)
 {
-  const struct process_info * proc_info = agnocast_find_process_info(pid);
-  return proc_info && !proc_info->exited;
+  return agnocast_find_process_info(pid) != NULL;
 }
 
 // Collects the nodes owning an endpoint of one topic. Caller holds global_htables_rwsem.
@@ -2302,10 +2221,7 @@ int agnocast_ioctl_remove_subscriber(
     hash_for_each_possible(wrapper->topic->pub_info_htable, pub_info, node, hash_val)
     {
       if (pub_info->id == en->publisher_id) {
-        const struct process_info * proc_info = agnocast_find_process_info(pub_info->pid);
-        if (!proc_info || proc_info->exited) {
-          publisher_exited = true;
-        }
+        publisher_exited = !agnocast_find_process_info(pub_info->pid);
         break;
       }
     }
@@ -2881,54 +2797,14 @@ unlock:
   return ret;
 }
 
-// Counting the unlink daemon would keep it from ever deciding the namespace is done.
-static int get_process_num_except_unlink_daemon(const struct ipc_namespace * ipc_ns)
+static int get_process_num_in_domain(const struct ipc_namespace * ipc_ns, const uint32_t domain_id)
 {
   int count = 0;
   struct process_info * proc_info;
   int bkt_proc_info;
   hash_for_each(proc_info_htable, bkt_proc_info, proc_info, node)
   {
-    if (ipc_eq(ipc_ns, proc_info->ipc_ns) && proc_info->role != PROCESS_ROLE_UNLINK_DAEMON) {
-      count++;
-    }
-  }
-  return count;
-}
-
-static int get_process_num_in_domain_except_unlink_daemon(
-  const struct ipc_namespace * ipc_ns, const uint32_t domain_id)
-{
-  int count = 0;
-  struct process_info * proc_info;
-  int bkt_proc_info;
-  hash_for_each(proc_info_htable, bkt_proc_info, proc_info, node)
-  {
-    if (
-      ipc_eq(ipc_ns, proc_info->ipc_ns) && proc_info->domain_id == domain_id &&
-      proc_info->role != PROCESS_ROLE_UNLINK_DAEMON) {
-      count++;
-    }
-  }
-  return count;
-}
-
-// Like get_process_num_in_domain_except_unlink_daemon() but also excludes processes that have
-// exited and are still pending cleanup. The discovery agent tracks live endpoints, so an exited
-// entry that lingers until the unlink daemon drains it must not gate the agent's spawn or
-// self-exit. Its domain_id reaches this unvalidated from user space, so the daemon has to be
-// excluded by role: a caller passing AGNOCAST_DOMAIN_ID_NONE would otherwise match it.
-static int get_alive_process_num_in_domain_except_unlink_daemon(
-  const struct ipc_namespace * ipc_ns, const uint32_t domain_id)
-{
-  int count = 0;
-  struct process_info * proc_info;
-  int bkt_proc_info;
-  hash_for_each(proc_info_htable, bkt_proc_info, proc_info, node)
-  {
-    if (
-      ipc_eq(ipc_ns, proc_info->ipc_ns) && proc_info->domain_id == domain_id &&
-      !proc_info->exited && proc_info->role != PROCESS_ROLE_UNLINK_DAEMON) {
+    if (ipc_eq(ipc_ns, proc_info->ipc_ns) && proc_info->domain_id == domain_id) {
       count++;
     }
   }
@@ -2974,14 +2850,13 @@ int agnocast_ioctl_discovery_agent_should_exit(
 {
   if (!commit) {
     down_read(&global_htables_rwsem);
-    *ret_should_exit =
-      (get_alive_process_num_in_domain_except_unlink_daemon(ipc_ns, domain_id) == 0);
+    *ret_should_exit = (get_process_num_in_domain(ipc_ns, domain_id) == 0);
     up_read(&global_htables_rwsem);
     return 0;
   }
 
   down_write(&global_htables_rwsem);
-  if (get_alive_process_num_in_domain_except_unlink_daemon(ipc_ns, domain_id) == 0) {
+  if (get_process_num_in_domain(ipc_ns, domain_id) == 0) {
     agnocast_remove_discovery_agent_by_pid(pid);
     *ret_should_exit = true;
   } else {
@@ -3002,6 +2877,7 @@ int agnocast_ioctl_add_discovery_agent(
   // Not owning it is the safe answer, so every early exit including -ENOMEM leaves this false.
   ioctl_ret->ret_owned_by_caller = false;
   down_write(&global_htables_rwsem);
+  agnocast_drain_marked_locked(pid);
 
   existing = agnocast_find_discovery_agent(ipc_ns, domain_id);
   if (existing) {
@@ -3014,6 +2890,7 @@ int agnocast_ioctl_add_discovery_agent(
     ret = -ENOMEM;
     goto unlock;
   }
+  atomic_set(&agent->exiting, 0);
   agent->pid = pid;
   agent->ipc_ns = ipc_ns;
   agent->domain_id = domain_id;
@@ -3045,7 +2922,7 @@ int agnocast_ioctl_check_and_request_bridge_shutdown(
   // A bridge manager is per (ipc_ns, domain), so it must shut down once its
   // own domain is empty -- counting the whole namespace would keep it alive while an
   // unrelated domain is busy. The manager itself is the remaining process (count == 1).
-  if (get_process_num_in_domain_except_unlink_daemon(ipc_ns, get_process_domain_id(pid)) <= 1) {
+  if (get_process_num_in_domain(ipc_ns, get_process_domain_id(pid)) <= 1) {
     struct process_info * proc_info = agnocast_find_process_info(pid);
     if (proc_info) {
       proc_info->role = PROCESS_ROLE_APPLICATION;
@@ -3084,6 +2961,14 @@ static long add_process_cmd(union ioctl_add_process_args __user * arg)
     if (copy_to_user(arg, &add_process_args, sizeof(add_process_args))) return -EFAULT;
   }
   return ret;
+}
+
+static long register_process_shm_cmd(struct ioctl_register_process_shm_args __user * arg)
+{
+  struct ioctl_register_process_shm_args args;
+  if (copy_from_user(&args, arg, sizeof(args))) return -EFAULT;
+
+  return agnocast_ioctl_register_process_shm(current->tgid, args.memfd);
 }
 
 static long add_subscriber_cmd(union ioctl_add_subscriber_args __user * arg)
@@ -3174,8 +3059,8 @@ static long receive_msg_cmd(union ioctl_receive_msg_args __user * arg)
     return -EINVAL;
   }
 
-  struct publisher_shm_info * pub_shm_infos =
-    kcalloc(pub_shm_info_size, sizeof(struct publisher_shm_info), GFP_KERNEL);
+  struct publisher_shm_info_internal * pub_shm_infos =
+    kcalloc(pub_shm_info_size, sizeof(struct publisher_shm_info_internal), GFP_KERNEL);
   if (!pub_shm_infos) {
     return -ENOMEM;
   }
@@ -3183,20 +3068,24 @@ static long receive_msg_cmd(union ioctl_receive_msg_args __user * arg)
   ret = agnocast_ioctl_receive_msg(
     topic_name_buf, ipc_ns, receive_msg_args.subscriber_id, pub_shm_infos, pub_shm_info_size,
     &receive_msg_args);
-
-  if (ret == 0 && receive_msg_args.ret_pub_shm_num > 0) {
-    if (copy_to_user(
-          (struct publisher_shm_info __user *)pub_shm_info_addr, pub_shm_infos,
-          receive_msg_args.ret_pub_shm_num * sizeof(struct publisher_shm_info))) {
-      kfree(pub_shm_infos);
-      return -EFAULT;
-    }
+  if (ret < 0) {
+    kfree(pub_shm_infos);
+    return ret;
   }
+
+  if (copy_to_user(arg, &receive_msg_args, sizeof(receive_msg_args))) {
+    release_fds(pub_shm_infos, receive_msg_args.ret_pub_shm_num);
+    kfree(pub_shm_infos);
+    return -EFAULT;
+  }
+
+  if (receive_msg_args.ret_pub_shm_num > 0) {
+    ret = export_publisher_shm_info_to_user(
+      pub_shm_infos, receive_msg_args.ret_pub_shm_num,
+      (struct publisher_shm_info __user *)pub_shm_info_addr);
+  }
+
   kfree(pub_shm_infos);
-
-  if (ret == 0) {
-    if (copy_to_user(arg, &receive_msg_args, sizeof(receive_msg_args))) return -EFAULT;
-  }
   return ret;
 }
 
@@ -3245,8 +3134,8 @@ static long take_msg_cmd(union ioctl_take_msg_args __user * arg)
     return -EINVAL;
   }
 
-  struct publisher_shm_info * pub_shm_infos =
-    kcalloc(pub_shm_info_size, sizeof(struct publisher_shm_info), GFP_KERNEL);
+  struct publisher_shm_info_internal * pub_shm_infos =
+    kcalloc(pub_shm_info_size, sizeof(struct publisher_shm_info_internal), GFP_KERNEL);
   if (!pub_shm_infos) {
     return -ENOMEM;
   }
@@ -3254,20 +3143,24 @@ static long take_msg_cmd(union ioctl_take_msg_args __user * arg)
   ret = agnocast_ioctl_take_msg(
     topic_name_buf, ipc_ns, take_args.subscriber_id, take_args.allow_same_message, pub_shm_infos,
     pub_shm_info_size, &take_args);
-
-  if (ret == 0 && take_args.ret_pub_shm_num > 0) {
-    if (copy_to_user(
-          (struct publisher_shm_info __user *)pub_shm_info_addr, pub_shm_infos,
-          take_args.ret_pub_shm_num * sizeof(struct publisher_shm_info))) {
-      kfree(pub_shm_infos);
-      return -EFAULT;
-    }
+  if (ret < 0) {
+    kfree(pub_shm_infos);
+    return ret;
   }
+
+  if (copy_to_user(arg, &take_args, sizeof(take_args))) {
+    release_fds(pub_shm_infos, take_args.ret_pub_shm_num);
+    kfree(pub_shm_infos);
+    return -EFAULT;
+  }
+
+  if (take_args.ret_pub_shm_num > 0) {
+    ret = export_publisher_shm_info_to_user(
+      pub_shm_infos, take_args.ret_pub_shm_num,
+      (struct publisher_shm_info __user *)pub_shm_info_addr);
+  }
+
   kfree(pub_shm_infos);
-
-  if (ret == 0) {
-    if (copy_to_user(arg, &take_args, sizeof(take_args))) return -EFAULT;
-  }
   return ret;
 }
 
@@ -3307,31 +3200,6 @@ static long get_publisher_num_cmd(union ioctl_get_publisher_num_args __user * ar
   ret = agnocast_ioctl_get_publisher_num(topic_name_buf, ipc_ns, &get_publisher_num_args);
   if (copy_to_user(arg, &get_publisher_num_args, sizeof(get_publisher_num_args))) return -EFAULT;
   return ret;
-}
-
-static long get_exit_process_cmd(struct ioctl_get_exit_process_args __user * arg)
-{
-  const struct ipc_namespace * ipc_ns = current->nsproxy->ipc_ns;
-
-  struct ioctl_get_exit_process_args get_exit_process_args = {};
-
-  const pid_t global_pid = agnocast_ioctl_get_exit_process(ipc_ns, &get_exit_process_args);
-
-  // Copy ret_pid to user-space BEFORE commit.
-  // ret_daemon_should_exit is not yet known and will be patched after commit.
-  if (copy_to_user(arg, &get_exit_process_args, sizeof(get_exit_process_args))) return -EFAULT;
-
-  // Commit: free proc_info. Safe because user-space already has ret_pid.
-  bool daemon_should_exit = false;
-  agnocast_commit_exit_process(ipc_ns, global_pid, current->tgid, &daemon_should_exit);
-
-  // Patch ret_daemon_should_exit. Not fatal: when a pid was returned, its proc_info has already
-  // been committed, so -EFAULT would make the daemon exit while discarding the ret_pid whose shm
-  // needs unlinking; the flag is advisory and re-derived on the next poll.
-  if (copy_to_user(&arg->ret_daemon_should_exit, &daemon_should_exit, sizeof(daemon_should_exit))) {
-    dev_warn(agnocast_device, "Failed to report the daemon exit flag. (%s)\n", __func__);
-  }
-  return 0;
 }
 
 static long get_topic_list_cmd(union ioctl_topic_list_args __user * arg)
@@ -3821,6 +3689,7 @@ static long discovery_agent_exists_cmd(struct ioctl_discovery_agent_exists_args 
 long agnocast_ioctl(struct file * file, unsigned int cmd, unsigned long arg)
 {
   switch (cmd) {
+    case AGNOCAST_HAS_RETRYABLE_MEMFD_CMD:
     case AGNOCAST_HAS_DEFERRED_HISTORY_CMD:
       return 0;
     case AGNOCAST_GET_VERSION_CMD:
@@ -3843,8 +3712,6 @@ long agnocast_ioctl(struct file * file, unsigned int cmd, unsigned long arg)
       return get_subscriber_num_cmd((union ioctl_get_subscriber_num_args __user *)arg);
     case AGNOCAST_GET_PUBLISHER_NUM_CMD:
       return get_publisher_num_cmd((union ioctl_get_publisher_num_args __user *)arg);
-    case AGNOCAST_GET_EXIT_PROCESS_CMD:
-      return get_exit_process_cmd((struct ioctl_get_exit_process_args __user *)arg);
     case AGNOCAST_GET_TOPIC_LIST_CMD:
       return get_topic_list_cmd((union ioctl_topic_list_args __user *)arg);
     case AGNOCAST_GET_NODE_NAMES_CMD:
@@ -3891,6 +3758,8 @@ long agnocast_ioctl(struct file * file, unsigned int cmd, unsigned long arg)
       return discovery_agent_exists_cmd((struct ioctl_discovery_agent_exists_args __user *)arg);
     case AGNOCAST_ADD_DOMAIN_BRIDGE_PREFIX_CMD:
       return add_domain_bridge_prefix_cmd((struct ioctl_add_domain_bridge_prefix_args __user *)arg);
+    case AGNOCAST_REGISTER_PROCESS_SHM_CMD:
+      return register_process_shm_cmd((struct ioctl_register_process_shm_args __user *)arg);
     default:
       return -EINVAL;
   }
@@ -3966,9 +3835,7 @@ int agnocast_get_alive_proc_num(void)
   int bkt_proc_info;
   hash_for_each(proc_info_htable, bkt_proc_info, proc_info, node)
   {
-    if (!proc_info->exited) {
-      count++;
-    }
+    count++;
   }
   return count;
 }
@@ -3988,17 +3855,13 @@ int agnocast_get_discovery_agent_num(void)
   return count;
 }
 
-bool agnocast_is_proc_exited(const pid_t pid)
+bool agnocast_is_proc_alive(const pid_t pid)
 {
   struct process_info * proc_info;
   hash_for_each_possible(proc_info_htable, proc_info, node, hash_min(pid, PROC_INFO_HASH_BITS))
   {
     if (proc_info->global_pid == pid) {
-      if (proc_info->exited) {
-        return true;
-      } else {
-        return false;
-      }
+      return true;
     }
   }
   return false;
@@ -4163,6 +4026,31 @@ int agnocast_topic_wrapper_refcnt(
   int refcnt = wrapper ? (int)wrapper->topic->wrapper_refcnt : 0;
   up_read(&global_htables_rwsem);
   return refcnt;
+}
+
+// Creates and registers a shared-memory file for the publisher process; optionally returns a
+// borrowed pointer to the file.
+int agnocast_register_publisher_memf(const pid_t publisher_pid, struct file ** ret_memf)
+{
+#if KERNEL_VERSION(7, 0, 0) <= LINUX_VERSION_CODE
+  struct file * memf =
+    shmem_file_setup("agnocast_kunit", mempool_size_bytes, mk_vma_flags(VMA_NORESERVE_BIT));
+#else
+  struct file * memf = shmem_file_setup("agnocast_kunit", mempool_size_bytes, VM_NORESERVE);
+#endif
+  if (IS_ERR(memf)) return PTR_ERR(memf);
+
+  int fd = get_unused_fd_flags(0);
+  if (fd < 0) {
+    fput(memf);
+    return fd;
+  }
+  fd_install(fd, memf);
+
+  int ret = agnocast_ioctl_register_process_shm(publisher_pid, fd);
+  close_fd(fd);
+  if (ret == 0 && ret_memf) *ret_memf = memf;
+  return ret;
 }
 
 #endif

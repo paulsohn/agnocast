@@ -6,6 +6,8 @@
 
 #include <linux/device.h>
 #include <linux/eventfd.h>
+#include <linux/fdtable.h>
+#include <linux/file.h>
 #include <linux/fs.h>
 #include <linux/hashtable.h>
 #include <linux/kernel.h>
@@ -13,7 +15,9 @@
 #include <linux/mm.h>  // kvzalloc, kvfree
 #include <linux/module.h>
 #include <linux/rwsem.h>
+#include <linux/shmem_fs.h>
 #include <linux/slab.h>  // kmalloc, kfree
+#include <linux/swait.h>
 #include <linux/tracepoint.h>
 #include <linux/version.h>
 
@@ -80,14 +84,9 @@ static inline void agnocast_eventfd_put(struct eventfd_ctx * ctx)
 
 struct process_info
 {
-  bool exited;
-#ifndef KUNIT_BUILD
-  u64 record_id;
-  unsigned int registered_ipc_inum;
-#endif
+  atomic_t exiting;
   enum process_role role;
   pid_t global_pid;
-  pid_t local_pid;
   struct mempool_entry * mempool_entry;
   const struct ipc_namespace * ipc_ns;
   // The process's ROS_DOMAIN_ID (0 if unset), fixed for the process's lifetime.
@@ -263,11 +262,10 @@ extern DECLARE_HASHTABLE(domain_rule_htable, TOPIC_HASH_BITS);
 
 // The discovery agent's liveness, owned by the kmod so the fork gate and the
 // singleton claim share one source of truth (no userspace flock). Hashed by pid
-// (removal and is_agnocast_pid() are by pid); a (ns, domain) lookup scans. Unlike
-// process_info there is no `exited` flag: the entry is removed the moment the
-// agent exits, so "registered" always means "alive".
+// (removal and is_agnocast_pid() are by pid); a (ns, domain) lookup scans.
 struct discovery_agent_info
 {
+  atomic_t exiting;
   pid_t pid;
   const struct ipc_namespace * ipc_ns;
   uint32_t domain_id;
@@ -313,17 +311,23 @@ void agnocast_rebuild_notify_lists(struct topic_wrapper * wrapper);
 
 long agnocast_ioctl(struct file * file, unsigned int cmd, unsigned long arg);
 
-// Ring buffer to hold exited pids.
-// EXIT_QUEUE_SIZE (65536) far exceeds mempool_num (default 4096), and only Agnocast PIDs are
-// enqueued (via is_agnocast_pid()), each exiting at most once, so the ring buffer cannot overflow.
-extern spinlock_t pid_queue_lock;
+// The ring holds PID hints. On overflow the worker scans marked records.
+extern bool rescan_exits;
+bool agnocast_mark_exiting(pid_t pid);
+void agnocast_drain_marked(pid_t pid);
+void agnocast_drain_marked_locked(pid_t pid);
+void agnocast_rescan_exits(void);
+// pid_queue_lock is a raw_spinlock_t and worker_wait an swait queue because
+// agnocast_enqueue_exit_pid() runs in tracepoint context, where sleeping locks are forbidden on
+// PREEMPT_RT (spinlock_t, including the one embedded in wait_queue_head, becomes a sleeping
+// rt_mutex there).
+extern raw_spinlock_t pid_queue_lock;
 extern pid_t exit_pid_queue[EXIT_QUEUE_SIZE];
 extern uint32_t queue_head;
 extern uint32_t queue_tail;
 
-// For controlling the kernel thread
 extern struct task_struct * worker_task;
-extern struct wait_queue_head worker_wait;
+extern struct swait_queue_head worker_wait;
 extern int has_new_pid;
 
 extern struct tracepoint * tp_sched_process_exit;

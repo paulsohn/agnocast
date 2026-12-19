@@ -14,13 +14,13 @@ endfunction()
 
 contract(api std_msgs::std_msgs__rosidl_typesupport_cpp)
 contract(buffer agnocast_buffer::agnocast_buffer sensor_msgs::sensor_msgs__rosidl_typesupport_cpp)
-contract(buffer_ipc agnocastlib::agnocast agnocast_buffer::agnocast_buffer visualization_msgs::visualization_msgs__rosidl_typesupport_cpp)
+contract(buffer_ipc agnocast_transport::agnocast_transport agnocast_buffer::agnocast_buffer visualization_msgs::visualization_msgs__rosidl_typesupport_cpp)
 contract(dispatcher geometry_msgs::geometry_msgs__rosidl_typesupport_c
   sensor_msgs::sensor_msgs__rosidl_typesupport_c ${CMAKE_DL_LIBS})
 contract(deadline std_msgs::std_msgs__rosidl_typesupport_cpp geometry_msgs::geometry_msgs__rosidl_typesupport_cpp)
 contract(poll std_msgs::std_msgs__rosidl_typesupport_cpp std_srvs::std_srvs__rosidl_typesupport_cpp)
 contract(qos_contract std_msgs::std_msgs__rosidl_typesupport_cpp std_srvs::std_srvs__rosidl_typesupport_cpp)
-contract(reader_failure std_msgs::std_msgs__rosidl_typesupport_cpp agnocastlib::agnocast
+contract(reader_failure std_msgs::std_msgs__rosidl_typesupport_cpp agnocast_transport::agnocast_transport
   rosidl_typesupport_introspection_cpp::rosidl_typesupport_introspection_cpp)
 target_include_directories(reader_failure_check PRIVATE "${PROJECT_SOURCE_DIR}/src")
 contract(retirement std_msgs::std_msgs__rosidl_typesupport_cpp)

@@ -2,7 +2,7 @@
 
 #include "agnocast/agnocast_ioctl.hpp"
 #include "agnocast/agnocast_public_api.hpp"
-#include "agnocast/agnocast_utils.hpp"
+#include "agnocast/ipc_utils.hpp"
 
 #include <fcntl.h>
 #include <sys/ioctl.h>
@@ -38,7 +38,7 @@ void decrement_borrowed_publisher_num();
 constexpr int64_t ENTRY_ID_NOT_ASSIGNED = -1;
 
 // Forward declaration for friend access
-class TypeErasedPublisher;
+class IpcPublisher;
 
 namespace detail
 {
@@ -76,8 +76,8 @@ struct control_block
  * @brief Smart pointer for zero-copy IPC message sharing between publishers and subscribers.
  *
  * `ipc_shared_ptr` manages the lifetime of messages allocated in shared memory. Publishers
- * obtain an instance via TypeErasedPublisher::borrow_loaned_message(), fill in message fields, and
- * transfer ownership with TypeErasedPublisher::publish(). Subscribers receive `ipc_shared_ptr<const
+ * obtain an instance via IpcPublisher::borrow_loaned_message(), fill in message fields, and
+ * transfer ownership with IpcPublisher::publish(). Subscribers receive `ipc_shared_ptr<const
  * MessageT>` in their callbacks; the kernel-side reference is released when all copies are
  * destroyed.
  *
@@ -97,7 +97,10 @@ AGNOCAST_PUBLIC
 template <typename T>
 class ipc_shared_ptr
 {
+  template <typename MessageT>
+  friend class Publisher;
   friend class TypeErasedPublisher;
+  friend class IpcPublisher;
 
   // Allow converting constructors to access private members of ipc_shared_ptr<U>
   template <typename U>
@@ -119,7 +122,7 @@ class ipc_shared_ptr
   // Invalidates all references sharing this handle's control block (publisher-side only).
   // After this call, any dereference (operator->, operator*) on copies will std::terminate(),
   // and get()/operator bool() will return nullptr/false.
-  // Private: only TypeErasedPublisher::publish() should call this.
+  // Only publishers may invalidate aliases after a loan is resolved.
   void invalidate_all_references() noexcept
   {
     if (control_) {
@@ -135,7 +138,7 @@ class ipc_shared_ptr
 
   // Publisher-side constructor (entry_id not yet assigned).
   // Creates control block for reference counting and one-shot invalidation.
-  // Private: users must call TypeErasedPublisher::borrow_loaned_message() instead of constructing
+  // Private: users must call borrow_loaned_message() instead of constructing
   // directly. This ensures proper memory allocation via the heaphook allocator.
   // Note: ptr must point to heap-allocated memory; destructor calls delete if not published.
   explicit ipc_shared_ptr(T * ptr, const std::string & topic_name, const topic_local_id_t pubsub_id)

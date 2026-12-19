@@ -1,4 +1,4 @@
-#include "agnocast/agnocast_utils.hpp"
+#include "agnocast/ipc_utils.hpp"
 
 #include <cerrno>
 #include <cstdlib>
@@ -30,11 +30,6 @@ uint32_t get_ros_domain_id()
     return 0;
   }
   return static_cast<uint32_t>(value);
-}
-
-std::string create_shm_name(const pid_t pid)
-{
-  return "/agnocast@" + std::to_string(pid);
 }
 
 }  // namespace agnocast

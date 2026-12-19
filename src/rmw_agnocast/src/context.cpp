@@ -1,6 +1,6 @@
 #include "graph.hpp"
 
-#include <agnocast/agnocast_utils.hpp>
+#include <agnocast/ipc_utils.hpp>
 
 #include <rcutils/logging.h>
 #include <rcutils/strdup.h>

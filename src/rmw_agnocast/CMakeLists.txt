@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.16)
 project(rmw_agnocast)
 find_package(ament_cmake REQUIRED)
 find_package(agnocast_buffer REQUIRED)
-find_package(agnocastlib REQUIRED)
+find_package(agnocast_transport REQUIRED)
 find_package(ament_index_cpp REQUIRED)
 find_package(fastcdr REQUIRED)
 find_package(rcpputils REQUIRED)
@@ -32,7 +32,7 @@ target_compile_features(${PROJECT_NAME} PRIVATE cxx_std_17)
 target_link_options(${PROJECT_NAME} PRIVATE "LINKER:--as-needed")
 target_link_libraries(${PROJECT_NAME} PRIVATE
   agnocast_buffer::agnocast_buffer
-  agnocastlib::agnocast
+  agnocast_transport::agnocast_transport
   ament_index_cpp::ament_index_cpp
   fastcdr
   rcpputils::rcpputils
@@ -45,7 +45,7 @@ register_rmw_implementation("cpp:rosidl_typesupport_introspection_cpp")
 install(TARGETS ${PROJECT_NAME} DESTINATION lib)
 add_executable(check_runtime src/check_runtime.cpp)
 target_compile_features(check_runtime PRIVATE cxx_std_17)
-target_link_libraries(check_runtime PRIVATE agnocastlib::agnocast)
+target_link_libraries(check_runtime PRIVATE agnocast_transport::agnocast_transport)
 install(TARGETS check_runtime DESTINATION lib/${PROJECT_NAME})
 
 if(BUILD_TESTING)

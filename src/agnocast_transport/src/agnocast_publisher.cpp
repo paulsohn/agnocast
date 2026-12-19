@@ -1,4 +1,5 @@
-#include "agnocast/agnocast_publisher.hpp"
+#include "agnocast/ipc_endpoints.hpp"
+#include "agnocast/ipc_publisher.hpp"
 
 #define TRACEPOINT_CREATE_PROBES
 #define TRACEPOINT_DEFINE
@@ -34,7 +35,7 @@ void decrement_borrowed_publisher_num()
 {
   if (borrowed_publisher_num == 0) {
     RCUTILS_LOG_ERROR_NAMED(
-      logger,
+      ipc_logger,
       "The number of publish() called exceeds the number of borrow_loaned_message() called.");
     close(agnocast_fd);
     exit(EXIT_FAILURE);
@@ -42,22 +43,20 @@ void decrement_borrowed_publisher_num()
   borrowed_publisher_num--;
 }
 
-TypeErasedPublisher::TypeErasedPublisher(
+IpcPublisher::IpcPublisher(
   const std::string & node_name, const std::string & topic, const rmw_qos_profile_t & qos)
 : topic_name_(topic)
 {
   ioctl_add_publisher_args args{};
-  args.topic_name = {topic_name_.c_str(), topic_name_.size()};
-  args.node_name = {node_name.c_str(), node_name.size()};
-  args.qos_depth = ipc_depth(qos);
-  args.qos_is_transient_local = qos.durability == RMW_QOS_POLICY_DURABILITY_TRANSIENT_LOCAL;
-  if (ioctl(agnocast_fd, AGNOCAST_ADD_PUBLISHER_CMD, &args) < 0) {
+  if (ipc::add_publisher(
+        args, topic_name_, node_name, ipc_depth(qos),
+        qos.durability == RMW_QOS_POLICY_DURABILITY_TRANSIENT_LOCAL, false) < 0) {
     throw std::system_error(errno, std::generic_category(), "register IPC publisher");
   }
   id_ = args.ret_id;
 }
 
-bool TypeErasedPublisher::remove_publisher_batch(ioctl_remove_publisher_and_release_args & batch)
+bool IpcPublisher::remove_publisher_batch(ioctl_remove_publisher_and_release_args & batch)
 {
   batch.publisher.topic_name = {topic_name_.c_str(), topic_name_.size()};
   batch.publisher.publisher_id = id_;
@@ -70,25 +69,21 @@ bool TypeErasedPublisher::remove_publisher_batch(ioctl_remove_publisher_and_rele
   return true;
 }
 
-TypeErasedPublisher::~TypeErasedPublisher()
+IpcPublisher::~IpcPublisher()
 {
   if (id_ < 0) return;
   ioctl_remove_publisher_args args{};
   args.topic_name = {topic_name_.c_str(), topic_name_.size()};
   args.publisher_id = id_;
   if (ioctl(agnocast_fd, AGNOCAST_REMOVE_PUBLISHER_CMD, &args) < 0) {
-    RCUTILS_LOG_ERROR_NAMED(logger, "remove IPC publisher: %s", strerror(errno));
+    RCUTILS_LOG_ERROR_NAMED(ipc_logger, "remove IPC publisher: %s", strerror(errno));
   }
 }
 
-ioctl_publish_msg_args TypeErasedPublisher::publish_core(uint64_t msg_virtual_address)
+ioctl_publish_msg_args IpcPublisher::publish_core(uint64_t msg_virtual_address)
 {
   union ioctl_publish_msg_args publish_msg_args = {};
-  publish_msg_args.topic_name = {topic_name_.c_str(), topic_name_.size()};
-  publish_msg_args.publisher_id = id_;
-  publish_msg_args.msg_virtual_address = msg_virtual_address;
-
-  if (ioctl(agnocast_fd, AGNOCAST_PUBLISH_MSG_CMD, &publish_msg_args) < 0) {
+  if (ipc::publish(publish_msg_args, topic_name_, id_, msg_virtual_address) < 0) {
     const int error = errno;
     // Only ENOMEM is handled as a known rejection. The result copy can fail
     // after delivery, so other errors must not free or resubmit the payload.
@@ -101,12 +96,12 @@ ioctl_publish_msg_args TypeErasedPublisher::publish_core(uint64_t msg_virtual_ad
   return publish_msg_args;
 }
 
-uint32_t TypeErasedPublisher::get_subscription_count() const
+uint32_t IpcPublisher::get_subscription_count() const
 {
   union ioctl_get_subscriber_num_args args = {};
   args.topic_name = {topic_name_.c_str(), topic_name_.size()};
   if (ioctl(agnocast_fd, AGNOCAST_GET_SUBSCRIBER_NUM_CMD, &args) < 0) {
-    RCUTILS_LOG_ERROR_NAMED(logger, "AGNOCAST_GET_SUBSCRIBER_NUM_CMD failed: %s", strerror(errno));
+    RCUTILS_LOG_ERROR_NAMED(ipc_logger, "AGNOCAST_GET_SUBSCRIBER_NUM_CMD failed: %s", strerror(errno));
     close(agnocast_fd);
     exit(EXIT_FAILURE);
   }
@@ -114,7 +109,7 @@ uint32_t TypeErasedPublisher::get_subscription_count() const
   return args.ret_other_process_subscriber_num + args.ret_same_process_subscriber_num;
 }
 
-ipc_shared_ptr<void> TypeErasedPublisher::borrow_loaned_message(size_t size)
+ipc_shared_ptr<void> IpcPublisher::borrow_loaned_message(size_t size)
 {
   increment_borrowed_publisher_num();
   // A failed allocation must not leave the calling thread in shared-memory mode.

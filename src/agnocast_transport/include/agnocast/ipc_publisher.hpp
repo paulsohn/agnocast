@@ -14,20 +14,20 @@ struct PublishRejected : std::bad_alloc
 };
 
 /// Own one kernel publisher. The RMW supplies the destructor for each payload type.
-class TypeErasedPublisher final
+class IpcPublisher final
 {
 public:
   /// Register a resolved topic and its owning ROS node.
-  TypeErasedPublisher(
+  IpcPublisher(
     const std::string & node_name, const std::string & topic, const rmw_qos_profile_t & qos);
-  ~TypeErasedPublisher();
-  TypeErasedPublisher(TypeErasedPublisher && other) noexcept
+  ~IpcPublisher();
+  IpcPublisher(IpcPublisher && other) noexcept
   : topic_name_(std::move(other.topic_name_)), id_(other.id_)
   {
     other.id_ = -1;
   }
-  TypeErasedPublisher(const TypeErasedPublisher &) = delete;
-  TypeErasedPublisher & operator=(const TypeErasedPublisher &) = delete;
+  IpcPublisher(const IpcPublisher &) = delete;
+  IpcPublisher & operator=(const IpcPublisher &) = delete;
 
   /// Count local kernel subscriptions to this route.
   uint32_t get_subscription_count() const;
@@ -39,7 +39,7 @@ public:
   void cancel_message(ipc_shared_ptr<void> && message, Deleter && deleter)
   {
     if (!message || !message.matches_topic(topic_name_)) {
-      RCUTILS_LOG_ERROR_NAMED(logger, "Invalid message to cancel.");
+      RCUTILS_LOG_ERROR_NAMED(ipc_logger, "Invalid message to cancel.");
       close(agnocast_fd);
       exit(EXIT_FAILURE);
     }
@@ -60,7 +60,7 @@ public:
   void publish(ipc_shared_ptr<void> && message, Deleter && deleter)
   {
     if (!message || !message.matches_topic(topic_name_)) {
-      RCUTILS_LOG_ERROR_NAMED(logger, "Invalid message to publish.");
+      RCUTILS_LOG_ERROR_NAMED(ipc_logger, "Invalid message to publish.");
       close(agnocast_fd);
       exit(EXIT_FAILURE);
     }

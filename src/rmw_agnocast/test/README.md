@@ -1,6 +1,6 @@
 # RMW contract tests
 
-Use a Lyrical workspace with the patched rcl and rclcpp, agnocast_buffer and the matching agnocastlib.
+Use a Lyrical workspace with the patched rcl and rclcpp, agnocast_buffer and the matching agnocast_transport.
 The tests use the real driver and heap hook. Choose an unused ROS domain
 because some cases check exact endpoint counts. The domain isolation test
 also uses the next domain modulo 101.

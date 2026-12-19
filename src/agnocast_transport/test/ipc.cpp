@@ -1,5 +1,5 @@
-#include "agnocast/agnocast_publisher.hpp"
-#include "agnocast/agnocast_subscription.hpp"
+#include "agnocast/ipc_publisher.hpp"
+#include "agnocast/ipc_subscription.hpp"
 
 #include <poll.h>
 #include <rmw/qos_profiles.h>
@@ -19,7 +19,7 @@ int main()
   auto qos = rmw_qos_profile_default;
   qos.depth = count;
   qos.durability = RMW_QOS_POLICY_DURABILITY_TRANSIENT_LOCAL;
-  TypeErasedPublisher writer("/writer", topic, qos);
+  IpcPublisher writer("/writer", topic, qos);
   auto release = [](void * ptr) { ::operator delete(ptr); };
   auto cancelled = writer.borrow_loaned_message(sizeof(uint32_t));
   if (!is_in_local_mempool(cancelled.get(), sizeof(uint32_t)) ||

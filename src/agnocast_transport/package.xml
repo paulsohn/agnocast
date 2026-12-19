@@ -1,10 +1,10 @@
 <?xml version="1.0"?>
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
-  <name>agnocastlib</name>
+  <name>agnocast_transport</name>
   <version>2.4.1</version>
   <description>
-    Shared-memory transport for rmw_agnocast. Requires the matching Agnocast heaphook and kernel module.
+    Shared-memory transport for native clients and rmw_agnocast. Requires the matching Agnocast heaphook and kernel module.
   </description>
   <maintainer email="sykwer@gmail.com">Takahiro Ishikawa-Aso</maintainer>
   <maintainer email="atsushi.yano.2@tier4.jp">Atsushi Yano</maintainer>

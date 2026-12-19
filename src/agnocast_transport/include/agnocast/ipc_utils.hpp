@@ -10,13 +10,18 @@
 
 namespace agnocast
 {
-inline constexpr char logger[] = "Agnocast";
+inline constexpr char ipc_logger[] = "Agnocast";
 
 /// Reject depths that would be truncated by the kernel ABI.
 uint32_t ipc_depth(const rmw_qos_profile_t & qos);
 
 extern int agnocast_fd;
 extern std::mutex mmap_mtx;
+
+/// Receive a batch. On mapping failure the caller still owns the granted entries.
+void receive_and_map(ioctl_receive_msg_args & batch, uint16_t & granted);
+/// Poll a native take subscription. A mapping failure is fatal to the native client.
+void take_and_map(ioctl_take_msg_args & sample);
 
 /// Read the domain before the heaphook registers this process.
 uint32_t get_ros_domain_id();
@@ -29,8 +34,8 @@ uint32_t get_registered_domain_id() noexcept;
 /// @note This only checks the mapping. It cannot establish allocation lifetime or ownership.
 bool is_in_local_mempool(const void * data, std::size_t bytes) noexcept;
 
-/// Identify the pool created by the given publisher process.
-std::string create_shm_name(pid_t pid);
-/// Map a newly discovered pool while holding mmap_mtx across receive and mapping.
-void map_read_only_area(pid_t pid, uint64_t shm_addr, uint64_t shm_size);
+/// Create, seal and register the local memfd before returning the writable mapping.
+void * map_writable_area(uint64_t shm_addr, uint64_t shm_size);
+/// Consume the descriptor returned by receive or take, including on mmap failure.
+void map_read_only_area(int fd, uint64_t shm_addr, uint64_t shm_size);
 }  // namespace agnocast

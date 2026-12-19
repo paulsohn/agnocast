@@ -1,6 +1,6 @@
 #include "endpoints.hpp"
 
-#include <agnocast/agnocast_subscription.hpp>
+#include <agnocast/ipc_subscription.hpp>
 
 #include <dlfcn.h>
 #include <sys/eventfd.h>
