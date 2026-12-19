@@ -8,6 +8,8 @@ separate comparison.
 
 ## Outcome
 
+See the [persistent-session rerun](persistent/README.md) for the follow-up with a freshly loaded Pilot 3 driver.
+
 The split met both limits in 92 of 105 rows (96 medians, 100 p95s).
 The initial complete pairs alone passed 91 rows. Eight rounds produced
 320 first-attempt groups. A failed 8 of 160, B failed 6 of 160. Each micro
