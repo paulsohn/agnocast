@@ -36,58 +36,6 @@ int agnocast_fd = -1;
 // address or advance the same subscriber cursor concurrently.
 std::mutex mmap_mtx;
 
-void * map_area(
-  const uint64_t pool_id, const uint64_t shm_addr, const uint64_t shm_size, const bool writable)
-{
-  // No persistent directory entry. The driver drops its file reference at
-  // process exit and outstanding reader mappings retain the underlying pages.
-  int shm_fd = ioctl(agnocast_fd, AGNOCAST_OPEN_POOL_CMD, &pool_id);
-  if (shm_fd < 0) {
-    const int error = errno;
-    RCUTILS_LOG_ERROR_NAMED(ipc_logger, "Open pool failed: %s", strerror(error));
-    errno = error;
-    return nullptr;
-  }
-
-  auto cleanup_shm_fd = [&](int error) {
-    close(shm_fd);
-    errno = error;
-  };
-
-  if (writable) {
-    if (ftruncate(shm_fd, static_cast<off_t>(shm_size)) == -1) {
-      const int error = errno;
-      RCUTILS_LOG_ERROR_NAMED(ipc_logger, "ftruncate failed: %s", strerror(error));
-      cleanup_shm_fd(error);
-      return nullptr;
-    }
-
-    const int new_shm_mode = 0444;
-    if (fchmod(shm_fd, new_shm_mode) == -1) {
-      const int error = errno;
-      RCUTILS_LOG_ERROR_NAMED(ipc_logger, "fchmod failed: %s", strerror(error));
-      cleanup_shm_fd(error);
-      return nullptr;
-    }
-  }
-
-  int prot = writable ? PROT_READ | PROT_WRITE : PROT_READ;
-  void * ret = mmap(
-    reinterpret_cast<void *>(shm_addr), shm_size, prot, MAP_SHARED | MAP_FIXED_NOREPLACE, shm_fd,
-    0);
-
-  if (ret == MAP_FAILED) {
-    const int error = errno;
-    RCUTILS_LOG_ERROR_NAMED(ipc_logger, "mmap failed: %s", strerror(error));
-    cleanup_shm_fd(error);
-    return nullptr;
-  }
-
-  // The mapping holds its own file reference until it is unmapped.
-  close(shm_fd);
-  return ret;
-}
-
 // Set during process initialization, before worker threads start. A forked
 // child inherits the mapping but must register its own pool before using it.
 static pid_t local_pool_pid = -1;
@@ -102,21 +50,41 @@ bool is_in_local_mempool(const void * data, std::size_t bytes) noexcept
          address - local_pool_begin <= local_pool_size - bytes && getpid() == local_pool_pid;
 }
 
-void * map_writable_area(const uint64_t pool_id, const uint64_t shm_addr, const uint64_t shm_size)
+void * map_writable_area(const uint64_t shm_addr, const uint64_t shm_size)
 {
-  void * const pool = map_area(pool_id, shm_addr, shm_size, true);
-  if (pool != nullptr) {
-    local_pool_pid = getpid();
-    local_pool_begin = reinterpret_cast<uintptr_t>(pool);
-    local_pool_size = shm_size;
+  const int fd = memfd_create("agnocast_shm", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+  if (fd < 0) return nullptr;
+  void * pool = MAP_FAILED;
+  if (ftruncate(fd, static_cast<off_t>(shm_size)) == 0) {
+    pool = mmap(reinterpret_cast<void *>(shm_addr), shm_size, PROT_READ | PROT_WRITE,
+                MAP_SHARED | MAP_FIXED_NOREPLACE, fd, 0);
   }
+  // The owner keeps its existing writable mapping. Readers can only map read-only.
+  const int seals = F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_FUTURE_WRITE;
+  ioctl_register_process_shm_args registration{fd};
+  if (pool == MAP_FAILED || fcntl(fd, F_ADD_SEALS, seals) < 0 ||
+      ioctl(agnocast_fd, AGNOCAST_REGISTER_PROCESS_SHM_CMD, &registration) < 0) {
+    const int error = errno;
+    if (pool != MAP_FAILED) munmap(pool, shm_size);
+    close(fd);
+    errno = error;
+    return nullptr;
+  }
+  close(fd);
+  local_pool_pid = getpid();
+  local_pool_begin = shm_addr;
+  local_pool_size = shm_size;
   return pool;
 }
 
-void map_read_only_area(const uint64_t pool_id, const uint64_t shm_addr, const uint64_t shm_size)
+void map_read_only_area(int fd, uint64_t shm_addr, uint64_t shm_size)
 {
-  if (map_area(pool_id, shm_addr, shm_size, false) == nullptr) {
-    throw std::system_error(errno, std::generic_category(), "map publisher pool");
+  void * pool = mmap(reinterpret_cast<void *>(shm_addr), shm_size, PROT_READ,
+                     MAP_SHARED | MAP_FIXED_NOREPLACE, fd, 0);
+  const int error = errno;
+  close(fd);
+  if (pool == MAP_FAILED) {
+    throw std::system_error(error, std::generic_category(), "map publisher pool");
   }
 }
 
@@ -292,8 +260,8 @@ extern "C" initialize_agnocast_result initialize_agnocast(
   union ioctl_add_process_args add_process_args = {};
   add_process_args.role = PROCESS_ROLE_APPLICATION;
   add_process_args.domain_id = domain_id;
-  if (ioctl(agnocast_fd, AGNOCAST_ADD_UNNAMED_PROCESS_CMD, &add_process_args) < 0) {
-    RCUTILS_LOG_ERROR_NAMED(ipc_logger, "AGNOCAST_ADD_UNNAMED_PROCESS_CMD failed: %s", strerror(errno));
+  if (ioctl(agnocast_fd, AGNOCAST_ADD_PROCESS_CMD, &add_process_args) < 0) {
+    RCUTILS_LOG_ERROR_NAMED(ipc_logger, "AGNOCAST_ADD_PROCESS_CMD failed: %s", strerror(errno));
     close(agnocast_fd);
     exit(EXIT_FAILURE);
   }
@@ -304,7 +272,7 @@ extern "C" initialize_agnocast_result initialize_agnocast(
     agnocast_start_client_daemons(domain_id, add_process_args);
   }
   void * mempool_ptr =
-    map_writable_area(add_process_args.ret_pool_id, add_process_args.ret_addr, add_process_args.ret_shm_size);
+    map_writable_area(add_process_args.ret_addr, add_process_args.ret_shm_size);
   if (mempool_ptr == nullptr) {
     close(agnocast_fd);
     exit(EXIT_FAILURE);

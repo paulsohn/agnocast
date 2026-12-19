@@ -59,8 +59,8 @@ initialize_agnocast_result acquire_agnocast_resources_for_bridge()
   union ioctl_add_process_args add_process_args = {};
   add_process_args.role = PROCESS_ROLE_BRIDGE_MANAGER;
   add_process_args.domain_id = get_ros_domain_id();
-  if (ioctl(agnocast_fd, AGNOCAST_ADD_UNNAMED_PROCESS_CMD, &add_process_args) < 0) {
-    throw std::runtime_error(std::string("AGNOCAST_ADD_UNNAMED_PROCESS_CMD failed: ") + strerror(errno));
+  if (ioctl(agnocast_fd, AGNOCAST_ADD_PROCESS_CMD, &add_process_args) < 0) {
+    throw std::runtime_error(std::string("AGNOCAST_ADD_PROCESS_CMD failed: ") + strerror(errno));
   }
 
   if (add_process_args.ret_bridge_daemon_exist) {
@@ -69,7 +69,7 @@ initialize_agnocast_result acquire_agnocast_resources_for_bridge()
   }
 
   void * mempool_ptr =
-    map_writable_area(add_process_args.ret_pool_id, add_process_args.ret_addr, add_process_args.ret_shm_size);
+    map_writable_area(add_process_args.ret_addr, add_process_args.ret_shm_size);
 
   if (mempool_ptr == nullptr) {
     throw std::runtime_error("map_writable_area failed.");

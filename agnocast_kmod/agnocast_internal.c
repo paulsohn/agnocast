@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
 #include "agnocast_internal.h"
-#include <linux/file.h>
 
 int major;
 struct class * agnocast_class;
@@ -9,31 +8,18 @@ struct device * agnocast_device;
 DECLARE_RWSEM(global_htables_rwsem);
 
 DEFINE_HASHTABLE(proc_info_htable, PROC_INFO_HASH_BITS);
-LIST_HEAD(pending_pools);
-unsigned int pool_records;
-
-void retire_pool(struct process_info * entry)
-{
-  if (entry->pool_file) fput(entry->pool_file);
-  if (!entry->unnamed && entry->role != PROCESS_ROLE_UNLINK_DAEMON) --pool_records;
-#ifndef KUNIT_BUILD
-  if (!entry->unnamed) mntput(entry->ipc_mount);
-#endif
-  kfree_rcu(entry, rcu_head);
-}
-
 DEFINE_HASHTABLE(discovery_agent_htable, DISCOVERY_AGENT_HASH_BITS);
 DEFINE_HASHTABLE(topic_hashtable, TOPIC_HASH_BITS);
 DEFINE_HASHTABLE(bridge_htable, TOPIC_HASH_BITS);
 DEFINE_HASHTABLE(domain_rule_htable, TOPIC_HASH_BITS);
 
-DEFINE_SPINLOCK(pid_queue_lock);
+DEFINE_RAW_SPINLOCK(pid_queue_lock);
 pid_t exit_pid_queue[EXIT_QUEUE_SIZE];
 uint32_t queue_head;
 uint32_t queue_tail;
 
 struct task_struct * worker_task;
-DECLARE_WAIT_QUEUE_HEAD(worker_wait);
+DECLARE_SWAIT_QUEUE_HEAD(worker_wait);
 int has_new_pid;
 bool rescan_exits;
 
@@ -86,10 +72,7 @@ static void pre_handler_subscriber_exit(struct topic_wrapper * wrapper, const pi
       hash_for_each_possible(wrapper->topic->pub_info_htable, pub_info, node, hash_val)
       {
         if (pub_info->id == en->publisher_id) {
-          const struct process_info * pub_proc_info = agnocast_find_process_info(pub_info->pid);
-          if (!pub_proc_info) {
-            publisher_exited = true;
-          }
+          publisher_exited = !agnocast_find_process_info(pub_info->pid);
           break;
         }
       }
@@ -120,8 +103,7 @@ static void pre_handler_publisher_exit(struct topic_wrapper * wrapper, const pid
     // record once the last outstanding subscriber reference has gone.
     pub_info->removed = true;
     pub_info->awaiting_owner = false;
-    // A retained entry must never acquire a new owner when this PID recycles.
-    pub_info->pid = -1;
+    pub_info->pid = -1;  // Never relink retained history to a recycled PID.
 
     // Publisher-side handles do not participate in reference counting, so we don't need
     // to remove publisher references. Just clean up entries that have no subscriber references.
@@ -272,7 +254,7 @@ void agnocast_enqueue_exit_pid(const pid_t pid)
   // once, even if multiple threads observe the last live count.
   if (!agnocast_mark_exiting(pid)) return;
 
-  spin_lock_irqsave(&pid_queue_lock, flags);
+  raw_spin_lock_irqsave(&pid_queue_lock, flags);
 
   next = (queue_tail + 1) & EXIT_QUEUE_MASK;
 
@@ -284,8 +266,8 @@ void agnocast_enqueue_exit_pid(const pid_t pid)
     rescan_exits = true;
   }
   smp_store_release(&has_new_pid, 1);
-  spin_unlock_irqrestore(&pid_queue_lock, flags);
-  wake_up_interruptible(&worker_wait);
+  raw_spin_unlock_irqrestore(&pid_queue_lock, flags);
+  swake_up_one(&worker_wait);
 }
 
 // Caller holds global_htables_rwsem (write).
@@ -374,12 +356,7 @@ void agnocast_drain_marked_locked(pid_t pid)
   if (!proc_info || !atomic_read(&proc_info->exiting)) return;
 
   hash_del_rcu(&proc_info->node);
-  if (proc_info->unnamed || proc_info->role == PROCESS_ROLE_UNLINK_DAEMON) {
-    retire_pool(proc_info);
-  } else {
-    list_add_tail(&proc_info->pending, &pending_pools);
-  }
-
+  kfree_rcu(proc_info, rcu_head);
   free_memory(pid);
 
   struct topic_wrapper * wrapper;

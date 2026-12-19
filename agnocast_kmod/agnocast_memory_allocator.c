@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
 #include "agnocast_memory_allocator.h"
 
-#include <linux/mm.h>
 #include <linux/file.h>
-#include <linux/fs.h>
+#include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/moduleparam.h>
 #include <linux/overflow.h>
@@ -114,6 +113,7 @@ int init_memory_allocator(void)
   for (int i = 0; i < mempool_num; i++) {
     mempool_entries[i].addr = addr;
     mempool_entries[i].mapped_num = 0;
+    mempool_entries[i].memf = NULL;
     INIT_LIST_HEAD(&mempool_entries[i].mapped_pid_head);
     addr += mempool_size_bytes;
   }
@@ -133,7 +133,6 @@ struct mempool_entry * assign_memory(const pid_t pid)
     return NULL;
   }
   new_entry->pid = pid;
-  new_entry->grant = NULL;
 
   spin_lock_irqsave(&mempool_lock, flags);
   for (int i = 0; i < mempool_num; i++) {
@@ -153,31 +152,24 @@ struct mempool_entry * assign_memory(const pid_t pid)
   return result;
 }
 
-// The slot cannot be recycled until all mapping references are gone.
-// Transfer the subscriber's file reference even if the owner exited.
-struct file * take_mapping_grant(uint64_t pool_id, pid_t pid)
+int register_memory_file(struct mempool_entry * mempool_entry, struct file * memf)
 {
   unsigned long flags;
-  struct mapped_pid_entry * entry;
-  struct file * file = NULL;
+  int ret = 0;
+
   spin_lock_irqsave(&mempool_lock, flags);
-  for (int i = 0; i < mempool_num; i++) {
-    if (!mempool_entries[i].mapped_num || mempool_entries[i].pool_id != pool_id) continue;
-    list_for_each_entry(entry, &mempool_entries[i].mapped_pid_head, list) {
-      if (entry->pid == pid) {
-        file = entry->grant;
-        entry->grant = NULL;
-        break;
-      }
-    }
-    break;
+  if (mempool_entry->memf) {
+    fput(memf);
+    ret = -EEXIST;
+  } else {
+    mempool_entry->memf = memf;
   }
   spin_unlock_irqrestore(&mempool_lock, flags);
-  return file;
+
+  return ret;
 }
 
-int reference_memory(
-  struct mempool_entry * mempool_entry, const pid_t pid, struct file * file)
+int reference_memory(struct mempool_entry * mempool_entry, const pid_t pid, struct file ** memf)
 {
   struct mapped_pid_entry * new_entry;
   struct mapped_pid_entry * entry;
@@ -191,6 +183,14 @@ int reference_memory(
   new_entry->pid = pid;
 
   spin_lock_irqsave(&mempool_lock, flags);
+
+  if (!mempool_entry->memf) {
+    // The writable process did not register a memory file (implementation error).
+    spin_unlock_irqrestore(&mempool_lock, flags);
+    kfree(new_entry);
+    return -ENOENT;
+  }
+
   list_for_each_entry(entry, &mempool_entry->mapped_pid_head, list)
   {
     if (entry->pid == pid) {
@@ -199,9 +199,11 @@ int reference_memory(
       return -EEXIST;
     }
   }
-  new_entry->grant = file ? get_file(file) : NULL;
+
   list_add(&new_entry->list, &mempool_entry->mapped_pid_head);
   mempool_entry->mapped_num++;
+  *memf = mempool_entry->memf;
+
   spin_unlock_irqrestore(&mempool_lock, flags);
 
   return 0;
@@ -215,15 +217,24 @@ void free_memory(const pid_t pid)
 
   spin_lock_irqsave(&mempool_lock, flags);
   for (int i = 0; i < mempool_num; i++) {
+    struct file * memf = NULL;
+
     list_for_each_entry_safe(entry, tmp, &mempool_entries[i].mapped_pid_head, list)
     {
       if (entry->pid == pid) {
         list_del(&entry->list);
-        if (entry->grant) fput(entry->grant);
         kfree(entry);
         mempool_entries[i].mapped_num--;
+        if (mempool_entries[i].mapped_num == 0) {
+          memf = mempool_entries[i].memf;
+          mempool_entries[i].memf = NULL;
+        }
         break;
       }
+    }
+
+    if (memf) {
+      fput(memf);
     }
   }
   spin_unlock_irqrestore(&mempool_lock, flags);
@@ -237,13 +248,20 @@ void exit_memory_allocator(void)
 
   spin_lock_irqsave(&mempool_lock, flags);
   for (int i = 0; i < mempool_num; i++) {
+    struct file * memf;
+
     list_for_each_entry_safe(entry, tmp, &mempool_entries[i].mapped_pid_head, list)
     {
       list_del(&entry->list);
-      if (entry->grant) fput(entry->grant);
       kfree(entry);
     }
     mempool_entries[i].mapped_num = 0;
+    memf = mempool_entries[i].memf;
+    mempool_entries[i].memf = NULL;
+
+    if (memf) {
+      fput(memf);
+    }
   }
   spin_unlock_irqrestore(&mempool_lock, flags);
 }

@@ -6,15 +6,18 @@
 
 #include <linux/device.h>
 #include <linux/eventfd.h>
+#include <linux/fdtable.h>
+#include <linux/file.h>
 #include <linux/fs.h>
 #include <linux/hashtable.h>
 #include <linux/kernel.h>
 #include <linux/kthread.h>
 #include <linux/mm.h>  // kvzalloc, kvfree
 #include <linux/module.h>
-#include <linux/mount.h>
 #include <linux/rwsem.h>
+#include <linux/shmem_fs.h>
 #include <linux/slab.h>  // kmalloc, kfree
+#include <linux/swait.h>
 #include <linux/tracepoint.h>
 #include <linux/version.h>
 
@@ -82,18 +85,8 @@ static inline void agnocast_eventfd_put(struct eventfd_ctx * ctx)
 struct process_info
 {
   atomic_t exiting;
-  // The RCU hash node may still be visible after moving to the pending list.
-  struct list_head pending;
-  u64 pool_id;
-  bool unnamed;
-  struct file * pool_file;
-  unsigned int ipc_inum;
-#ifndef KUNIT_BUILD
-  struct vfsmount * ipc_mount;
-#endif
   enum process_role role;
   pid_t global_pid;
-  pid_t local_pid;
   struct mempool_entry * mempool_entry;
   const struct ipc_namespace * ipc_ns;
   // The process's ROS_DOMAIN_ID (0 if unset), fixed for the process's lifetime.
@@ -104,24 +97,6 @@ struct process_info
 };
 
 extern DECLARE_HASHTABLE(proc_info_htable, PROC_INFO_HASH_BITS);
-
-// Protected by global_htables_rwsem. Reserve a cleanup slot at registration
-// so exit never has to allocate or discard an unacknowledged generation.
-extern struct list_head pending_pools;
-extern unsigned int pool_records;
-void retire_pool(struct process_info * entry);
-
-static inline bool same_pool_namespace(
-  const struct process_info * entry, const struct ipc_namespace * ipc_ns)
-{
-#ifdef KUNIT_BUILD
-  return entry->ipc_ns == ipc_ns;
-#else
-  if (entry->unnamed)
-    return entry->ipc_ns == ipc_ns && entry->ipc_inum == ipc_ns->ns.inum;
-  return entry->ipc_mount == ipc_ns->mq_mnt;
-#endif
-}
 
 struct publisher_info
 {
@@ -336,22 +311,24 @@ void agnocast_rebuild_notify_lists(struct topic_wrapper * wrapper);
 
 long agnocast_ioctl(struct file * file, unsigned int cmd, unsigned long arg);
 
-// The ring holds PID hints only. A full ring requests a scan of the
-// authoritative exit marks, including discovery agents.
-extern spinlock_t pid_queue_lock;
-extern pid_t exit_pid_queue[EXIT_QUEUE_SIZE];
-extern uint32_t queue_head;
-extern uint32_t queue_tail;
-
-// For controlling the kernel thread
-extern struct task_struct * worker_task;
-extern struct wait_queue_head worker_wait;
-extern int has_new_pid;
+// The ring holds PID hints. On overflow the worker scans marked records.
 extern bool rescan_exits;
 bool agnocast_mark_exiting(pid_t pid);
 void agnocast_drain_marked(pid_t pid);
 void agnocast_drain_marked_locked(pid_t pid);
 void agnocast_rescan_exits(void);
+// pid_queue_lock is a raw_spinlock_t and worker_wait an swait queue because
+// agnocast_enqueue_exit_pid() runs in tracepoint context, where sleeping locks are forbidden on
+// PREEMPT_RT (spinlock_t, including the one embedded in wait_queue_head, becomes a sleeping
+// rt_mutex there).
+extern raw_spinlock_t pid_queue_lock;
+extern pid_t exit_pid_queue[EXIT_QUEUE_SIZE];
+extern uint32_t queue_head;
+extern uint32_t queue_tail;
+
+extern struct task_struct * worker_task;
+extern struct swait_queue_head worker_wait;
+extern int has_new_pid;
 
 extern struct tracepoint * tp_sched_process_exit;
 
