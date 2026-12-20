@@ -1,22 +1,28 @@
 # rmw_agnocast
 
-> **Pilot 4 development branch.** See [reconstruction and guest tests](PILOT4.md).
-> The Pilot 3 installation and compatibility instructions apply only to the tagged release.
-> Do not use the Pilot 3 driver with this checkout.
+> [Pilot 4](PILOT4.md) requires the matching **2.4.1+rmw.2** driver.
+> Stock 2.4.1 and Pilot 3 drivers are incompatible despite the common protocol number.
 
 Run ordinary ROS 2 Lyrical nodes in separate processes on one Linux host
 using Agnocast shared memory. Select `RMW_IMPLEMENTATION=rmw_agnocast`
 after installing the host runtime and building against the overlay. Local
 topics use shared memory by default. The middleware has no DDS fallback.
 
-**Pilot 3 is an independent, AI-assisted research implementation for
+**Pilot 4 is an independent, AI-assisted research implementation for
 evaluation on a test machine.** It has not had a production design review
 or safety qualification. It is unaffiliated with the upstream ROS and
 Autoware projects.
 
-## Try the tagged Pilot 3 release
+## Try Pilot 4
 
-[Clone the standalone tag](PILOT.md#pilot-3-evaluation-notes) to try the bundled examples without Autoware.
+Use a disposable Linux guest. The tag contains only the standalone workspace.
+
+```bash
+git clone --depth 1 --branch v0.1.0-pilot.4 https://github.com/paulsohn/autoware.git "$HOME/rmw_agnocast"
+cd "$HOME/rmw_agnocast"
+git describe --tags --exact-match
+```
+
 Start with a pair of C++ nodes that already communicate over Cyclone DDS.
 The [tutorial](TUTORIAL.md) walks through the included talker and listener,
 a service call, recording and rollback. You need an amd64 Linux test host
@@ -41,15 +47,15 @@ when a loan or an optional read-only Buffer view can avoid one.
 
 ## Evaluation and limits
 
-A fresh Lyrical build passed all 31 middleware tests, four gateway tests
-and the [15-minute rehearsal](PILOT.md#standalone-rehearsal). The continuous
-subscriber verified all 17,871 messages on one laptop.
+The [Pilot 4 qualification record](PILOT4.md) covers both clients, their
+shared driver, the eight-hour guest run and the limits of the native timing
+comparison. The [experiment archive](https://github.com/paulsohn/autoware/tree/experiment/rosidl-buffer-clean/experiments/rmw-agnocast/pilot4) contains the timing scripts and compact results.
 
 - [Pilot 3 evidence and limitations](PILOT.md) covers deployment assumptions,
   latency tradeoffs, failed runs and the scope of testing.
 - [RMW tests](src/rmw_agnocast/test/README.md) and the
   [standalone rehearsal](qualification/README.md) exercise a local install
-  without Autoware. [Driver lifecycle tests](DEPLOYMENT_TESTS.md) cover
+  without Autoware. [Pilot 3 lifecycle tests](DEPLOYMENT_TESTS.md) covered
   packaging and recovery in a guest.
 - [Topic gateway](TUTORIAL.md#7-record-the-native-talker-from-a-cyclone-peer)
   connects selected topics to Cyclone DDS or Zenoh. A network peer cannot
@@ -66,7 +72,7 @@ executor, warmup, missing messages and what each timestamp measures.
 |---|---|
 | `src/rcl` | Patched [ros2/rcl Lyrical 10.4.6](https://github.com/ros2/rcl/tree/3266126f461b1f6774769d632f75248b4cd50179/rcl). A per-node lock protects type registrations and type-description responses. |
 | `src/rclcpp` | Patched rclcpp package from [ros2/rclcpp 32.0.3](https://github.com/ros2/rclcpp/tree/9a1e199abeea7ac07363d5c890bdf9078d2d3b3d/rclcpp), including shared ownership for retained subscription loans. |
-| `agnocast_heaphook/`, `agnocast_kmod/` | Host runtime sources from [AWF Agnocast 2.4.1](https://github.com/autowarefoundation/agnocast/tree/a6034b52ef9ce798a668fbafba9ce15e46436846). The kernel module includes local patches for publisher history reclamation. Both host components sit outside the colcon overlay. |
+| `agnocast_heaphook/`, `agnocast_kmod/` | Host runtime sources from [AWF Agnocast 2.4.1](https://github.com/autowarefoundation/agnocast/tree/a6034b52ef9ce798a668fbafba9ce15e46436846). The kernel module includes the #1663 memfd changes and local fixes. Both host components sit outside the colcon overlay. |
 | `src/agnocast_transport` | Shared transport and heap hook entry point derived from AWF Agnocast 2.4.1 and the memfd work in #1663. |
 | `src/agnocastlib` | Native C++ client, executors and bridge. Native discovery, CLI tools and components are sibling packages. |
 | `src/agnocast_buffer` | Optional read-only access to shared ROS Buffer payloads for C++ subscribers. |
