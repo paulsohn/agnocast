@@ -124,7 +124,7 @@ def run(probe, case, library_dir):
             check(start(case))
         elif case in ("dispatcher", "context_lifecycle"):
             check(start())
-        elif case in ("topics", "best_available"):
+        elif case in ("topics", "best_available") or case.startswith("admission_"):
             check(start(case))
         elif case in ("graph_api", "deadline", "buffer_roundtrip"):
             if case == "buffer_roundtrip":
