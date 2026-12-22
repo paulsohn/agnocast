@@ -207,6 +207,10 @@ struct Reader : Endpoint
   // Protected by context->mutex, like the queue. A failed receiver must wake waiters.
   std::exception_ptr failure;
   std::deque<QueuedSample> pending;
+  // A take may leave this earlier than the actual minimum, never later.
+  int64_t earliest_expiry{};
+  /// Reclaim expired slots before rejecting or displacing a live sample.
+  void reclaim_expired();
   std::shared_ptr<Event> admission_loss;
   Filter filter;
   std::recursive_mutex callback_mutex;

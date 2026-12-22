@@ -2,6 +2,8 @@
 
 #include <agnocast_buffer/agnocast_buffer.hpp>
 
+#include <algorithm>
+
 namespace rmw_agnocast::endpoints
 {
 Reader::Reader(
@@ -50,6 +52,24 @@ Reader::Reader(
   if (!direct) transport.start();
 }
 
+void Reader::reclaim_expired()
+{
+  const auto now = monotonic_ns();
+  if (now < earliest_expiry) return;
+
+  // Publishers can offer different lifespans. Admission order therefore
+  // does not imply expiry order. Preserve the order of all survivors.
+  earliest_expiry = 0;
+  auto expired = [&](const QueuedSample & sample) {
+    const auto expiry = sample.header.expiry;
+    if (!expiry) return false;
+    if (expiry <= now) return true;
+    if (!earliest_expiry || expiry < earliest_expiry) earliest_expiry = expiry;
+    return false;
+  };
+  pending.erase(std::remove_if(pending.begin(), pending.end(), expired), pending.end());
+}
+
 void Reader::admit(Loan sample)
 {
   bool rejected = false;
@@ -62,6 +82,8 @@ void Reader::admit(Loan sample)
     if (header.expiry && monotonic_ns() >= header.expiry) return;
     if (filter.matches && !filter.matches(sample.get())) return;
     if (deadline) deadline->sample();
+    const auto limit = admission_loss ? history_limit : qos.depth;
+    if (earliest_expiry && pending.size() >= limit) reclaim_expired();
     if (admission_loss && ready() && pending.size() >= history_limit) {
       ++admission_loss->added;
       ++admission_loss->total;
@@ -70,6 +92,9 @@ void Reader::admit(Loan sample)
     } else {
       if (!admission_loss && pending.size() == qos.depth) pending.pop_front();
       pending.push_back({std::move(sample), header, system_ns(), ++sequence});
+      if (header.expiry && (!earliest_expiry || header.expiry < earliest_expiry)) {
+        earliest_expiry = header.expiry;
+      }
     }
   }
   if (direct && !rejected && !deadline) {
