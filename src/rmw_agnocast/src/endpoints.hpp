@@ -115,7 +115,14 @@ struct Writer : Endpoint
   std::mutex send_mutex;
   uint64_t sequence{};
   rmw_publisher_t handle{};
-  std::mutex mutex;
+
+  /// Hand out one staged or fixed-layout message after registering its owner.
+  rmw_ret_t borrow_for_application(void ** message);
+  /// Consume a registered application loan once, on any completing thread.
+  rmw_ret_t finish_application_loan(void * message, bool publish);
+
+private:
+  std::mutex loan_mutex;
   // Only fixed layouts can live in the pool while application code runs on arbitrary threads.
   bool fixed_loan{};
   std::map<void *, agnocast::ipc_shared_ptr<void>> borrowed;
@@ -133,6 +140,10 @@ struct Writer : Endpoint
       static_cast<char *>(msg) + *buffer_offset);
   }
 
+  /// Process a detached local loan without holding the map lock across backend code.
+  rmw_ret_t finish_local(std::unique_ptr<LocalPublisherLoan> loan, bool publish);
+
+public:
   /// Allocate and initialize a native loan suitable for the writer's message representation.
   agnocast::ipc_shared_ptr<void> borrow();
   /// Publish serialized message bytes in a native shared-memory loan.
