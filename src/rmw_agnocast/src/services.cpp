@@ -19,22 +19,38 @@ using namespace rmw_agnocast;
 using endpoints::RpcFrame;
 constexpr size_t payload_offset = sizeof(RpcFrame) + sizeof(endpoints::SampleHeader);
 
+/// Private RPC routes use the same retirement protocol as public endpoints.
+struct RetireRoute
+{
+  const rmw_node_t * node{};
+  void operator()(rmw_publisher_t * publisher) const noexcept
+  {
+    (void)rmw_destroy_publisher(const_cast<rmw_node_t *>(node), publisher);
+  }
+  void operator()(rmw_subscription_t * subscription) const noexcept
+  {
+    (void)rmw_destroy_subscription(const_cast<rmw_node_t *>(node), subscription);
+  }
+};
+using RouteReader = std::unique_ptr<rmw_subscription_t, RetireRoute>;
+using RouteWriter = std::unique_ptr<rmw_publisher_t, RetireRoute>;
+
 /// Create a private writer without advertising a ROS topic.
-rmw_publisher_t * rpc_writer(
+RouteWriter rpc_writer(
   const rmw_node_t * node, const char * name, const rmw_qos_profile_t & qos)
 {
   auto * writer = new endpoints::Writer(
     node, nullptr, name, qos, rmw_get_default_publisher_options(), true);
-  return &writer->handle;
+  return {&writer->handle, RetireRoute{node}};
 }
 
 /// Create a private reader for the corresponding request or reply route.
-rmw_subscription_t * rpc_reader(
+RouteReader rpc_reader(
   const rmw_node_t * node, const char * name, const rmw_qos_profile_t & qos)
 {
   auto * reader = new endpoints::Reader(
     node, nullptr, name, qos, rmw_get_default_subscription_options(), true);
-  return &reader->handle;
+  return {&reader->handle, RetireRoute{node}};
 }
 
 
@@ -81,15 +97,18 @@ struct Rpc
   const rmw_node_t * node;
   std::string name, path;
   Lease lease;
-  std::unique_ptr<ServiceHeartbeat> heartbeat;
   const rosidl_service_type_support_t * ts;
   rmw_qos_profile_t qos;
-  rmw_subscription_t * reader{};
-  rmw_publisher_t * writer{};
   rmw_gid_t gid{};
   std::atomic<int64_t> next{1};
   std::mutex mutex;
-  std::map<std::string, rmw_publisher_t *> replies;
+  // Destruction stops renewal, retires incoming callbacks, then drops writers
+  // before the lease disappears. Partial construction follows the same order.
+  std::map<std::string, RouteWriter> replies;
+  RouteWriter writer;
+  RouteReader reader;
+  std::unique_ptr<ServiceHeartbeat> heartbeat;
+
   /// Set up native request and response routing for a client or service.
   Rpc(
     const rmw_node_t * n, const char * service, const rosidl_service_type_support_t * support,
@@ -121,14 +140,23 @@ struct Rpc
               std::to_string(qos.durability);
     }
   }
-  /// Release the internal endpoints owned by this RPC handle.
-  ~Rpc()
+  /// Called under mutex through send. A new client is an opportunity to
+  /// drop routes with no reader. A failed insertion retires the new writer.
+  rmw_publisher_t * reply_writer(const rmw_request_id_t & request)
   {
-    heartbeat.reset();
-    auto n = const_cast<rmw_node_t *>(node);
-    if (reader) (void)rmw_destroy_subscription(n, reader);
-    if (writer) (void)rmw_destroy_publisher(n, writer);
-    for (auto & reply : replies) (void)rmw_destroy_publisher(n, reply.second);
+    auto key = hex(request.writer_guid, sizeof(request.writer_guid));
+    auto found = replies.find(key);
+    if (found != replies.end()) return found->second.get();
+    for (auto it = replies.begin(); it != replies.end();) {
+      size_t matched;
+      if (rmw_publisher_count_matched_subscriptions(it->second.get(), &matched) == RMW_RET_OK &&
+          !matched)
+        it = replies.erase(it);
+      else
+        ++it;
+    }
+    auto route = rpc_writer(node, (path + "/c" + key).c_str(), qos);
+    return replies.emplace(std::move(key), std::move(route)).first->second.get();
   }
 };
 /// Create an RPC endpoint pair and its public client or service handle.
@@ -150,14 +178,15 @@ Handle * create(
     auto ep = std::make_unique<Rpc>(n, name, ts, *qos);
     if constexpr (std::is_same_v<Handle, rmw_client_t>) {
       ep->writer = rpc_writer(n, (ep->path + "/request").c_str(), ep->qos);
-      if (rmw_get_gid_for_publisher(ep->writer, &ep->gid) != RMW_RET_OK) return nullptr;
+      if (rmw_get_gid_for_publisher(ep->writer.get(), &ep->gid) != RMW_RET_OK) return nullptr;
       ep->reader =
         rpc_reader(n, (ep->path + "/c" + hex(ep->gid.data, sizeof(ep->gid.data))).c_str(), ep->qos);
     } else
       ep->reader = rpc_reader(n, (ep->path + "/request").c_str(), ep->qos);
     const auto * desc = ts->get_type_description_func(ts);
     rmw_qos_profile_t actual{};
-    if (!desc || rmw_subscription_get_actual_qos(ep->reader, &actual) != RMW_RET_OK) return nullptr;
+    if (!desc || rmw_subscription_get_actual_qos(ep->reader.get(), &actual) != RMW_RET_OK)
+      return nullptr;
     ep->qos = actual;  // Also used to construct each per-client response writer.
     ep->lease.announce(
       n, std::is_same_v<Handle, rmw_client_t> ? 'C' : 'V', name,
@@ -310,7 +339,7 @@ rmw_ret_t rmw_send_request(const rmw_client_t * h, const void * msg, int64_t * s
   rmw_request_id_t id{};
   std::memcpy(id.writer_guid, ep->gid.data, sizeof(id.writer_guid));
   id.sequence_number = ep->next++;
-  auto ret = send(ep->writer, ep->ts->request_typesupport, id, msg);
+  auto ret = send(ep->writer.get(), ep->ts->request_typesupport, id, msg);
   if (ret == RMW_RET_OK) *seq = id.sequence_number;
   return ret;
 }
@@ -322,28 +351,7 @@ rmw_ret_t rmw_send_response(const rmw_service_t * h, rmw_request_id_t * id, void
   if (!ep || !msg || !id) return RMW_RET_INVALID_ARGUMENT;
   try {
     std::lock_guard lock(ep->mutex);
-    auto key = hex(id->writer_guid, sizeof(id->writer_guid));
-    auto it = ep->replies.find(key);
-    if (it == ep->replies.end()) {
-      for (auto old = ep->replies.begin(); old != ep->replies.end();) {
-        size_t matched;
-        if (
-          rmw_publisher_count_matched_subscriptions(old->second, &matched) == RMW_RET_OK &&
-          !matched) {
-          (void)rmw_destroy_publisher(const_cast<rmw_node_t *>(ep->node), old->second);
-          old = ep->replies.erase(old);
-        } else
-          ++old;
-      }
-      it = ep->replies.emplace(key, nullptr).first;
-      try {
-        it->second = rpc_writer(ep->node, (ep->path + "/c" + key).c_str(), ep->qos);
-      } catch (...) {
-        ep->replies.erase(it);
-        throw;
-      }
-    }
-    return send(it->second, ep->ts->response_typesupport, *id, msg);
+    return send(ep->reply_writer(*id), ep->ts->response_typesupport, *id, msg);
   } catch (const std::exception & e) {
     RMW_SET_ERROR_MSG(e.what());
     return RMW_RET_ERROR;
@@ -358,7 +366,7 @@ rmw_ret_t rmw_service_server_is_available(
   if (auto ret = check_initialized_handle(n); ret != RMW_RET_OK) return ret;
   if (!ep || ep->node != n || !available) return RMW_RET_INVALID_ARGUMENT;
   size_t matched;
-  auto ret = rmw_publisher_count_matched_subscriptions(ep->writer, &matched);
+  auto ret = rmw_publisher_count_matched_subscriptions(ep->writer.get(), &matched);
   if (ret != RMW_RET_OK) return ret;
   *available = matched > 0;
   if (*available && deadline_ns(ep->qos.liveliness_lease_duration) != INT64_MAX)
@@ -379,7 +387,7 @@ rmw_ret_t rmw_client_request_publisher_get_actual_qos(const rmw_client_t * h, rm
 {
   if (auto ret = check_initialized_handle(h); ret != RMW_RET_OK) return ret;
   auto ep = static_cast<Rpc *>(h->data);
-  return ep ? rmw_publisher_get_actual_qos(ep->writer, q) : RMW_RET_INVALID_ARGUMENT;
+  return ep ? rmw_publisher_get_actual_qos(ep->writer.get(), q) : RMW_RET_INVALID_ARGUMENT;
 }
 /// Retrieve the actual qos settings of the client's response subscription.
 rmw_ret_t rmw_client_response_subscription_get_actual_qos(
@@ -387,7 +395,7 @@ rmw_ret_t rmw_client_response_subscription_get_actual_qos(
 {
   if (auto ret = check_initialized_handle(h); ret != RMW_RET_OK) return ret;
   auto ep = static_cast<Rpc *>(h->data);
-  return ep ? rmw_subscription_get_actual_qos(ep->reader, q) : RMW_RET_INVALID_ARGUMENT;
+  return ep ? rmw_subscription_get_actual_qos(ep->reader.get(), q) : RMW_RET_INVALID_ARGUMENT;
 }
 /// Retrieve the actual qos settings of the service's request subscription.
 rmw_ret_t rmw_service_request_subscription_get_actual_qos(
@@ -395,7 +403,7 @@ rmw_ret_t rmw_service_request_subscription_get_actual_qos(
 {
   if (auto ret = check_initialized_handle(h); ret != RMW_RET_OK) return ret;
   auto ep = static_cast<Rpc *>(h->data);
-  return ep ? rmw_subscription_get_actual_qos(ep->reader, q) : RMW_RET_INVALID_ARGUMENT;
+  return ep ? rmw_subscription_get_actual_qos(ep->reader.get(), q) : RMW_RET_INVALID_ARGUMENT;
 }
 /// Retrieve the actual qos settings of the service's response publisher.
 rmw_ret_t rmw_service_response_publisher_get_actual_qos(
@@ -413,7 +421,7 @@ rmw_ret_t rmw_client_set_on_new_response_callback(
 {
   if (auto ret = check_initialized_handle(h); ret != RMW_RET_OK) return ret;
   auto ep = static_cast<Rpc *>(h->data);
-  return ep ? rmw_subscription_set_on_new_message_callback(ep->reader, callback, data)
+  return ep ? rmw_subscription_set_on_new_message_callback(ep->reader.get(), callback, data)
             : RMW_RET_INVALID_ARGUMENT;
 }
 /// Set the on new request callback function for the service.
@@ -422,6 +430,6 @@ rmw_ret_t rmw_service_set_on_new_request_callback(
 {
   if (auto ret = check_initialized_handle(h); ret != RMW_RET_OK) return ret;
   auto ep = static_cast<Rpc *>(h->data);
-  return ep ? rmw_subscription_set_on_new_message_callback(ep->reader, callback, data)
+  return ep ? rmw_subscription_set_on_new_message_callback(ep->reader.get(), callback, data)
             : RMW_RET_INVALID_ARGUMENT;
 }

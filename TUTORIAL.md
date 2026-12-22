@@ -568,6 +568,14 @@ Ordinary topic endpoints support automatic liveliness with a default or infinite
 
 Five low-level calls return `RMW_RET_UNSUPPORTED` in both this middleware and the Lyrical Cyclone DDS build used for the rehearsal. They are the DynamicData calls `rmw_take_dynamic_message`, `rmw_take_dynamic_message_with_info` and `rmw_serialization_support_init`, and the publisher preallocation calls `rmw_init_publisher_allocation` and `rmw_fini_publisher_allocation`. Ordinary typed subscriptions, serialized rosbag2 recording, and gateway discovery using installed message types work independently of these calls.
 
+Some calls depend on endpoint capabilities. Check loan availability on
+each endpoint. Subscription preallocation requires fixed-size fields
+and C++ introspection. A maximum serialized size requires a generated
+codec with a finite bound. Content filters require a typed wire format.
+Reliable publishers have no per-reader acknowledgment, so waiting for
+all acknowledgments returns `RMW_RET_UNSUPPORTED`. Best-effort publishers
+return immediately. Use an application reply when completion matters.
+
 #### Shutting down with work in flight
 
 Keep the service alive while clients still need their replies. Sending a reply
