@@ -13,6 +13,8 @@ ctest --test-dir build/rmw_agnocast -L driverless --no-tests=error --output-on-f
 
 The options test deep-copies a peer list, security path and enclave,
 fails each allocation in turn and retries with the same destination.
+The unsupported test verifies the five unconditional stubs and their error
+messages without loading a DynamicData provider.
 
 ## Integrated scenarios
 Use a Lyrical workspace with the patched rcl and rclcpp, agnocast_buffer and the matching agnocast_transport.
@@ -49,6 +51,11 @@ waits for real samples to expire. The lease test stops, resumes and kills
 its own server. The deadline test counts C++ allocations inside its own
 executable. The reader failure probe uses private reader state to inject
 exceptions without adding fault switches to the middleware.
+
+The `graph_churn` observer verifies complete endpoint snapshots during 20
+cycles of node creation and destruction. The `late_reply` client removes
+a pending request and exits. A new client reuses its sequence number and
+must receive its own response even when the old response is sent first.
 
 The `topic_handoff` test moves fixed-size and String publisher loans to
 a worker for publication and cancellation. A separate process checks the

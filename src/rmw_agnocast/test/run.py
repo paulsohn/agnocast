@@ -93,6 +93,8 @@ def run(probe, case, library_dir):
             check(reader)
             if case in ("topic_domain", "topic_long"):
                 check(isolated)
+        elif case == "late_reply":
+            check(start("late", name))
         elif case == "concurrent_clients":
             server = start("server", name)
             first = start("first", name)
@@ -126,7 +128,7 @@ def run(probe, case, library_dir):
             check(start())
         elif case in ("topics", "best_available") or case.startswith("admission_"):
             check(start(case))
-        elif case in ("graph_api", "deadline", "buffer_roundtrip"):
+        elif case in ("graph_api", "graph_churn", "deadline", "buffer_roundtrip"):
             if case == "buffer_roundtrip":
                 env["ROS_DISABLE_LOANED_MESSAGES"] = "0"
                 env["RMW_AGNOCAST_TRANSIENT_HISTORY_LIMIT"] = "1"
