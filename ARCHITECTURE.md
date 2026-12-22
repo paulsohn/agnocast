@@ -175,7 +175,7 @@ A grace period cannot cover an arbitrarily delayed client or server exit.
 
 ## Discovery and recovery
 
-The [local graph](src/rmw_agnocast/src/graph.cpp) uses locked records under
+The [local graph](src/rmw_agnocast/src/graph_registry.cpp) uses locked records under
 `/dev/shm`, a cache and filesystem notifications. ROS tools query these
 records. The driver separately manages actual transport registrations.
 During churn a graph observation alone cannot prove sample delivery.

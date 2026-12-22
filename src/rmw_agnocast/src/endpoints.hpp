@@ -21,9 +21,6 @@ namespace endpoints __attribute__((visibility("hidden")))
 {
 using rosidl_typesupport_introspection_cpp::MessageMembers;
 
-/// Replace default QoS policy values with the native endpoint settings.
-void resolve_defaults(rmw_qos_profile_t & qos);
-
 /// Cross-process data contains only vectors. Never send a Buffer vtable or shared_ptr.
 struct BufferFrame
 {

@@ -29,6 +29,8 @@ add_library(${PROJECT_NAME} SHARED
   src/filter.cpp
   src/events.cpp
   src/graph.cpp
+  src/graph_registry.cpp
+  src/qos.cpp
   src/services.cpp
   src/serialization.cpp
   src/unsupported.cpp

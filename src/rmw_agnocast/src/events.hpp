@@ -1,5 +1,6 @@
 #pragma once
 #include "rmw_agnocast.hpp"
+#include "qos.hpp"
 
 #include <rmw/events_statuses/events_statuses.h>
 
@@ -38,12 +39,6 @@ struct Event
   /// Compare the peer snapshot with the previous set and update event status.
   void update(const std::vector<Peer> &, std::chrono::steady_clock::time_point snapshot_start);
 };
-/// Convert a QoS duration to nanoseconds, treating zero as an unbounded deadline.
-inline int64_t deadline_ns(rmw_time_t time)
-{
-  auto ns = rmw_time_total_nsec(time);
-  return ns ? ns : INT64_MAX;
-}
 /// Identify offered and requested deadline-missed events.
 bool deadline_event(rmw_event_type_t kind);
 struct Deadline

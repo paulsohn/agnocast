@@ -37,17 +37,7 @@ void Event::update(
       continue;
     auto & offer = publisher ? qos : r.qos;
     auto & request = publisher ? r.qos : qos;
-    auto reason = RMW_QOS_POLICY_INVALID;
-    if (
-      offer.reliability == RMW_QOS_POLICY_RELIABILITY_BEST_EFFORT &&
-      request.reliability == RMW_QOS_POLICY_RELIABILITY_RELIABLE)
-      reason = RMW_QOS_POLICY_RELIABILITY;
-    if (
-      offer.durability == RMW_QOS_POLICY_DURABILITY_VOLATILE &&
-      request.durability == RMW_QOS_POLICY_DURABILITY_TRANSIENT_LOCAL)
-      reason = RMW_QOS_POLICY_DURABILITY;
-    if (deadline_ns(offer.deadline) > deadline_ns(request.deadline))
-      reason = RMW_QOS_POLICY_DEADLINE;
+    const auto reason = topic_mismatch(offer, request).policy();
     if (kind == RMW_EVENT_REQUESTED_DEADLINE_MISSED) {
       if (type == r.type && reason == RMW_QOS_POLICY_INVALID) return;
       continue;

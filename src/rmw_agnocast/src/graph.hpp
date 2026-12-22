@@ -7,10 +7,18 @@
 
 namespace rmw_agnocast
 {
-struct Lease
+class Lease
 {
   int fd = -1;
   std::string path;
+
+public:
+  Lease() = default;
+  Lease(const Lease &) = delete;
+  Lease & operator=(const Lease &) = delete;
+  /// Borrow the descriptor until the service heartbeat stops.
+  int descriptor() const { return fd; }
+
   /// Register this entity in the domain's graph directory and hold its lease open.
   void announce(
     const rmw_node_t * node, char kind, const std::string & name = {},

@@ -103,7 +103,7 @@ struct Rpc
     auto hash = ts->get_type_hash_func(ts);
     if (!hash || !hash->version) throw std::runtime_error("service type has no hash");
     if (name.empty()) throw std::invalid_argument("empty service name");
-    endpoints::resolve_defaults(qos);
+    resolve_defaults(qos);
     if (rmw_time_equal(qos.deadline, RMW_QOS_DEADLINE_BEST_AVAILABLE))
       qos.deadline = rmw_qos_profile_services_default.deadline;
     if (
@@ -167,7 +167,7 @@ Handle * create(
       auto ns = deadline_ns(actual.liveliness_lease_duration);
       if (ns != INT64_MAX)
         ep->heartbeat =
-          std::make_unique<ServiceHeartbeat>(ep->lease.fd, std::chrono::nanoseconds(ns));
+          std::make_unique<ServiceHeartbeat>(ep->lease.descriptor(), std::chrono::nanoseconds(ns));
     }
     auto handle = new Handle{id, ep.get(), ep->name.c_str()};
     ep.release();

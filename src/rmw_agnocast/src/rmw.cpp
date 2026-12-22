@@ -148,64 +148,6 @@ rmw_ret_t rmw_subscription_count_matched_publishers(const rmw_subscription_t * s
   return RMW_RET_OK;
 }
 
-/// Compare the offered and requested QoS and explain any policy mismatch.
-rmw_ret_t rmw_qos_profile_check_compatible(
-  rmw_qos_profile_t publisher, rmw_qos_profile_t subscription,
-  rmw_qos_compatibility_type_t * compatibility, char * reason, size_t reason_size)
-{
-  if (!compatibility || (!reason && reason_size)) {
-    RMW_SET_ERROR_MSG("invalid QoS compatibility output");
-    return RMW_RET_INVALID_ARGUMENT;
-  }
-  resolve_defaults(publisher);
-  resolve_defaults(subscription);
-  const bool mismatch = publisher.reliability == RMW_QOS_POLICY_RELIABILITY_BEST_EFFORT &&
-                        subscription.reliability == RMW_QOS_POLICY_RELIABILITY_RELIABLE;
-  *compatibility = RMW_QOS_COMPATIBILITY_OK;
-  if (reason_size) reason[0] = '\0';
-  size_t used = 0;
-  auto report =
-    [&](const char * error, rmw_qos_compatibility_type_t severity = RMW_QOS_COMPATIBILITY_ERROR) {
-      if (*compatibility != RMW_QOS_COMPATIBILITY_ERROR) *compatibility = severity;
-      if (used < reason_size) {
-        const auto n =
-          std::snprintf(reason + used, reason_size - used, "%s%s", used ? "; " : "", error);
-        if (n > 0) used += static_cast<size_t>(n);
-      }
-    };
-  auto concrete_kind = [](auto value) {
-    return value == RMW_QOS_POLICY_LIVELINESS_AUTOMATIC ||
-           value == RMW_QOS_POLICY_LIVELINESS_MANUAL_BY_TOPIC;
-  };
-  for (const auto & profile : {publisher, subscription}) {
-    if (
-      !concrete_kind(profile.liveliness) ||
-      (profile.reliability != RMW_QOS_POLICY_RELIABILITY_RELIABLE &&
-       profile.reliability != RMW_QOS_POLICY_RELIABILITY_BEST_EFFORT) ||
-      (profile.durability != RMW_QOS_POLICY_DURABILITY_VOLATILE &&
-       profile.durability != RMW_QOS_POLICY_DURABILITY_TRANSIENT_LOCAL)) {
-      report("endpoint policy is unresolved", RMW_QOS_COMPATIBILITY_WARNING);
-      break;
-    }
-  }
-  if (
-    concrete_kind(publisher.liveliness) && concrete_kind(subscription.liveliness) &&
-    publisher.liveliness < subscription.liveliness)
-    report("offered liveliness kind cannot satisfy the request");
-  if (
-    deadline_ns(publisher.liveliness_lease_duration) >
-    deadline_ns(subscription.liveliness_lease_duration))
-    report("offered liveliness lease exceeds requested lease");
-  if (deadline_ns(publisher.deadline) > deadline_ns(subscription.deadline))
-    report("offered deadline exceeds requested deadline");
-  if (mismatch) report("best-effort publisher cannot satisfy reliable subscription");
-  if (
-    publisher.durability == RMW_QOS_POLICY_DURABILITY_VOLATILE &&
-    subscription.durability == RMW_QOS_POLICY_DURABILITY_TRANSIENT_LOCAL)
-    report("volatile publisher cannot satisfy transient-local subscription");
-  return RMW_RET_OK;
-}
-
 /// Set the on new message callback function for the subscription.
 rmw_ret_t rmw_subscription_set_on_new_message_callback(
   rmw_subscription_t * sub, rmw_event_callback_t callback, const void * data)

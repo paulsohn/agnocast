@@ -138,38 +138,6 @@ bool has_inline_storage(const MessageMembers & members)
 
 }  // namespace
 
-void resolve_defaults(rmw_qos_profile_t & qos)
-{
-  if (qos.history == RMW_QOS_POLICY_HISTORY_SYSTEM_DEFAULT) {
-    qos.history = RMW_QOS_POLICY_HISTORY_KEEP_LAST;
-    if (!qos.depth) qos.depth = 10;
-  }
-  if (qos.reliability == RMW_QOS_POLICY_RELIABILITY_SYSTEM_DEFAULT)
-    qos.reliability = RMW_QOS_POLICY_RELIABILITY_RELIABLE;
-  if (qos.durability == RMW_QOS_POLICY_DURABILITY_SYSTEM_DEFAULT)
-    qos.durability = RMW_QOS_POLICY_DURABILITY_VOLATILE;
-  if (qos.liveliness == RMW_QOS_POLICY_LIVELINESS_SYSTEM_DEFAULT)
-    qos.liveliness = RMW_QOS_POLICY_LIVELINESS_AUTOMATIC;
-}
-/// Reject QoS policies the native endpoint cannot honor.
-static const char * validate_endpoint_qos(const rmw_qos_profile_t & qos, bool rpc)
-{
-  if (
-    (qos.reliability != RMW_QOS_POLICY_RELIABILITY_RELIABLE &&
-     qos.reliability != RMW_QOS_POLICY_RELIABILITY_BEST_EFFORT) ||
-    (!rpc && !rmw_time_equal(qos.liveliness_lease_duration, RMW_DURATION_UNSPECIFIED) &&
-     !rmw_time_equal(qos.liveliness_lease_duration, RMW_DURATION_INFINITE)) ||
-    qos.liveliness != RMW_QOS_POLICY_LIVELINESS_AUTOMATIC)
-    return "unsupported native endpoint QoS";
-  if (
-    ((qos.history != RMW_QOS_POLICY_HISTORY_KEEP_LAST || !qos.depth) &&
-     (rpc || qos.history != RMW_QOS_POLICY_HISTORY_KEEP_ALL)) ||
-    (qos.durability != RMW_QOS_POLICY_DURABILITY_VOLATILE &&
-     qos.durability != RMW_QOS_POLICY_DURABILITY_TRANSIENT_LOCAL))
-    return "rmw_agnocast endpoint requires supported durability and KeepLast with positive depth";
-  return nullptr;
-}
-
 void Endpoint::configure_deadline(bool publisher)
 {
   if (deadline_period == INT64_MAX) return;
