@@ -1,5 +1,7 @@
 # rmw_agnocast
 
+> **Pilot 5 development.** See the [rewrite plan](PILOT5.md) and [verification journal](qualification/pilot5/JOURNAL.md). The evaluation instructions below describe the tagged Pilot 4 reference.
+
 > [Pilot 4](PILOT4.md) requires the matching **2.4.1+rmw.2** driver.
 > Stock 2.4.1 and Pilot 3 drivers are incompatible despite the common protocol number.
 
