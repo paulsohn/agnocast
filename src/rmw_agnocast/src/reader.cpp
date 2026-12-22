@@ -2,8 +2,6 @@
 
 #include <agnocast_buffer/agnocast_buffer.hpp>
 
-#include <algorithm>
-
 namespace rmw_agnocast::endpoints
 {
 Reader::Reader(
@@ -52,24 +50,6 @@ Reader::Reader(
   if (!direct) transport.start();
 }
 
-void Reader::reclaim_expired()
-{
-  const auto now = monotonic_ns();
-  if (now < earliest_expiry) return;
-
-  // Publishers can offer different lifespans. Admission order therefore
-  // does not imply expiry order. Preserve the order of all survivors.
-  earliest_expiry = 0;
-  auto expired = [&](const QueuedSample & sample) {
-    const auto expiry = sample.header.expiry;
-    if (!expiry) return false;
-    if (expiry <= now) return true;
-    if (!earliest_expiry || expiry < earliest_expiry) earliest_expiry = expiry;
-    return false;
-  };
-  pending.erase(std::remove_if(pending.begin(), pending.end(), expired), pending.end());
-}
-
 void Reader::admit(Loan sample)
 {
   bool rejected = false;
@@ -82,19 +62,11 @@ void Reader::admit(Loan sample)
     if (header.expiry && monotonic_ns() >= header.expiry) return;
     if (filter.matches && !filter.matches(sample.get())) return;
     if (deadline) deadline->sample();
-    const auto limit = admission_loss ? history_limit : qos.depth;
-    if (earliest_expiry && pending.size() >= limit) reclaim_expired();
-    if (admission_loss && ready() && pending.size() >= history_limit) {
+    if (!samples.admit(std::move(sample), header, qos.depth, history_limit)) {
       ++admission_loss->added;
       ++admission_loss->total;
       admission_loss->pending = true;
       rejected = true;
-    } else {
-      if (!admission_loss && pending.size() == qos.depth) pending.pop_front();
-      pending.push_back({std::move(sample), header, system_ns(), ++sequence});
-      if (header.expiry && (!earliest_expiry || header.expiry < earliest_expiry)) {
-        earliest_expiry = header.expiry;
-      }
     }
   }
   if (direct && !rejected && !deadline) {
@@ -154,21 +126,13 @@ void Reader::before_take()
   if (!direct) return;
   {
     std::lock_guard lock(context->mutex);
-    if (failure || ready()) return;
+    if (failure || samples.front()) return;
   }
   try {
     transport.acquire();
   } catch (...) {
     fail(std::current_exception());
   }
-}
-
-bool Reader::ready()
-{
-  while (!pending.empty() && pending.front().header.expiry &&
-         monotonic_ns() >= pending.front().header.expiry)
-    pending.pop_front();
-  return !pending.empty();
 }
 
 Reader::~Reader()
@@ -200,5 +164,5 @@ bool rmw_agnocast::acquire_routes(void * sub, const pollfd * descriptors, size_t
 bool rmw_agnocast::ready(void * sub)
 {
   auto & reader = *static_cast<Reader *>(sub);
-  return reader.failure || reader.ready();
+  return reader.failure || reader.samples.front();
 }

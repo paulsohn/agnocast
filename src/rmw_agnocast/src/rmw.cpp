@@ -401,8 +401,9 @@ static rmw_ret_t take_locked(
   }
   *taken = false;
   if (r.failure) return r.report_failure();
-  if (!r.ready()) return RMW_RET_OK;
-  auto & sample = r.pending.front().loan;
+  const auto * next = r.samples.front();
+  if (!next) return RMW_RET_OK;
+  const auto & sample = next->loan;
   try {
     if (r.cdr_wire) {
       if (loan) return RMW_RET_UNSUPPORTED;
@@ -434,19 +435,9 @@ static rmw_ret_t take_locked(
     RMW_SET_ERROR_MSG(e.what());
     return RMW_RET_ERROR;
   }
-  if (info) *info = r.pending.front().info();
-  if (loan) {
-    const void * ptr = sample.get();
-    try {
-      r.held.try_emplace(ptr, std::move(sample));
-    } catch (const std::bad_alloc &) {
-      return RMW_RET_BAD_ALLOC;
-    }
-    *loan = const_cast<void *>(ptr);
-  }
-  r.pending.pop_front();
-  *taken = true;
-  return RMW_RET_OK;
+  const auto result = r.samples.finish_take(loan, info);
+  *taken = result == RMW_RET_OK;
+  return result;
 }
 /// Validate the take request and acquire the context lock before accessing the reader queue.
 static rmw_ret_t take(
@@ -563,7 +554,7 @@ rmw_ret_t rmw_return_loaned_message_from_subscription(const rmw_subscription_t *
   if (!msg) return RMW_RET_INVALID_ARGUMENT;
   auto & r = *static_cast<Reader *>(s->data);
   std::lock_guard lock(r.context->mutex);
-  return r.held.erase(msg) ? RMW_RET_OK : RMW_RET_INVALID_ARGUMENT;
+  return r.samples.return_loan(msg) ? RMW_RET_OK : RMW_RET_INVALID_ARGUMENT;
 }
 /// Borrow a loaned ROS message.
 rmw_ret_t rmw_borrow_loaned_message(
@@ -840,23 +831,22 @@ rmw_ret_t rmw_take_serialized_message_with_info(
   std::lock_guard lock(reader.context->mutex);
   *taken = false;
   if (reader.failure) return reader.report_failure();
-  if (!reader.ready()) return RMW_RET_OK;
-  auto & sample = reader.pending.front();
+  const auto * sample = reader.samples.front();
+  if (!sample) return RMW_RET_OK;
   rmw_ret_t ret;
   try {
     if (reader.cdr_wire) {
-      ret = serialize_frame(reader, sample.loan, msg);
+      ret = serialize_frame(reader, sample->loan, msg);
     } else
-      ret = rmw_serialize(sample.loan.get(), reader.native_ts, msg);
+      ret = rmw_serialize(sample->loan.get(), reader.native_ts, msg);
   } catch (const std::exception & e) {
     RMW_SET_ERROR_MSG(e.what());
     return RMW_RET_ERROR;
   }
   if (ret != RMW_RET_OK) return ret;
-  *info = sample.info();
-  reader.pending.pop_front();
-  *taken = true;
-  return RMW_RET_OK;
+  ret = reader.samples.finish_take(nullptr, info);
+  *taken = ret == RMW_RET_OK;
+  return ret;
 }
 /// Take an incoming ROS message as a byte stream.
 rmw_ret_t rmw_take_serialized_message(

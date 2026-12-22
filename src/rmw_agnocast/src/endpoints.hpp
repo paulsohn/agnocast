@@ -2,7 +2,7 @@
 
 #include "filter.hpp"
 #include "graph.hpp"
-#include "transport.hpp"
+#include "sample_queue.hpp"
 
 #include <agnocast/ipc_publisher.hpp>
 #include <rosidl_buffer/buffer.hpp>
@@ -10,7 +10,6 @@
 
 #include <atomic>
 #include <chrono>
-#include <deque>
 #include <exception>
 #include <list>
 #include <map>
@@ -21,21 +20,6 @@ namespace rmw_agnocast
 namespace endpoints __attribute__((visibility("hidden")))
 {
 using rosidl_typesupport_introspection_cpp::MessageMembers;
-
-/// Read the monotonic clock in nanoseconds for local expiry checks.
-inline int64_t monotonic_ns()
-{
-  return std::chrono::duration_cast<std::chrono::nanoseconds>(
-           std::chrono::steady_clock::now().time_since_epoch())
-    .count();
-}
-/// Read the system clock in nanoseconds for ROS message timestamps.
-inline int64_t system_ns()
-{
-  return std::chrono::duration_cast<std::chrono::nanoseconds>(
-           std::chrono::system_clock::now().time_since_epoch())
-    .count();
-}
 
 /// Replace default QoS policy values with the native endpoint settings.
 void resolve_defaults(rmw_qos_profile_t & qos);
@@ -91,33 +75,6 @@ struct Endpoint
   ~Endpoint();
   /// Translate the endpoint QoS into the history settings used by the native route.
   rmw_qos_profile_t transport_qos(bool reader = false) const;
-};
-struct SampleHeader
-{
-  uint8_t gid[RMW_GID_STORAGE_SIZE];
-  int64_t offered_deadline;
-  int64_t expiry;
-  int64_t stamp;
-  uint64_t sequence;
-};
-struct QueuedSample
-{
-  Loan loan;
-  SampleHeader header;
-  int64_t received;
-  uint64_t sequence;
-  /// Build RMW message metadata from the queued sample's publication and reception records.
-  rmw_message_info_t info() const
-  {
-    rmw_message_info_t out{};
-    out.source_timestamp = header.stamp;
-    out.received_timestamp = received;
-    out.publication_sequence_number = header.sequence;
-    out.reception_sequence_number = sequence;
-    out.publisher_gid.implementation_identifier = id;
-    std::memcpy(out.publisher_gid.data, header.gid, sizeof(header.gid));
-    return out;
-  }
 };
 /// Temporary generated C++ object for the metadata codec and C/serialized readers.
 class LocalMessage
@@ -201,16 +158,11 @@ struct Reader : Endpoint
   Context * context;
   rmw_subscription_t handle{};
   bool borrow_buffers{};
-  uint64_t sequence{};
   // Native subscriptions must still exist when queued and held loans release their references.
   TransportReader transport;
   // Protected by context->mutex, like the queue. A failed receiver must wake waiters.
   std::exception_ptr failure;
-  std::deque<QueuedSample> pending;
-  // A take may leave this earlier than the actual minimum, never later.
-  int64_t earliest_expiry{};
-  /// Reclaim expired slots before rejecting or displacing a live sample.
-  void reclaim_expired();
+  SampleQueue samples;
   std::shared_ptr<Event> admission_loss;
   Filter filter;
   std::recursive_mutex callback_mutex;
@@ -218,8 +170,6 @@ struct Reader : Endpoint
   const void * callback_data{};
   size_t unreported{};
 
-  // A successful loaned take moves ownership here until the subscriber returns the pointer.
-  std::map<const void *, Loan> held;
   // Callback registration can start a worker while an existing wait still polls the routes.
   std::atomic<bool> direct{};
   // Once a callback is installed, keep admission off waiting executor threads.
@@ -236,8 +186,6 @@ struct Reader : Endpoint
   rmw_ret_t report_failure() const;
   /// A direct reader has no background spin thread. Acquire native samples if its queue is empty.
   void before_take();
-  /// Caller holds context->mutex. Checking readiness also discards expired samples at the front.
-  bool ready();
   /// Stop native acquisition and join the worker before releasing queued samples.
   ~Reader();
 };

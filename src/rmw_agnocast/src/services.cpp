@@ -237,12 +237,11 @@ rmw_ret_t receive(
   {
     std::lock_guard lock(reader.context->mutex);
     if (reader.failure) return reader.report_failure();
-    if (!reader.ready()) return RMW_RET_OK;
-    auto & sample = reader.pending.front();
-    loan = std::move(sample.loan);
-    info->source_timestamp = sample.header.stamp;
-    info->received_timestamp = sample.received;
-    reader.pending.pop_front();
+    const auto * sample = reader.samples.front();
+    if (!sample) return RMW_RET_OK;
+    info->source_timestamp = sample->header.stamp;
+    info->received_timestamp = sample->received;
+    loan = reader.samples.extract();
   }
   const auto & frame = *static_cast<const RpcFrame *>(loan.get());
   rmw_serialized_message_t bytes{};

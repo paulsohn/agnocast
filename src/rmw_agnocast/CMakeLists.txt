@@ -16,6 +16,7 @@ add_library(${PROJECT_NAME} SHARED
   src/rmw.cpp
   src/endpoints.cpp
   src/reader.cpp
+  src/sample_queue.cpp
   src/transport.cpp
   src/init_options.cpp
   src/context.cpp
