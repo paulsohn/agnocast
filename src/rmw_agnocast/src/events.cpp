@@ -78,12 +78,17 @@ void Event::update(
     pending = true;
     if (joins) policy = last;
   }
-  context->notify();
+  context->waits.notify();
+  dispatch(joins + leaves);
+}
+
+void Event::dispatch(size_t count)
+{
   std::lock_guard lock(callback_mutex);
   if (callback)
-    callback(data, joins + leaves);
+    callback(data, count);
   else
-    unreported += joins + leaves;
+    unreported += count;
 }
 bool rmw_agnocast::event_ready(const void * opaque)
 {
@@ -209,14 +214,8 @@ void Deadline::run()
       event->total += count;
       event->pending = true;
     }
-    event->context->notify();
-    {
-      std::lock_guard guard(event->callback_mutex);
-      if (event->callback)
-        event->callback(event->data, count);
-      else
-        event->unreported += count;
-    }
+    event->context->waits.notify();
+    event->dispatch(count);
     lock.lock();
   }
 }

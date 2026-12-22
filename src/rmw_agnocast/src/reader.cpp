@@ -72,21 +72,13 @@ void Reader::admit(Loan sample)
   if (direct && !rejected && !deadline) {
     // A wait set watching a direct reader always polls its native descriptors.
     // Other pollers may need the queued sample after this worker drains the route.
-    std::lock_guard lock(context->signals_mutex);
-    for (int fd : context->signals) {
-      while (eventfd_write(fd, 1) == -1 && errno == EINTR) {
-      }
-    }
+    context->waits.notify_pollers();
   } else {
     // RPC handles and event-only wait sets do not list the reader as a subscription.
-    context->notify(internal || rejected || deadline ? nullptr : this);
+    context->waits.notify(internal || rejected || deadline ? nullptr : this);
   }
   if (rejected) {
-    std::lock_guard lock(admission_loss->callback_mutex);
-    if (admission_loss->callback)
-      admission_loss->callback(admission_loss->data, 1);
-    else
-      ++admission_loss->unreported;
+    admission_loss->dispatch(1);
     return;
   }
   std::lock_guard callback_lock(callback_mutex);
@@ -103,7 +95,7 @@ void Reader::fail(std::exception_ptr error)
     if (failure) return;
     failure = std::move(error);
   }
-  context->notify();
+  context->waits.notify();
 }
 
 rmw_ret_t Reader::report_failure() const

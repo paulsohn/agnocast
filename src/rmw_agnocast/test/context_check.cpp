@@ -40,8 +40,7 @@ void shutdown_blocked(rmw_context_t & context)
   for (;;) {
     {
       std::lock_guard lock(state.mutex);
-      std::lock_guard signals(state.signals_mutex);
-      if (state.waiters.size() == 2) break;
+      if (state.waits.registered() == 2) break;
     }
     require(std::chrono::steady_clock::now() < deadline, "both waits registered");
     std::this_thread::yield();

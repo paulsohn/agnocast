@@ -33,6 +33,8 @@ struct Event
   rmw_event_callback_t callback{};
   const void * data{};
   std::weak_ptr<Deadline> requested_timer;
+  /// Deliver a committed change outside the readiness lock, or retain its count.
+  void dispatch(size_t count);
   /// Compare the peer snapshot with the previous set and update event status.
   void update(const std::vector<Peer> &, std::chrono::steady_clock::time_point snapshot_start);
 };

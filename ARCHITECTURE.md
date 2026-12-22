@@ -104,7 +104,7 @@ queue policy during that interval. It costs a thread per ordinary reader
 and can add a scheduling handoff.
 
 For an eligible single subscription, a blocking
-[`rmw_wait`](src/rmw_agnocast/src/context.cpp) can also acquire a ready
+[`rmw_wait`](src/rmw_agnocast/src/wait.cpp) can also acquire a ready
 sample. It tries the receive and callback registration locks without
 blocking. If another receiver owns admission, the waiter can sleep on a
 queue signal. Both paths use the same admission logic. The experimental

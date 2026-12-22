@@ -114,7 +114,7 @@ rmw_ret_t rmw_shutdown(rmw_context_t * ctx)
     std::lock_guard lock(s->mutex);
     s->stopped = true;
   }
-  s->notify();
+  s->waits.notify();
   return RMW_RET_OK;
 }
 

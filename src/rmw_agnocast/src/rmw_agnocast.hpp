@@ -1,4 +1,7 @@
 #pragma once
+
+#include "wait_registry.hpp"
+
 #include <poll.h>
 #include <rmw/error_handling.h>
 #include <rmw/event.h>
@@ -95,43 +98,7 @@ struct Context
   bool deferred_history{};
   std::shared_ptr<GraphCache> graph_cache;
   std::mutex mutex;
-  struct Waiter
-  {
-    const rmw_subscriptions_t * subscriptions;
-    std::condition_variable & changed;
-    int wake_fd;
-    std::thread::id thread;
-
-    bool watches(const void * reader) const
-    {
-      if (!subscriptions) return false;
-      for (size_t i = 0; i < subscriptions->subscriber_count; ++i)
-        if (subscriptions->subscribers[i] == reader) return true;
-      return false;
-    }
-  };
-  // signals_mutex protects both registries and the lifetime of borrowed wait arguments.
-  std::vector<Waiter *> waiters;
-  std::mutex signals_mutex;
-  std::list<int> signals;
-  /// Wake context waiters, including wait sets blocked on native descriptors.
-  void notify(const void * reader = nullptr)
-  {
-    std::lock_guard lock(signals_mutex);
-    for (auto * waiter : waiters) {
-      if (reader && !waiter->watches(reader)) continue;
-      if (waiter->wake_fd < 0) {
-        waiter->changed.notify_one();
-      } else if (waiter->thread != std::this_thread::get_id()) {
-        // An executor doing admission will check the queue before it can sleep.
-        while (eventfd_write(waiter->wake_fd, 1) < 0 && errno == EINTR) {}
-      }
-    }
-    for (int fd : signals) {
-      while (eventfd_write(fd, 1) == -1 && errno == EINTR) {
-      }
-    }
-  }
+  WaitRegistry waits;
   GatewayMembership gateway;
   bool stopped = false;
 };
