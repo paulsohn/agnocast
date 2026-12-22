@@ -17,6 +17,7 @@ add_library(${PROJECT_NAME} SHARED
   src/endpoints.cpp
   src/reader.cpp
   src/transport.cpp
+  src/init_options.cpp
   src/context.cpp
   src/gateway_start.cpp
   src/filter.cpp

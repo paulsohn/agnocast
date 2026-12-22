@@ -3,7 +3,6 @@
 #include <agnocast/ipc_utils.hpp>
 
 #include <rcutils/logging.h>
-#include <rcutils/strdup.h>
 #include <rmw/domain_id.h>
 #include <rmw/validate_namespace.h>
 #include <rmw/validate_node_name.h>
@@ -39,54 +38,6 @@ rmw_ret_t rmw_set_log_severity(rmw_log_severity_t severity)
     default:
       return RMW_RET_INVALID_ARGUMENT;
   }
-}
-
-/// Initialize empty context options with the supplied allocator.
-rmw_ret_t rmw_init_options_init(rmw_init_options_t * o, rcutils_allocator_t allocator)
-{
-  if (!o || o->implementation_identifier || !rcutils_allocator_is_valid(&allocator))
-    return RMW_RET_INVALID_ARGUMENT;
-  o->allocator = allocator;
-  o->domain_id = RMW_DEFAULT_DOMAIN_ID;
-  o->security_options = rmw_get_default_security_options();
-  auto ret = rmw_discovery_options_init(&o->discovery_options, 0, &o->allocator);
-  if (ret == RMW_RET_OK) o->implementation_identifier = id;
-  return ret;
-}
-
-/// Finalize the given init options.
-rmw_ret_t rmw_init_options_fini(rmw_init_options_t * o)
-{
-  if (auto ret = check_initialized_handle(o); ret != RMW_RET_OK) return ret;
-  o->allocator.deallocate(o->enclave, o->allocator.state);
-  auto ret = rmw_discovery_options_fini(&o->discovery_options);
-  auto sec = rmw_security_options_fini(&o->security_options, &o->allocator);
-  *o = {};
-  return ret == RMW_RET_OK ? sec : ret;
-}
-
-/// Copy the given source init options to the destination init options.
-rmw_ret_t rmw_init_options_copy(const rmw_init_options_t * src, rmw_init_options_t * dst)
-{
-  if (!dst || dst->implementation_identifier) return RMW_RET_INVALID_ARGUMENT;
-  if (auto ret = check_initialized_handle(src); ret != RMW_RET_OK) return ret;
-  rmw_init_options_t o{};
-  o.implementation_identifier = id;
-  o.instance_id = src->instance_id;
-  o.domain_id = src->domain_id;
-  o.allocator = src->allocator;
-  auto ret =
-    rmw_discovery_options_copy(&src->discovery_options, &o.allocator, &o.discovery_options);
-  if (ret != RMW_RET_OK) return ret;
-  ret = rmw_security_options_copy(&src->security_options, &o.allocator, &o.security_options);
-  if (ret == RMW_RET_OK && src->enclave && !(o.enclave = rcutils_strdup(src->enclave, o.allocator)))
-    ret = RMW_RET_BAD_ALLOC;
-  if (ret != RMW_RET_OK) {
-    (void)rmw_init_options_fini(&o);
-    return ret;
-  }
-  *dst = o;
-  return RMW_RET_OK;
 }
 
 /// Initialize the context in the registered Agnocast domain and join the gateway if configured.
