@@ -48,6 +48,24 @@ inline bool valid_ros_topic(const char * name)
   }
   return true;
 }
+/// A context holds one optional lease. Only the monitor may replace it after startup.
+class GatewayMembership
+{
+public:
+  GatewayMembership() = default;
+  GatewayMembership(const GatewayMembership &) = delete;
+  GatewayMembership & operator=(const GatewayMembership &) = delete;
+  ~GatewayMembership();
+
+  /// Join once during initialization. Local-only contexts acquire no resources.
+  bool join_if_configured(size_t domain);
+
+private:
+  int lease_ = -1;
+  int stop_ = -1;
+  std::thread monitor_;
+};
+
 struct GraphCache;
 struct Context
 {
@@ -114,15 +132,9 @@ struct Context
       }
     }
   }
-  int gateway_lease = -1;
-  int gateway_stop = -1;
-  std::thread gateway_monitor;
-  /// Stop the gateway monitor before closing the context's lease.
-  ~Context();
+  GatewayMembership gateway;
   bool stopped = false;
 };
-/// Join the configured gateway during context initialization, or succeed immediately for local-only use.
-bool join_gateway(Context & context, size_t domain);
 struct Guard
 {
   Context * context;

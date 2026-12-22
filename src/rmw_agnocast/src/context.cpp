@@ -1,9 +1,6 @@
 #include "graph.hpp"
 
-#include <agnocast/ipc_utils.hpp>
-
 #include <rcutils/logging.h>
-#include <rmw/domain_id.h>
 #include <rmw/validate_namespace.h>
 #include <rmw/validate_node_name.h>
 #include <sys/eventfd.h>
@@ -38,106 +35,6 @@ rmw_ret_t rmw_set_log_severity(rmw_log_severity_t severity)
     default:
       return RMW_RET_INVALID_ARGUMENT;
   }
-}
-
-/// Initialize the context in the registered Agnocast domain and join the gateway if configured.
-rmw_ret_t rmw_init(const rmw_init_options_t * o, rmw_context_t * ctx)
-{
-  if (auto ret = check_initialized_handle(o); ret != RMW_RET_OK) return ret;
-  if (!o->enclave || !ctx || ctx->impl) return RMW_RET_INVALID_ARGUMENT;
-  if (agnocast::agnocast_fd < 0) {
-    RMW_SET_ERROR_MSG(
-      "rmw_agnocast: Agnocast heap hook is not initialized. Set LD_PRELOAD to the absolute "
-      "path of the matching libagnocast_heaphook.so before starting the process.");
-    return RMW_RET_ERROR;
-  }
-  const auto native_domain = agnocast::get_registered_domain_id();
-  if (native_domain == UINT32_MAX) {
-    RMW_SET_ERROR_MSG("native process has no registered Agnocast application domain");
-    return RMW_RET_ERROR;
-  }
-  const auto domain = o->domain_id == RMW_DEFAULT_DOMAIN_ID ? native_domain : o->domain_id;
-  if (domain != native_domain) {
-    RMW_SET_ERROR_MSG_WITH_FORMAT_STRING(
-      "rmw_agnocast: requested ROS domain %zu, but this process is registered with Agnocast in "
-      "domain %u. Start a separate process with ROS_DOMAIN_ID=%zu.", domain, native_domain, domain);
-    return RMW_RET_UNSUPPORTED;
-  }
-  if (o->security_options.enforce_security) return RMW_RET_UNSUPPORTED;
-  auto local = std::unique_ptr<Context>(new (std::nothrow) Context);
-  if (!local) return RMW_RET_BAD_ALLOC;
-  // Stock and patched modules may report the same version. Only reserve
-  // cleanup capacity for the driver that can return outstanding history.
-  int rc;
-  do {
-    rc = ioctl(agnocast::agnocast_fd, AGNOCAST_HAS_DEFERRED_HISTORY_CMD, 0);
-  } while (rc < 0 && errno == EINTR);
-  if (rc < 0) {
-    const int error = errno;
-    if (error != EINVAL && error != ENOTTY) {
-      RMW_SET_ERROR_MSG_WITH_FORMAT_STRING(
-        "rmw_agnocast: cannot query publisher history support (errno %d)", error);
-      return RMW_RET_ERROR;
-    }
-    static std::once_flag warning;
-    std::call_once(warning, [] {
-      RCUTILS_LOG_WARN_NAMED(
-        "rmw_agnocast", "Driver lacks deferred publisher history reclamation. "
-        "Repeated publisher teardown can exhaust shared memory. Use the matching patched module.");
-    });
-  } else {
-    local->deferred_history = true;
-  }
-  try {
-    local->graph_cache = make_graph_cache();
-  } catch (const std::bad_alloc &) {
-    return RMW_RET_BAD_ALLOC;
-  }
-  auto ret = rmw_init_options_copy(o, &ctx->options);
-  if (ret != RMW_RET_OK) return ret;
-  if (!join_gateway(*local, domain)) {
-    (void)rmw_init_options_fini(&ctx->options);
-    return RMW_RET_ERROR;
-  }
-  ctx->implementation_identifier = id;
-  ctx->instance_id = o->instance_id;
-  ctx->actual_domain_id = domain;
-  ctx->impl = reinterpret_cast<rmw_context_impl_t *>(local.release());
-  return RMW_RET_OK;
-}
-
-/// Shutdown the middleware for a given context.
-rmw_ret_t rmw_shutdown(rmw_context_t * ctx)
-{
-  if (auto ret = check_initialized_handle(ctx); ret != RMW_RET_OK) return ret;
-  auto s = state(ctx);
-  if (!s) return RMW_RET_INVALID_ARGUMENT;
-  {
-    std::lock_guard lock(s->mutex);
-    s->stopped = true;
-  }
-  s->notify();
-  return RMW_RET_OK;
-}
-/// Finalize a context.
-rmw_ret_t rmw_context_fini(rmw_context_t * ctx)
-{
-  if (auto ret = check_initialized_handle(ctx); ret != RMW_RET_OK) return ret;
-  auto s = state(ctx);
-  if (!s || !s->stopped) return RMW_RET_INVALID_ARGUMENT;
-  try {
-    if (s->retirement.drain()) {
-      delete s;
-    } else {
-      s->retirement.defer(s);
-    }
-  } catch (const std::exception & e) {
-    RMW_SET_ERROR_MSG(e.what());
-    return RMW_RET_ERROR;
-  }
-  auto ret = rmw_init_options_fini(&ctx->options);
-  *ctx = {};
-  return ret;
 }
 
 /// Allocate a guard that can wake waiters on the supplied context.

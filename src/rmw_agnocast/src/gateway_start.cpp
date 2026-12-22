@@ -73,28 +73,28 @@ int wait_descriptors(pollfd * fds, nfds_t n, int timeout)
 }
 
 /// Rejoin a lost automatic gateway while the context is live and has recovery attempts left.
-void monitor(rmw_agnocast::Context & ctx, GatewayCommand cmd)
+void monitor(int & lease, int stop_fd, GatewayCommand cmd)
 {
-  pollfd stop{ctx.gateway_stop, POLLIN, 0};
+  pollfd stop{stop_fd, POLLIN, 0};
   // Recovery attempts are counted over the context lifetime, including successful rejoins.
   unsigned attempts = 0;
   while (true) {
-    pollfd fds[] = {stop, {ctx.gateway_lease, POLLIN, 0}};
+    pollfd fds[] = {stop, {lease, POLLIN, 0}};
     if (wait_descriptors(fds, 2, -1) < 0 || fds[0].revents) return;
-    close(ctx.gateway_lease);
-    ctx.gateway_lease = -1;
+    close(lease);
+    lease = -1;
     bool automatic = false;
-    while (ctx.gateway_lease < 0 && attempts < 3) {
+    while (lease < 0 && attempts < 3) {
       if (wait_descriptors(&stop, 1, 100 << attempts) != 0) return;
       ++attempts;
       try {
-        ctx.gateway_lease = acquire(cmd, automatic);
+        lease = acquire(cmd, automatic);
       } catch (const std::bad_alloc &) {
         std::fprintf(stderr, "rmw_agnocast: gateway recovery allocation failed\n");
         return;
       }
     }
-    if (ctx.gateway_lease < 0) {
+    if (lease < 0) {
       std::fprintf(stderr, "rmw_agnocast: gateway recovery exhausted three attempts in this context\n");
       return;
     }
@@ -104,17 +104,18 @@ void monitor(rmw_agnocast::Context & ctx, GatewayCommand cmd)
 }
 }  // namespace
 
-rmw_agnocast::Context::~Context()
+/// Join before reading the lease because recovery may have replaced it.
+rmw_agnocast::GatewayMembership::~GatewayMembership()
 {
-  if (gateway_monitor.joinable()) {
-    while (eventfd_write(gateway_stop, 1) < 0 && errno == EINTR) {}
-    gateway_monitor.join();
+  if (monitor_.joinable()) {
+    while (eventfd_write(stop_, 1) < 0 && errno == EINTR) {}
+    monitor_.join();
   }
-  if (gateway_stop >= 0) close(gateway_stop);
-  if (gateway_lease >= 0) close(gateway_lease);
+  if (stop_ >= 0) close(stop_);
+  if (lease_ >= 0) close(lease_);
 }
 
-bool rmw_agnocast::join_gateway(Context & context, size_t domain)
+bool rmw_agnocast::GatewayMembership::join_if_configured(size_t domain)
 {
   const char * config = std::getenv("RMW_AGNOCAST_GATEWAY_CONFIG");
   if (!config || !*config) return true;
@@ -132,18 +133,18 @@ bool rmw_agnocast::join_gateway(Context & context, size_t domain)
           std::string_view(*p).find("RMW_AGNOCAST_GATEWAY_RECOVERY_LEASE=") != 0)
         cmd.environment.emplace_back(*p);
     bool automatic = false;
-    context.gateway_lease = acquire(cmd, automatic);
-    if (context.gateway_lease < 0) {
+    lease_ = acquire(cmd, automatic);
+    if (lease_ < 0) {
       RMW_SET_ERROR_MSG("could not join a ready gateway for the configured route");
       return false;
     }
     if (automatic) {
-      context.gateway_stop = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-      if (context.gateway_stop < 0) {
+      stop_ = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+      if (stop_ < 0) {
         RMW_SET_ERROR_MSG("could not create gateway recovery stop descriptor");
         return false;
       }
-      context.gateway_monitor = std::thread(monitor, std::ref(context), std::move(cmd));
+      monitor_ = std::thread(monitor, std::ref(lease_), stop_, std::move(cmd));
     }
     return true;
   } catch (const ament_index_cpp::PackageNotFoundError &) {

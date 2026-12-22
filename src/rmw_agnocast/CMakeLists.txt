@@ -19,6 +19,7 @@ add_library(${PROJECT_NAME} SHARED
   src/transport.cpp
   src/init_options.cpp
   src/context.cpp
+  src/context_lifecycle.cpp
   src/gateway_start.cpp
   src/filter.cpp
   src/events.cpp
