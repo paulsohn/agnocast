@@ -70,13 +70,13 @@ by itself. Use the [matching Pilot 4 guest build](PILOT4.md).
    type and representation. The writer advertises its reliability and
    durability through route suffixes. A reader attaches to compatible
    variants. C clients also need the generated C++ type support.
-2. [Publication](src/rmw_agnocast/src/rmw.cpp) constructs a shared sample.
-   Its representation determines which allocations can move with it.
+2. [Publication](src/rmw_agnocast/src/publisher.cpp) constructs a shared sample.
+   The [message codec](src/rmw_agnocast/src/message_codec.cpp) determines which allocations can move with it.
 3. A [transport worker](src/rmw_agnocast/src/transport.cpp) normally blocks
    on native descriptors. The [reader](src/rmw_agnocast/src/reader.cpp)
-   checks expiry, deadline compatibility and filters, applies queue policy
+   checks expiry, deadline compatibility and filters, applies [queue policy](src/rmw_agnocast/src/sample_queue.cpp)
    and wakes waiters. A slow executor can therefore leave samples queued.
-4. The executor takes a sample through the RMW. A copy belongs to the
+4. The executor [takes a sample](src/rmw_agnocast/src/subscription_take.cpp) through the RMW. A copy belongs to the
    recipient. A loan keeps the underlying storage alive until returned.
    A low-level arrival notification can run on the receiving worker itself,
    which matters when it drops the last subscription reference.

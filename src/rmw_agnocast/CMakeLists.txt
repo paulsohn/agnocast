@@ -14,6 +14,9 @@ find_package(rosidl_typesupport_introspection_cpp REQUIRED)
 
 add_library(${PROJECT_NAME} SHARED
   src/rmw.cpp
+  src/message_codec.cpp
+  src/publisher.cpp
+  src/subscription_take.cpp
   src/endpoints.cpp
   src/reader.cpp
   src/sample_queue.cpp
