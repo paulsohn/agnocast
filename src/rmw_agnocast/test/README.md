@@ -1,7 +1,22 @@
 # RMW contract tests
 
+## Tests without a driver
+
+The `driverless` label selects direct C API checks. These link the built
+implementation and run without a preload or a kernel device. From a
+sourced workspace after building with testing enabled, run
+
+```bash
+unset LD_PRELOAD
+ctest --test-dir build/rmw_agnocast -L driverless --no-tests=error --output-on-failure
+```
+
+The options test deep-copies a peer list, security path and enclave,
+fails each allocation in turn and retries with the same destination.
+
+## Integrated scenarios
 Use a Lyrical workspace with the patched rcl and rclcpp, agnocast_buffer and the matching agnocast_transport.
-The tests use the real driver and heap hook. Choose an unused ROS domain
+The integrated scenarios use the real driver and heap hook. Choose an unused ROS domain
 because some cases check exact endpoint counts. The domain isolation test
 also uses the next domain modulo 101.
 

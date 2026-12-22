@@ -61,3 +61,9 @@ foreach(mode IN ITEMS background direct direct_wait)
   scenario(${mode}_error reader_failure)
   scenario(${mode}_bad_alloc reader_failure)
 endforeach()
+
+# Direct C API tests need neither a heap hook nor an active kernel module.
+add_executable(init_options_check init_options_check.cpp)
+target_link_libraries(init_options_check PRIVATE rmw_agnocast rmw::rmw rcutils::rcutils)
+add_test(NAME init_options COMMAND init_options_check)
+set_tests_properties(init_options PROPERTIES LABELS driverless)
