@@ -3131,7 +3131,7 @@ static long receive_msg_cmd(union ioctl_receive_msg_args __user * arg)
   }
 
   struct publisher_shm_info * pub_shm_infos =
-    kcalloc(pub_shm_info_size, sizeof(struct publisher_shm_info), GFP_KERNEL);
+    kvcalloc(pub_shm_info_size, sizeof(struct publisher_shm_info), GFP_KERNEL);
   if (!pub_shm_infos) {
     return -ENOMEM;
   }
@@ -3144,11 +3144,11 @@ static long receive_msg_cmd(union ioctl_receive_msg_args __user * arg)
     if (copy_to_user(
           (struct publisher_shm_info __user *)pub_shm_info_addr, pub_shm_infos,
           receive_msg_args.ret_pub_shm_num * sizeof(struct publisher_shm_info))) {
-      kfree(pub_shm_infos);
+      kvfree(pub_shm_infos);
       return -EFAULT;
     }
   }
-  kfree(pub_shm_infos);
+  kvfree(pub_shm_infos);
 
   if (ret == 0) {
     if (copy_to_user(arg, &receive_msg_args, sizeof(receive_msg_args))) return -EFAULT;
@@ -3202,7 +3202,7 @@ static long take_msg_cmd(union ioctl_take_msg_args __user * arg)
   }
 
   struct publisher_shm_info * pub_shm_infos =
-    kcalloc(pub_shm_info_size, sizeof(struct publisher_shm_info), GFP_KERNEL);
+    kvcalloc(pub_shm_info_size, sizeof(struct publisher_shm_info), GFP_KERNEL);
   if (!pub_shm_infos) {
     return -ENOMEM;
   }
@@ -3215,11 +3215,11 @@ static long take_msg_cmd(union ioctl_take_msg_args __user * arg)
     if (copy_to_user(
           (struct publisher_shm_info __user *)pub_shm_info_addr, pub_shm_infos,
           take_args.ret_pub_shm_num * sizeof(struct publisher_shm_info))) {
-      kfree(pub_shm_infos);
+      kvfree(pub_shm_infos);
       return -EFAULT;
     }
   }
-  kfree(pub_shm_infos);
+  kvfree(pub_shm_infos);
 
   if (ret == 0) {
     if (copy_to_user(arg, &take_args, sizeof(take_args))) return -EFAULT;
