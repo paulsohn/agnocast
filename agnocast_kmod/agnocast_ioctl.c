@@ -3060,7 +3060,7 @@ static long receive_msg_cmd(union ioctl_receive_msg_args __user * arg)
   }
 
   struct publisher_shm_info_internal * pub_shm_infos =
-    kcalloc(pub_shm_info_size, sizeof(struct publisher_shm_info_internal), GFP_KERNEL);
+    kvcalloc(pub_shm_info_size, sizeof(struct publisher_shm_info_internal), GFP_KERNEL);
   if (!pub_shm_infos) {
     return -ENOMEM;
   }
@@ -3069,13 +3069,13 @@ static long receive_msg_cmd(union ioctl_receive_msg_args __user * arg)
     topic_name_buf, ipc_ns, receive_msg_args.subscriber_id, pub_shm_infos, pub_shm_info_size,
     &receive_msg_args);
   if (ret < 0) {
-    kfree(pub_shm_infos);
+    kvfree(pub_shm_infos);
     return ret;
   }
 
   if (copy_to_user(arg, &receive_msg_args, sizeof(receive_msg_args))) {
     release_fds(pub_shm_infos, receive_msg_args.ret_pub_shm_num);
-    kfree(pub_shm_infos);
+    kvfree(pub_shm_infos);
     return -EFAULT;
   }
 
@@ -3085,7 +3085,7 @@ static long receive_msg_cmd(union ioctl_receive_msg_args __user * arg)
       (struct publisher_shm_info __user *)pub_shm_info_addr);
   }
 
-  kfree(pub_shm_infos);
+  kvfree(pub_shm_infos);
   return ret;
 }
 
@@ -3135,7 +3135,7 @@ static long take_msg_cmd(union ioctl_take_msg_args __user * arg)
   }
 
   struct publisher_shm_info_internal * pub_shm_infos =
-    kcalloc(pub_shm_info_size, sizeof(struct publisher_shm_info_internal), GFP_KERNEL);
+    kvcalloc(pub_shm_info_size, sizeof(struct publisher_shm_info_internal), GFP_KERNEL);
   if (!pub_shm_infos) {
     return -ENOMEM;
   }
@@ -3144,13 +3144,13 @@ static long take_msg_cmd(union ioctl_take_msg_args __user * arg)
     topic_name_buf, ipc_ns, take_args.subscriber_id, take_args.allow_same_message, pub_shm_infos,
     pub_shm_info_size, &take_args);
   if (ret < 0) {
-    kfree(pub_shm_infos);
+    kvfree(pub_shm_infos);
     return ret;
   }
 
   if (copy_to_user(arg, &take_args, sizeof(take_args))) {
     release_fds(pub_shm_infos, take_args.ret_pub_shm_num);
-    kfree(pub_shm_infos);
+    kvfree(pub_shm_infos);
     return -EFAULT;
   }
 
@@ -3160,7 +3160,7 @@ static long take_msg_cmd(union ioctl_take_msg_args __user * arg)
       (struct publisher_shm_info __user *)pub_shm_info_addr);
   }
 
-  kfree(pub_shm_infos);
+  kvfree(pub_shm_infos);
   return ret;
 }
 
