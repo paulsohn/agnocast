@@ -84,6 +84,9 @@ public:
     return loan;
   }
 
+  /// Drop undeliverable samples after terminal failure. Outstanding loans remain returnable.
+  void discard_pending() { pending_.clear(); }
+
   /// Reject pointers that this reader never handed out.
   bool return_loan(const void * message) { return held_.erase(message) != 0; }
 

@@ -170,6 +170,9 @@ struct Reader : Endpoint
   TransportReader transport;
   // Protected by context->mutex, like the queue. A failed receiver must wake waiters.
   std::exception_ptr failure;
+  bool failure_reported{};
+  // Route acquisition runs outside the context lock, including in already armed waits.
+  std::atomic<bool> terminal{};
   SampleQueue samples;
   std::shared_ptr<Event> admission_loss;
   Filter filter;
@@ -191,7 +194,7 @@ struct Reader : Endpoint
   /// Store the first receive error and wake wait sets even if no sample arrived.
   void fail(std::exception_ptr error);
   /// Report the stored failure on the calling ROS thread with context->mutex held.
-  rmw_ret_t report_failure() const;
+  rmw_ret_t report_failure();
   /// A direct reader has no background spin thread. Acquire native samples if its queue is empty.
   void before_take();
   /// Stop native acquisition and join the worker before releasing queued samples.

@@ -173,7 +173,7 @@ void TransportReader::run() try {
     // Check shutdown first, even when a busy route is continuously readable.
     if (descriptors.back().revents) return;
     acquire_ready(descriptors.data(), descriptors.size() - 1);
-    if (worker_->retiring) return;
+    if (worker_->retiring || reader_.terminal) return;
   }
 } catch (...) {
   if (!worker_->retiring) reader_.fail(std::current_exception());
@@ -217,6 +217,7 @@ bool TransportReader::drain(const pollfd * descriptors, bool opportunistic)
   } else {
     lock.lock();
   }
+  if (reader_.terminal) return false;
   const auto & routes = registrations_->routes;
   for (size_t i = 0; i < routes.size(); ++i) {
     if (!descriptors || (descriptors[i].revents & POLLIN))

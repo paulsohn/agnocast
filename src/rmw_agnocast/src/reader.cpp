@@ -55,6 +55,7 @@ void Reader::admit(Loan sample)
   bool rejected = false;
   {
     std::lock_guard lock(context->mutex);
+    if (failure) return;
     SampleHeader header;
     std::memcpy(
       &header, static_cast<const char *>(sample.get()) + wire_size(), sizeof(header));
@@ -94,12 +95,16 @@ void Reader::fail(std::exception_ptr error)
     std::lock_guard lock(context->mutex);
     if (failure) return;
     failure = std::move(error);
+    terminal = true;
+    samples.discard_pending();
   }
   context->waits.notify();
 }
 
-rmw_ret_t Reader::report_failure() const
+rmw_ret_t Reader::report_failure()
 {
+  // A take acknowledges readiness, not recovery. Explicit takes still return the error.
+  failure_reported = true;
   try {
     std::rethrow_exception(failure);
   } catch (const std::bad_alloc &) {
@@ -139,6 +144,7 @@ bool rmw_agnocast::is_direct_reader(void * sub) { return static_cast<Reader *>(s
 void rmw_agnocast::append_routes(void * sub, std::vector<pollfd> & descriptors)
 {
   auto & reader = *static_cast<Reader *>(sub);
+  if (reader.failure) return;
   if (reader.direct || (!reader.worker_only && !reader.deadline && !reader.admission_loss))
     reader.transport.append_routes(descriptors);
 }
@@ -150,11 +156,11 @@ bool rmw_agnocast::acquire_routes(void * sub, const pollfd * descriptors, size_t
     return reader.transport.acquire_ready(descriptors, count, !reader.direct);
   } catch (...) {
     reader.fail(std::current_exception());
-    return true;
+    return false;
   }
 }
 bool rmw_agnocast::ready(void * sub)
 {
   auto & reader = *static_cast<Reader *>(sub);
-  return reader.failure || reader.samples.front();
+  return reader.failure ? !reader.failure_reported : reader.samples.front() != nullptr;
 }
