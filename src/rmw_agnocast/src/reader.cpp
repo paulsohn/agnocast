@@ -99,6 +99,17 @@ void Reader::fail(std::exception_ptr error)
     samples.discard_pending();
   }
   context->waits.notify();
+  // Event-driven consumers may never call take after a terminal failure.
+  // Report it once without inventing a new-message event.
+  if (worker_only) {
+    try {
+      std::rethrow_exception(failure);
+    } catch (const std::exception & e) {
+      RCUTILS_LOG_ERROR_NAMED("rmw_agnocast", "Subscription %s stopped: %s", topic.c_str(), e.what());
+    } catch (...) {
+      RCUTILS_LOG_ERROR_NAMED("rmw_agnocast", "Subscription %s stopped", topic.c_str());
+    }
+  }
 }
 
 rmw_ret_t Reader::report_failure()
