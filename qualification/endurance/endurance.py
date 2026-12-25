@@ -24,7 +24,8 @@ def pool_rss_kib(smaps):
     for line in smaps.splitlines():
         if re.match(r"^[0-9a-f]+-[0-9a-f]+ ", line):
             path = line.split(maxsplit=5)[5:]
-            pool = bool(path) and path[0].removesuffix(" (deleted)") == "/memfd:agnocast_shm"
+            name = path[0].removesuffix(" (deleted)") if path else ""
+            pool = name == "/memfd:agnocast_shm" or bool(re.fullmatch(r"/dev/shm/agnocast@[0-9]+", name))
         elif pool and line.startswith("Rss:"):
             total += int(line.split()[1])
     return total
@@ -96,7 +97,7 @@ class Run:
             fields = dict(line.split(":", 1) for line in (proc/"status").read_text().splitlines())
             anon[name] = int(fields["RssAnon"].split()[0])
             # Resident shared pages can be reusable even after their objects are free.
-            # The kernel shows memfd mappings as /memfd:agnocast_shm (deleted).
+            # Include both the original named pools and earlier memfd pilots.
             # Track only the matching VMA's Rss line, independent of smaps field order.
             pools[name] = pool_rss_kib((proc/"smaps").read_text())
             stats[name] = [int(fields["VmRSS"].split()[0]), int(fields["Threads"]),
