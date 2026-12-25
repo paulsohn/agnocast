@@ -1,6 +1,7 @@
 #include "agnocast/ipc_publisher.hpp"
 #include "agnocast/ipc_subscription.hpp"
 
+#include <array>
 #include <poll.h>
 #include <rmw/qos_profiles.h>
 
@@ -67,11 +68,36 @@ int main()
     return 7;
   } catch (const Rejected &) {
   }
+  IpcSubscription::Loan held;
   uint32_t next = MAX_RECEIVE_NUM;
   reader.receive([&](IpcSubscription::Loan sample) {
     if (*static_cast<const uint32_t *>(sample.get()) != next++) {
       throw std::runtime_error("incorrect batch continuation");
     }
+    held = std::move(sample);
   });
-  return next == count ? 0 : 8;
+  if (next != count) return 8;
+
+  // Stock drivers only unregister in the destructor. With retirement support,
+  // prove that repeated batches reclaim exactly the unreferenced entries.
+  if (ioctl(agnocast_fd, AGNOCAST_HAS_DEFERRED_HISTORY_CMD, 0) == 0) {
+    static_assert(count > MAX_RELEASE_NUM);
+    std::array<bool, count> released{};
+    auto reclaim = [&](void * ptr) {
+      const auto index = *static_cast<const uint32_t *>(ptr);
+      if (index >= count || released[index]) throw std::runtime_error("invalid history return");
+      released[index] = true;
+      release(ptr);
+    };
+    if (!writer.remove_and_release(reclaim) || released.back()) return 11;
+    for (uint32_t i = 0; i < count - 1; ++i) {
+      if (!released[i]) return 12;
+    }
+    if (*static_cast<const uint32_t *>(held.get()) != count - 1) return 13;
+    held.reset();
+    if (writer.remove_and_release(reclaim) || !released.back()) return 14;
+    if (writer.remove_and_release(reclaim)) return 15;
+    std::puts("Deferred history returned exactly once after the final loan");
+  }
+  return 0;
 }

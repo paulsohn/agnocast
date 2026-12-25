@@ -1,6 +1,7 @@
 #include "agnocast/bridge/agnocast_bridge_node.hpp"
 #include "agnocast/internal/qos_parameters.hpp"
 #include "agnocast/internal/type_registry_writer.hpp"
+#include "agnocast/ipc_endpoints.hpp"
 #include "agnocast/node/agnocast_node.hpp"
 #include "rclcpp/typesupport_helpers.hpp"
 #include "rclcpp/version.h"
@@ -51,23 +52,14 @@ void SubscriptionBase::initialize(
   }
 
   union ioctl_add_subscriber_args add_subscriber_args = {};
-  add_subscriber_args.topic_name = {topic_name_.c_str(), topic_name_.size()};
-  add_subscriber_args.node_name = {node_name.c_str(), node_name.size()};
   const std::string kmod_type_name =
     type_name_for_kmod(topic_name_, type_name.empty() ? service_registration : type_name);
-  add_subscriber_args.type_name = {kmod_type_name.c_str(), kmod_type_name.size()};
-  add_subscriber_args.qos_depth = static_cast<uint32_t>(qos.depth());
-  add_subscriber_args.qos_is_transient_local =
-    qos.durability() == rclcpp::DurabilityPolicy::TransientLocal;
-  add_subscriber_args.qos_is_reliable = qos.reliability() == rclcpp::ReliabilityPolicy::Reliable;
-  add_subscriber_args.is_take_sub = is_take_sub;
-  add_subscriber_args.ignore_local_publications = ignore_local_publications;
-  add_subscriber_args.is_bridge = (role == SubscriptionRole::BridgeInternal);
-  // The bridge manager makes a receiver paused, so that nothing reaches it before it is routed.
-  add_subscriber_args.paused =
-    role == SubscriptionRole::BridgeInternal && take_next_bridge_subscription_paused();
-  add_subscriber_args.eventfd = efd;
-  if (ioctl(agnocast_fd, AGNOCAST_ADD_SUBSCRIBER_CMD, &add_subscriber_args) < 0) {
+  const bool bridge = role == SubscriptionRole::BridgeInternal;
+  // A bridge reader must stay paused until the manager routes it.
+  const bool paused = bridge && take_next_bridge_subscription_paused();
+  if (ipc::add_subscriber(
+        add_subscriber_args, topic_name_, node_name, qos.get_rmw_qos_profile(), efd,
+        ignore_local_publications, bridge, kmod_type_name, paused) < 0) {
     RCLCPP_ERROR(logger, "AGNOCAST_ADD_SUBSCRIBER_CMD failed: %s", strerror(errno));
     if (efd >= 0) {
       close(efd);

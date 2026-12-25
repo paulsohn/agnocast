@@ -4,6 +4,7 @@
 #include <rcutils/logging_macros.h>
 #include <rmw/types.h>
 
+#include <unistd.h>
 #include <mutex>
 #include <cstddef>
 #include <string>
@@ -34,8 +35,8 @@ uint32_t get_registered_domain_id() noexcept;
 /// @note This only checks the mapping. It cannot establish allocation lifetime or ownership.
 bool is_in_local_mempool(const void * data, std::size_t bytes) noexcept;
 
-/// Create, seal and register the local memfd before returning the writable mapping.
-void * map_writable_area(uint64_t shm_addr, uint64_t shm_size);
-/// Consume the descriptor returned by receive or take, including on mmap failure.
-void map_read_only_area(int fd, uint64_t shm_addr, uint64_t shm_size);
+/// Create the named pool and close its descriptor after mapping.
+void * map_writable_area(pid_t pid, uint64_t shm_addr, uint64_t shm_size);
+/// Map a publisher pool at its registered address.
+void map_read_only_area(pid_t pid, uint64_t shm_addr, uint64_t shm_size);
 }  // namespace agnocast

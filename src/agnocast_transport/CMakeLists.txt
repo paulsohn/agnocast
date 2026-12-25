@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.18)
 project(agnocast_transport)
 
 find_package(ament_cmake REQUIRED)
+find_package(agnocast_ioctl_wrapper REQUIRED)
 find_package(rcutils REQUIRED)
 find_package(rmw REQUIRED)
 find_library(LTTNG_UST lttng-ust REQUIRED)
@@ -20,6 +21,7 @@ set_target_properties(agnocast_transport PROPERTIES OUTPUT_NAME agnocast)
 target_compile_features(agnocast_transport PUBLIC cxx_std_17)
 target_include_directories(agnocast_transport
   PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
+  PUBLIC ${agnocast_ioctl_wrapper_INCLUDE_DIRS}
   PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>" "$<INSTALL_INTERFACE:include>")
 target_link_libraries(agnocast_transport PUBLIC rcutils::rcutils rmw::rmw PRIVATE ${LTTNG_UST})
 
@@ -33,6 +35,6 @@ endif()
 
 install(TARGETS agnocast_transport EXPORT export_agnocast_transport LIBRARY DESTINATION lib)
 install(DIRECTORY include/ DESTINATION include FILES_MATCHING PATTERN "*.hpp" PATTERN "*.h")
-ament_export_dependencies(rcutils rmw)
+ament_export_dependencies(agnocast_ioctl_wrapper rcutils rmw)
 ament_export_targets(export_agnocast_transport HAS_LIBRARY_TARGET)
 ament_package()

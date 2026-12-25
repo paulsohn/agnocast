@@ -1,3 +1,4 @@
+#include "agnocast/ipc_daemon.hpp"
 #include "agnocast/ipc_utils.hpp"
 #include "agnocast_version.hpp"
 
@@ -50,42 +51,117 @@ bool is_in_local_mempool(const void * data, std::size_t bytes) noexcept
          address - local_pool_begin <= local_pool_size - bytes && getpid() == local_pool_pid;
 }
 
-void * map_writable_area(const uint64_t shm_addr, const uint64_t shm_size)
+std::string create_shm_name(pid_t pid)
 {
-  const int fd = memfd_create("agnocast_shm", MFD_CLOEXEC | MFD_ALLOW_SEALING);
-  if (fd < 0) return nullptr;
-  void * pool = MAP_FAILED;
-  if (ftruncate(fd, static_cast<off_t>(shm_size)) == 0) {
-    pool = mmap(reinterpret_cast<void *>(shm_addr), shm_size, PROT_READ | PROT_WRITE,
-                MAP_SHARED | MAP_FIXED_NOREPLACE, fd, 0);
-  }
-  // The owner keeps its existing writable mapping. Readers can only map read-only.
-  const int seals = F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_FUTURE_WRITE;
-  ioctl_register_process_shm_args registration{fd};
-  if (pool == MAP_FAILED || fcntl(fd, F_ADD_SEALS, seals) < 0 ||
-      ioctl(agnocast_fd, AGNOCAST_REGISTER_PROCESS_SHM_CMD, &registration) < 0) {
-    const int error = errno;
-    if (pool != MAP_FAILED) munmap(pool, shm_size);
-    close(fd);
-    errno = error;
-    return nullptr;
-  }
-  close(fd);
-  local_pool_pid = getpid();
-  local_pool_begin = shm_addr;
-  local_pool_size = shm_size;
-  return pool;
+  return "/agnocast@" + std::to_string(pid);
 }
 
-void map_read_only_area(int fd, uint64_t shm_addr, uint64_t shm_size)
+void * map_area(
+  const pid_t pid, const uint64_t shm_addr, const uint64_t shm_size, const bool writable)
 {
-  void * pool = mmap(reinterpret_cast<void *>(shm_addr), shm_size, PROT_READ,
-                     MAP_SHARED | MAP_FIXED_NOREPLACE, fd, 0);
-  const int error = errno;
-  close(fd);
-  if (pool == MAP_FAILED) {
-    throw std::system_error(error, std::generic_category(), "map publisher pool");
+  const std::string shm_name = create_shm_name(pid);
+
+  int oflag = writable ? O_CREAT | O_EXCL | O_RDWR : O_RDONLY;
+  const int shm_mode = 0666;
+  int shm_fd = shm_open(shm_name.c_str(), oflag, shm_mode);
+  if (shm_fd == -1) {
+    const int open_errno = errno;
+    RCUTILS_LOG_ERROR_NAMED(
+      ipc_logger, "shm_open failed: %s (pool=%s operation=%s caller_pid=%d)",
+      strerror(open_errno), shm_name.c_str(), writable ? "create" : "open",
+      static_cast<int>(getpid()));
+    errno = open_errno;
+    return nullptr;
   }
+
+  auto failed_mapping = [&](const char * operation, int error) -> void * {
+    RCUTILS_LOG_ERROR_NAMED(ipc_logger, "%s failed: %s", operation, strerror(error));
+    close(shm_fd);
+    if (writable) {
+      shm_unlink(shm_name.c_str());
+    }
+    errno = error;
+    return nullptr;
+  };
+
+  if (writable) {
+    if (ftruncate(shm_fd, static_cast<off_t>(shm_size)) == -1) {
+      return failed_mapping("ftruncate", errno);
+    }
+
+    const int new_shm_mode = 0444;
+    if (fchmod(shm_fd, new_shm_mode) == -1) {
+      return failed_mapping("fchmod", errno);
+    }
+  }
+
+  int prot = writable ? PROT_READ | PROT_WRITE : PROT_READ;
+  void * ret = mmap(
+    reinterpret_cast<void *>(shm_addr), shm_size, prot, MAP_SHARED | MAP_FIXED_NOREPLACE, shm_fd,
+    0);
+
+  if (ret == MAP_FAILED) {
+    return failed_mapping("mmap", errno);
+  }
+
+  // The mapping holds its own file reference until it is unmapped.
+  close(shm_fd);
+  return ret;
+}
+
+void * map_writable_area(const pid_t pid, const uint64_t shm_addr, const uint64_t shm_size)
+{
+  return map_area(pid, shm_addr, shm_size, true);
+}
+
+void map_read_only_area(const pid_t pid, const uint64_t shm_addr, const uint64_t shm_size)
+{
+  if (map_area(pid, shm_addr, shm_size, false) == nullptr) {
+    throw std::system_error(errno, std::generic_category(), "map publisher pool");
+  }
+}
+
+void poll_for_unlink()
+{
+  // Register so the kernel module can tell a live daemon from a dead one. No domain_id: the
+  // kernel module records this daemon as belonging to none.
+  union ioctl_add_process_args add_process_args = {};
+  add_process_args.role = PROCESS_ROLE_UNLINK_DAEMON;
+  if (ioctl(agnocast_fd, AGNOCAST_ADD_PROCESS_CMD, &add_process_args) < 0) {
+    RCUTILS_LOG_ERROR_NAMED(ipc_logger, "AGNOCAST_ADD_PROCESS_CMD failed: %s", strerror(errno));
+    close(agnocast_fd);
+    exit(EXIT_FAILURE);
+  }
+
+  // Another daemon won the race and registered first; this one has nothing to do.
+  if (add_process_args.ret_unlink_daemon_exist) {
+    close(agnocast_fd);
+    exit(EXIT_SUCCESS);
+  }
+
+  while (true) {
+    sleep(1);
+
+    struct ioctl_get_exit_process_args get_exit_process_args = {};
+    do {
+      if (ioctl(agnocast_fd, AGNOCAST_GET_EXIT_PROCESS_CMD, &get_exit_process_args) < 0) {
+        RCUTILS_LOG_ERROR_NAMED(ipc_logger, "AGNOCAST_GET_EXIT_PROCESS_CMD failed: %s", strerror(errno));
+        close(agnocast_fd);
+        exit(EXIT_FAILURE);
+      }
+
+      if (get_exit_process_args.ret_pid > 0) {
+        const std::string shm_name = create_shm_name(get_exit_process_args.ret_pid);
+        shm_unlink(shm_name.c_str());
+      }
+    } while (get_exit_process_args.ret_pid > 0);
+
+    if (get_exit_process_args.ret_daemon_should_exit) {
+      break;
+    }
+  }
+
+  exit(0);
 }
 
 struct semver
@@ -213,13 +289,13 @@ struct initialize_agnocast_result
   uint64_t mempool_size;
 };
 
-/// Register the process and return its writable pool to the heaphook.
 // Optional process-start hook for clients that must fork before heap setup.
 // No client or ROS node library is required to use the transport.
 extern "C" void agnocast_start_client_daemons(
   uint32_t domain_id, const ioctl_add_process_args & args) __attribute__((weak));
 
-extern "C" initialize_agnocast_result initialize_agnocast(
+/// Register the process and return its writable pool to the heaphook.
+extern "C" struct initialize_agnocast_result initialize_agnocast(
   const unsigned char * heaphook_version_ptr, const size_t heaphook_version_str_len)
 {
   if (agnocast_fd >= 0) {
@@ -266,18 +342,27 @@ extern "C" initialize_agnocast_result initialize_agnocast(
     exit(EXIT_FAILURE);
   }
 
+  // Create a shm_unlink daemon process if it doesn't exist in its ipc namespace.
+  // ret_unlink_daemon_exist is only an early-out hint: poll_for_unlink() makes the singleton
+  // decision when it registers.
+  if (!add_process_args.ret_unlink_daemon_exist) {
+    spawn_daemon_process([]() { poll_for_unlink(); });
+  }
   registered_domain_id = domain_id;
-
   if (agnocast_start_client_daemons) {
     agnocast_start_client_daemons(domain_id, add_process_args);
   }
+
   void * mempool_ptr =
-    map_writable_area(add_process_args.ret_addr, add_process_args.ret_shm_size);
+    map_writable_area(getpid(), add_process_args.ret_addr, add_process_args.ret_shm_size);
   if (mempool_ptr == nullptr) {
     close(agnocast_fd);
     exit(EXIT_FAILURE);
   }
 
+  local_pool_begin = reinterpret_cast<uintptr_t>(mempool_ptr);
+  local_pool_size = add_process_args.ret_shm_size;
+  local_pool_pid = getpid();
   struct initialize_agnocast_result result = {};
   result.mempool_ptr = mempool_ptr;
   result.mempool_size = add_process_args.ret_shm_size;

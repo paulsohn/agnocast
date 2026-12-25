@@ -2,7 +2,7 @@
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
   <name>agnocast_transport</name>
-  <version>2.4.1</version>
+  <version>3.0.0</version>
   <description>
     Shared-memory transport for native clients and rmw_agnocast. Requires the matching Agnocast heaphook and kernel module.
   </description>
@@ -20,6 +20,7 @@
 
   <buildtool_depend>ament_cmake</buildtool_depend>
 
+  <depend>agnocast_ioctl_wrapper</depend>
   <depend>liblttng-ust-dev</depend>
   <depend>rcutils</depend>
   <depend>rmw</depend>

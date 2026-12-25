@@ -94,10 +94,6 @@ void read_and_map(Args & batch, uint16_t & granted)
   incomplete = true;
   if (ioctl(agnocast_fd, take ? AGNOCAST_TAKE_MSG_CMD : AGNOCAST_RECEIVE_MSG_CMD, &batch) < 0) {
     const int error = errno;
-    // PR 1663 can advance the cursor before EMFILE. Only allow a later
-    // receive when the driver explicitly guarantees reservation rollback.
-    if (error == EMFILE && ioctl(agnocast_fd, AGNOCAST_HAS_RETRYABLE_MEMFD_CMD) == 0)
-      incomplete = false;
     throw std::system_error(error, std::generic_category(), "receive IPC batch");
   }
   if constexpr (take) {
@@ -108,7 +104,7 @@ void read_and_map(Args & batch, uint16_t & granted)
   for (uint32_t i = 0; i < batch.ret_pub_shm_num; ++i) {
     const auto & pub = publishers[i];
     try {
-      map_read_only_area(pub.memfd, pub.shm_addr, pub.shm_size);
+      map_read_only_area(pub.pid, pub.shm_addr, pub.shm_size);
     } catch (const std::system_error & e) {
       unavailable.push_back({pub, e.code().value()});
     }
@@ -116,7 +112,7 @@ void read_and_map(Args & batch, uint16_t & granted)
   incomplete = false;
 
   // The driver pins the address range for this process. A failed first
-  // mapping has consumed its descriptor and must never expose a raw address.
+  // mapping has consumed its mapping record and must never expose a raw address.
   if (unavailable.empty()) return;
   for (uint16_t i = 0; i < granted; ++i) {
     uint64_t address;
