@@ -147,9 +147,16 @@ TEST_F(PublisherCountIntegrationTest, teardown_preserves_a_taken_message)
   }
   auto held = sub->take();
   ASSERT_TRUE(held);
-  publisher.remove_and_release(release);
+  EXPECT_TRUE(publisher.retire_and_release(release));
   EXPECT_EQ(destroyed, 1);
   EXPECT_EQ(held->data, std::string(128, 'b'));
+  EXPECT_TRUE(publisher.retire_and_release(release));
+  EXPECT_EQ(destroyed, 1);
+  held.reset();
+  EXPECT_FALSE(publisher.retire_and_release(release));
+  EXPECT_EQ(destroyed, 2);
+  EXPECT_FALSE(publisher.retire_and_release(release));
+  EXPECT_EQ(destroyed, 2);
 }
 
 TEST_F(PublisherCountIntegrationTest, failed_result_copy_preserves_history_for_retry)
@@ -189,4 +196,102 @@ TEST_F(PublisherCountIntegrationTest, failed_result_copy_preserves_history_for_r
 
   publisher.remove_and_release(release);
   EXPECT_EQ(destroyed, depth);
+}
+
+TEST_F(PublisherCountIntegrationTest, retry_requires_the_last_reader_to_return_its_loan)
+{
+  auto node = make_node("test_pending_history");
+  const std::string topic = "/pending_history";
+  auto first = node->create_take_subscription<StringMsg>(topic, 1);
+  auto second = node->create_take_subscription<StringMsg>(topic, 1);
+  auto idle = node->create_take_subscription<StringMsg>(topic, 1);
+  int destroyed = 0;
+  auto release = [&](void * ptr) {
+    ++destroyed;
+    static_cast<StringMsg *>(ptr)->~StringMsg();
+    ::operator delete(ptr);
+  };
+
+  for (int i = 0; i < 128; ++i) {
+    agnocast::TypeErasedPublisher publisher(
+      node.get(), topic, "std_msgs/msg/String", rclcpp::QoS(1), {},
+      agnocast::PublisherRole::AgnocastOnly);
+    auto loan = publisher.borrow_loaned_message(sizeof(StringMsg));
+    auto * msg = new (loan.get()) StringMsg();
+    msg->data.assign(512 * 1024, 'x');
+    publisher.publish(std::move(loan), release);
+    auto a = first->take();
+    auto b = second->take();
+    ASSERT_TRUE(a);
+    ASSERT_TRUE(b);
+    ASSERT_TRUE(publisher.retire_and_release(release));
+    EXPECT_FALSE(idle->take());
+    a.reset();
+    ASSERT_TRUE(publisher.retire_and_release(release));
+    ASSERT_EQ(destroyed, i);
+    EXPECT_EQ(b->data.back(), 'x');
+    b.reset();
+    EXPECT_FALSE(publisher.retire_and_release(release));
+    ASSERT_EQ(destroyed, i + 1);
+  }
+}
+
+TEST_F(PublisherCountIntegrationTest, native_teardown_keeps_a_referenced_last_sample_deliverable)
+{
+  auto node = make_node("test_native_teardown");
+  const std::string topic = "/native_teardown";
+  auto first = node->create_take_subscription<StringMsg>(topic, 1);
+  auto second = node->create_take_subscription<StringMsg>(topic, 1);
+  auto publisher = node->create_publisher<StringMsg>(topic, 1);
+  auto message = publisher->borrow_loaned_message();
+  message->data = "last";
+  publisher->publish(std::move(message));
+  auto held = first->take();
+  ASSERT_TRUE(held);
+  publisher.reset();
+  auto late = second->take();
+  ASSERT_TRUE(late);
+  EXPECT_EQ(late->data, "last");
+  EXPECT_EQ(held->data, "last");
+}
+
+TEST_F(PublisherCountIntegrationTest, failed_retirement_leaves_delivery_open)
+{
+  using namespace agnocast;
+  auto node = make_node("test_retirement_copy");
+  const std::string topic = "/failed_retirement";
+  auto reader = node->create_take_subscription<StringMsg>(topic, 1);
+  TypeErasedPublisher publisher(
+    node.get(), topic, "std_msgs/msg/String", rclcpp::QoS(1), {}, PublisherRole::AgnocastOnly);
+  int destroyed = 0;
+  auto release = [&](void * ptr) {
+    ++destroyed;
+    static_cast<StringMsg *>(ptr)->~StringMsg();
+    ::operator delete(ptr);
+  };
+  auto loan = publisher.borrow_loaned_message(sizeof(StringMsg));
+  auto * message = new (loan.get()) StringMsg();
+  message->data = "retry";
+  publisher.publish(std::move(loan), release);
+
+  const auto length = sysconf(_SC_PAGESIZE);
+  ASSERT_GT(length, 0);
+  void * page = mmap(nullptr, length, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  ASSERT_NE(page, MAP_FAILED);
+  auto * args = new (page) ioctl_retire_publisher_args{};
+  args->batch.publisher.topic_name = {topic.c_str(), topic.size()};
+  args->batch.publisher.publisher_id = publisher.get_id();
+  ASSERT_EQ(mprotect(page, length, PROT_READ), 0);
+  const int result = ioctl(agnocast_fd, AGNOCAST_RETIRE_PUBLISHER_CMD, args);
+  const int error = errno;
+  EXPECT_EQ(munmap(page, length), 0);
+  ASSERT_EQ(result, -1);
+  ASSERT_EQ(error, EFAULT);
+
+  auto sample = reader->take();
+  ASSERT_TRUE(sample);
+  EXPECT_EQ(sample->data, "retry");
+  sample.reset();
+  EXPECT_FALSE(publisher.retire_and_release(release));
+  EXPECT_EQ(destroyed, 1);
 }

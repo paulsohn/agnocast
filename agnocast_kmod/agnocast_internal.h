@@ -176,6 +176,7 @@ struct publisher_info
   // Removed by its owner but kept while a subscriber still references its entries. Left out of the
   // endpoint list.
   bool removed;
+  bool retiring;  // The owner has requested no new loans during teardown.
   // Bridge group route: when set, this publisher's messages go only to the non-bridge subscribers
   // whose QoS equals the route_qos_* below.
   bool route_by_qos;

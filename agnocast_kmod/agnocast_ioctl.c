@@ -553,6 +553,7 @@ static int insert_publisher_info(
   (*new_info)->is_bridge = is_bridge;
   (*new_info)->bridge_writer_matched = false;
   (*new_info)->removed = false;
+  (*new_info)->retiring = false;
   (*new_info)->route_by_qos = false;
   (*new_info)->route_qos_is_transient_local = false;
   (*new_info)->route_qos_is_reliable = false;
@@ -1249,7 +1250,7 @@ static int is_entry_deliverable(
   // publisher that is not there. An exited one's are left out below for everyone.
   // An Agnocast subscriber may still take them, so the last messages of such a publisher may reach
   // Agnocast subscribers and not ROS 2.
-  if (sub_info->is_bridge && pub_info->removed) return 0;
+  if (pub_info->retiring || (sub_info->is_bridge && pub_info->removed)) return 0;
 
   const struct process_info * proc_info = agnocast_find_process_info(ns, pub_info->pid);
   if (!proc_info || proc_info->exited) {
@@ -2688,8 +2689,9 @@ unlock:
 
 static int remove_publisher(
   const char * topic_name, const struct ipc_namespace * ipc_ns, topic_local_id_t publisher_id,
-  struct ioctl_remove_publisher_and_release_args * released, void __user * arg)
+  struct ioctl_retire_publisher_args * result, bool retire, void __user * arg)
 {
+  struct ioctl_remove_publisher_and_release_args * released = result ? &result->batch : NULL;
   int ret = 0;
 
   struct agnocast_ns * ns = agnocast_ns_write_lock(ipc_ns);
@@ -2746,7 +2748,10 @@ static int remove_publisher(
   if (released) {
     // Keep ownership in the tree until the entire batch reaches the caller.
     // Do not service user page faults while holding the topic write lock.
-    if (copy_to_user_nofault(arg, released, sizeof(*released))) {
+    if (retire && !released->ret_more) {
+      result->ret_pending = pub_info->entries_num - released->ret_released_num;
+    }
+    if (copy_to_user_nofault(arg, result, retire ? sizeof(*result) : sizeof(*released))) {
       ret = -EFAULT;
       goto unlock;
     }
@@ -2754,6 +2759,8 @@ static int remove_publisher(
       agnocast_remove_entry_node(wrapper, batch[i]);
     }
     pub_info->entries_num -= released->ret_released_num;
+    // Freeze admission after the first committed batch, never on a failed copy.
+    if (retire) pub_info->retiring = true;
     if (released->ret_more) goto unlock;
   }
 
@@ -2782,7 +2789,7 @@ unlock:
 int agnocast_ioctl_remove_publisher(
   const char * topic_name, const struct ipc_namespace * ipc_ns, topic_local_id_t publisher_id)
 {
-  return remove_publisher(topic_name, ipc_ns, publisher_id, NULL, NULL);
+  return remove_publisher(topic_name, ipc_ns, publisher_id, NULL, false, NULL);
 }
 
 static struct bridge_info * find_bridge_info(const struct agnocast_ns * ns, const char * topic_name)
@@ -3992,7 +3999,7 @@ static long remove_subscriber_cmd(struct ioctl_remove_subscriber_args __user * a
   return ret;
 }
 
-static long remove_publisher_cmd(void __user * arg, bool release_history)
+static long remove_publisher_cmd(void __user * arg, unsigned int cmd)
 {
   int ret = 0;
   const struct ipc_namespace * ipc_ns = current->nsproxy->ipc_ns;
@@ -4007,20 +4014,23 @@ static long remove_publisher_cmd(void __user * arg, bool release_history)
     copy_name_from_user(topic_name_buf, sizeof(topic_name_buf), &remove_publisher_args.topic_name);
   if (ret) return ret;
 
-  if (!release_history) {
+  if (cmd == AGNOCAST_REMOVE_PUBLISHER_CMD) {
     return agnocast_ioctl_remove_publisher(
       topic_name_buf, ipc_ns, remove_publisher_args.publisher_id);
   }
 
-  struct ioctl_remove_publisher_and_release_args result = {.publisher = remove_publisher_args};
-  ret = remove_publisher(topic_name_buf, ipc_ns, remove_publisher_args.publisher_id, &result, arg);
+  const bool retire = cmd == AGNOCAST_RETIRE_PUBLISHER_CMD;
+  struct ioctl_retire_publisher_args result = {.batch.publisher = remove_publisher_args};
+  ret = remove_publisher(
+    topic_name_buf, ipc_ns, remove_publisher_args.publisher_id, &result, retire, arg);
   if (ret != -EFAULT) return ret;
 
   // Fault in writable pages outside the lock using only the original request.
   // Reader references may have changed, so select the batch again under the lock.
-  result = (struct ioctl_remove_publisher_and_release_args){.publisher = remove_publisher_args};
-  if (copy_to_user(arg, &result, sizeof(result))) return -EFAULT;
-  return remove_publisher(topic_name_buf, ipc_ns, remove_publisher_args.publisher_id, &result, arg);
+  result = (struct ioctl_retire_publisher_args){.batch.publisher = remove_publisher_args};
+  if (copy_to_user(arg, &result, retire ? sizeof(result) : sizeof(result.batch))) return -EFAULT;
+  return remove_publisher(
+    topic_name_buf, ipc_ns, remove_publisher_args.publisher_id, &result, retire, arg);
 }
 
 static long add_bridge_cmd(struct ioctl_add_bridge_args __user * arg)
@@ -4250,8 +4260,8 @@ long agnocast_ioctl(struct file * file, unsigned int cmd, unsigned long arg)
       return remove_subscriber_cmd((struct ioctl_remove_subscriber_args __user *)arg);
     case AGNOCAST_REMOVE_PUBLISHER_CMD:
     case AGNOCAST_REMOVE_PUBLISHER_AND_RELEASE_CMD:
-      return remove_publisher_cmd(
-        (void __user *)arg, cmd == AGNOCAST_REMOVE_PUBLISHER_AND_RELEASE_CMD);
+    case AGNOCAST_RETIRE_PUBLISHER_CMD:
+      return remove_publisher_cmd((void __user *)arg, cmd);
     case AGNOCAST_ADD_BRIDGE_CMD:
       return add_bridge_cmd((struct ioctl_add_bridge_args __user *)arg);
     case AGNOCAST_REMOVE_BRIDGE_CMD:

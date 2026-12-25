@@ -10,6 +10,8 @@
 #include "rosidl_typesupport_introspection_cpp/message_introspection.hpp"
 
 #include <sys/types.h>
+
+#include <system_error>
 #include <unistd.h>
 
 #include <cstdint>
@@ -367,6 +369,29 @@ public:
    * Do not borrow or publish again after this call.
    */
   using PublisherBase::remove_and_release;
+
+  /// Stop new readers and release available history. Return true while readers
+  /// still hold loans. Keep the publisher and deleter alive and retry later.
+  /// Do not publish after starting retirement. Errors leave the ID available.
+  template <typename Deleter>
+  bool retire_and_release(Deleter && deleter)
+  {
+    while (id_ >= 0) {
+      ioctl_retire_publisher_args args{};
+      auto & batch = args.batch;
+      batch.publisher.topic_name = {topic_name_.c_str(), topic_name_.size()};
+      batch.publisher.publisher_id = id_;
+      if (ioctl(agnocast_fd, AGNOCAST_RETIRE_PUBLISHER_CMD, &args) < 0) {
+        throw std::system_error(errno, std::generic_category(), "retire publisher");
+      }
+      if (!batch.ret_more && !args.ret_pending) id_ = -1;
+      for (uint32_t i = 0; i < batch.ret_released_num; ++i) {
+        deleter(reinterpret_cast<void *>(batch.ret_released_addrs[i]));
+      }
+      if (args.ret_pending) return true;
+    }
+    return false;
+  }
 
   template <typename Deleter>
   void cancel_message(ipc_shared_ptr<void> && message, Deleter && deleter)
