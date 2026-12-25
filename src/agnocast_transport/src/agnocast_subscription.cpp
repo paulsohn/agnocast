@@ -94,6 +94,10 @@ void read_and_map(Args & batch, uint16_t & granted)
   incomplete = true;
   if (ioctl(agnocast_fd, take ? AGNOCAST_TAKE_MSG_CMD : AGNOCAST_RECEIVE_MSG_CMD, &batch) < 0) {
     const int error = errno;
+    // Both 3.0.0 handlers return ENOMEM only for scratch allocation,
+    // before moving the cursor or reporting a mapping. Other failures may
+    // lose a mapping record and must still stop process-wide reception.
+    if (error == ENOMEM) incomplete = false;
     throw std::system_error(error, std::generic_category(), "receive IPC batch");
   }
   if constexpr (take) {
