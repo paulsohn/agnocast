@@ -1,14 +1,14 @@
 #pragma once
 #include "tracetools/tracetools.h"
 
-// Lyrical exposes the distribution-prefixed spelling only.
-#if !defined(TRACEPOINT) && defined(TRACETOOLS_TRACEPOINT)
-#define TRACEPOINT(...) TRACETOOLS_TRACEPOINT(__VA_ARGS__)
-#endif
-
 // Compatibility: Jazzy uses _DECLARE_TRACEPOINT, Humble uses DECLARE_TRACEPOINT
 #ifndef DECLARE_TRACEPOINT
 #define DECLARE_TRACEPOINT(...) _DECLARE_TRACEPOINT(__VA_ARGS__)
+#endif
+
+// Lyrical removed the deprecated TRACEPOINT macro, Humble has no TRACETOOLS_TRACEPOINT
+#ifndef TRACEPOINT
+#define TRACEPOINT(...) TRACETOOLS_TRACEPOINT(__VA_ARGS__)
 #endif
 
 #ifdef __cplusplus

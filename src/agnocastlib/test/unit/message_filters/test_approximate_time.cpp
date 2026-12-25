@@ -21,7 +21,7 @@ struct Msg
   int data;
 };
 
-// Test helper to create a subscriber-side ipc_shared_ptr without kernel support.
+// Use a subscriber entry ID. The -1 sentinel marks an unpublished publisher loan.
 template <typename T>
 agnocast::ipc_shared_ptr<T> make_test_ipc_shared_ptr(T * ptr)
 {
@@ -42,7 +42,7 @@ struct TimeStamp<Msg>
 
 using MsgConstPtr = agnocast::ipc_shared_ptr<Msg const>;
 
-// Helper class to manage test messages; the mocked ioctl handles reference release.
+// The mocked subscriber release leaves message storage with the test.
 class TestMsgManager
 {
 public:

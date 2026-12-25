@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
 #include "agnocast_memory_allocator.h"
 
-#include <linux/file.h>
 #include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/moduleparam.h>
@@ -113,7 +112,6 @@ int init_memory_allocator(void)
   for (int i = 0; i < mempool_num; i++) {
     mempool_entries[i].addr = addr;
     mempool_entries[i].mapped_num = 0;
-    mempool_entries[i].memf = NULL;
     INIT_LIST_HEAD(&mempool_entries[i].mapped_pid_head);
     addr += mempool_size_bytes;
   }
@@ -133,6 +131,8 @@ struct mempool_entry * assign_memory(const pid_t pid)
     return NULL;
   }
   new_entry->pid = pid;
+  // The owner maps its own pool at startup, so RECEIVE and TAKE never report it.
+  new_entry->reported = true;
 
   spin_lock_irqsave(&mempool_lock, flags);
   for (int i = 0; i < mempool_num; i++) {
@@ -152,28 +152,33 @@ struct mempool_entry * assign_memory(const pid_t pid)
   return result;
 }
 
-int register_memory_file(struct mempool_entry * mempool_entry, struct file * memf)
+// Caller holds mempool_lock.
+static struct mapped_pid_entry * find_mapped_pid(
+  struct mempool_entry * mempool_entry, const pid_t pid)
 {
-  unsigned long flags;
-  int ret = 0;
-
-  spin_lock_irqsave(&mempool_lock, flags);
-  if (mempool_entry->memf) {
-    fput(memf);
-    ret = -EEXIST;
-  } else {
-    mempool_entry->memf = memf;
+  struct mapped_pid_entry * entry;
+  list_for_each_entry(entry, &mempool_entry->mapped_pid_head, list)
+  {
+    if (entry->pid == pid) {
+      return entry;
+    }
   }
-  spin_unlock_irqrestore(&mempool_lock, flags);
-
-  return ret;
+  return NULL;
 }
 
-int reference_memory(struct mempool_entry * mempool_entry, const pid_t pid, struct file ** memf)
+int reference_memory(struct mempool_entry * mempool_entry, const pid_t pid)
 {
   struct mapped_pid_entry * new_entry;
-  struct mapped_pid_entry * entry;
   unsigned long flags;
+  bool linked;
+
+  // An already linked pair returns before the allocation
+  spin_lock_irqsave(&mempool_lock, flags);
+  linked = find_mapped_pid(mempool_entry, pid) != NULL;
+  spin_unlock_irqrestore(&mempool_lock, flags);
+  if (linked) {
+    return -EEXIST;
+  }
 
   // Allocate outside spinlock because kmalloc with GFP_KERNEL may sleep
   new_entry = kmalloc(sizeof(*new_entry), GFP_KERNEL);
@@ -181,50 +186,38 @@ int reference_memory(struct mempool_entry * mempool_entry, const pid_t pid, stru
     return -ENOMEM;
   }
   new_entry->pid = pid;
+  new_entry->reported = false;
 
   spin_lock_irqsave(&mempool_lock, flags);
-
-  if (!mempool_entry->memf) {
-    // The writable process did not register a memory file (implementation error).
+  if (find_mapped_pid(mempool_entry, pid)) {
     spin_unlock_irqrestore(&mempool_lock, flags);
     kfree(new_entry);
-    return -ENOENT;
+    return -EEXIST;
   }
-
-  list_for_each_entry(entry, &mempool_entry->mapped_pid_head, list)
-  {
-    if (entry->pid == pid) {
-      spin_unlock_irqrestore(&mempool_lock, flags);
-      kfree(new_entry);
-      return -EEXIST;
-    }
-  }
-
   list_add(&new_entry->list, &mempool_entry->mapped_pid_head);
   mempool_entry->mapped_num++;
-  *memf = mempool_entry->memf;
-
   spin_unlock_irqrestore(&mempool_lock, flags);
 
   return 0;
 }
 
-// Cancel only a new subscriber reference from this ioctl. The caller
-// holds the global read lock, so the owner still pins the pool.
-void cancel_mapping(struct mempool_entry * pool, pid_t subscriber)
+// Returns 0 the first time it finds pid linked, so the process maps this pool once, -EEXIST after
+// that, and -ENOENT when pid is not linked. Allocates nothing.
+int report_memory(struct mempool_entry * mempool_entry, const pid_t pid)
 {
   struct mapped_pid_entry * entry;
   unsigned long flags;
+  int ret = -ENOENT;
+
   spin_lock_irqsave(&mempool_lock, flags);
-  list_for_each_entry(entry, &pool->mapped_pid_head, list) {
-    if (entry->pid == subscriber) {
-      list_del(&entry->list);
-      pool->mapped_num--;
-      kfree(entry);
-      break;
-    }
+  entry = find_mapped_pid(mempool_entry, pid);
+  if (entry) {
+    ret = entry->reported ? -EEXIST : 0;
+    entry->reported = true;
   }
   spin_unlock_irqrestore(&mempool_lock, flags);
+
+  return ret;
 }
 
 void free_memory(const pid_t pid)
@@ -235,24 +228,14 @@ void free_memory(const pid_t pid)
 
   spin_lock_irqsave(&mempool_lock, flags);
   for (int i = 0; i < mempool_num; i++) {
-    struct file * memf = NULL;
-
     list_for_each_entry_safe(entry, tmp, &mempool_entries[i].mapped_pid_head, list)
     {
       if (entry->pid == pid) {
         list_del(&entry->list);
         kfree(entry);
         mempool_entries[i].mapped_num--;
-        if (mempool_entries[i].mapped_num == 0) {
-          memf = mempool_entries[i].memf;
-          mempool_entries[i].memf = NULL;
-        }
         break;
       }
-    }
-
-    if (memf) {
-      fput(memf);
     }
   }
   spin_unlock_irqrestore(&mempool_lock, flags);
@@ -266,20 +249,12 @@ void exit_memory_allocator(void)
 
   spin_lock_irqsave(&mempool_lock, flags);
   for (int i = 0; i < mempool_num; i++) {
-    struct file * memf;
-
     list_for_each_entry_safe(entry, tmp, &mempool_entries[i].mapped_pid_head, list)
     {
       list_del(&entry->list);
       kfree(entry);
     }
     mempool_entries[i].mapped_num = 0;
-    memf = mempool_entries[i].memf;
-    mempool_entries[i].memf = NULL;
-
-    if (memf) {
-      fput(memf);
-    }
   }
   spin_unlock_irqrestore(&mempool_lock, flags);
 }

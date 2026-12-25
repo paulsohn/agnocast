@@ -873,7 +873,7 @@ void NodeParameters::remove_post_set_parameters_callback(
 }
 #endif
 
-#if RCLCPP_VERSION_MAJOR >= 32
+#if RCLCPP_VERSION_GTE(29, 5, 0)
 void NodeParameters::enable_parameter_modification()
 {
   std::lock_guard<std::recursive_mutex> lock(parameters_mutex_);

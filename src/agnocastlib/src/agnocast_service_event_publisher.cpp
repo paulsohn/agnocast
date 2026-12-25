@@ -141,8 +141,9 @@ void ServiceEventPublisher::configure(
       std::make_shared<const ServiceTsBundle>(load_service_typesupport(service_type_));
   }
 
-  // Must stay Default, unlike the AgnocastOnly of to_publisher_role(): register_service_bridge()
-  // does not cover the event topic, so this publisher requests its own A2R bridge.
+  // Default, unlike the AgnocastOnly of to_publisher_role(): register_service_bridge() does not
+  // cover the event topic, which the bridge manager bridges as any other topic, so this publisher
+  // wakes it as an application's publisher does.
   std::visit(
     [this, &next, &qos_service_event_pub](auto * n) {
       next.publisher = std::make_shared<GenericPublisher>(
@@ -221,6 +222,95 @@ void ServiceEventPublisher::publish_service_event_message(
     log_failure(event_type, "unknown exception");
   }
 }
+
+void ServiceIntrospection::init(
+  std::variant<rclcpp::Node *, agnocast::Node *> node, const std::string & service_name,
+  const std::string & service_type)
+{
+  event_pub_ = std::make_unique<ServiceEventPublisher>(node, service_name, service_type);
+}
+
+void ServiceIntrospection::configure(
+  const rclcpp::Clock::SharedPtr & clock, const rclcpp::QoS & qos_service_event_pub,
+  rcl_service_introspection_state_t introspection_state)
+{
+  event_pub_->configure(clock, qos_service_event_pub, introspection_state);
+}
+
+void ServiceIntrospection::publish_request_sent_event(
+  const void * payload, int64_t seqno, const uint8_t (&client_gid)[RMW_GID_STORAGE_SIZE])
+{
+  event_pub_->publish_service_event_message(
+    ServiceEventInfo::REQUEST_SENT, payload, seqno, client_gid);
+}
+
+void ServiceIntrospection::publish_request_received_event(
+  const void * payload, int64_t seqno, const uint8_t (&client_gid)[RMW_GID_STORAGE_SIZE])
+{
+  event_pub_->publish_service_event_message(
+    ServiceEventInfo::REQUEST_RECEIVED, payload, seqno, client_gid);
+}
+
+void ServiceIntrospection::publish_response_sent_event(
+  const void * payload, int64_t seqno, const uint8_t (&client_gid)[RMW_GID_STORAGE_SIZE])
+{
+  event_pub_->publish_service_event_message(
+    ServiceEventInfo::RESPONSE_SENT, payload, seqno, client_gid);
+}
+
+void ServiceIntrospection::publish_response_received_event(
+  const void * payload, int64_t seqno, const uint8_t (&client_gid)[RMW_GID_STORAGE_SIZE])
+{
+  event_pub_->publish_service_event_message(
+    ServiceEventInfo::RESPONSE_RECEIVED, payload, seqno, client_gid);
+}
+
+bool ServiceIntrospection::want_contents() const
+{
+  return event_pub_->introspection_state() == RCL_SERVICE_INTROSPECTION_CONTENTS;
+}
+
+}  // namespace agnocast
+
+#else  // !AGNOCAST_HAS_SERVICE_INTROSPECTION
+
+namespace agnocast
+{
+
+// NOLINTBEGIN(hicpp-named-parameter, readability-named-parameter, cppcoreguidelines-avoid-c-arrays,
+// hicpp-avoid-c-arrays,modernize-avoid-c-arrays)
+void ServiceIntrospection::init(
+  std::variant<rclcpp::Node *, agnocast::Node *>, const std::string &, const std::string &)
+{
+}
+
+void ServiceIntrospection::publish_request_sent_event(
+  const void *, int64_t, const uint8_t (&)[RMW_GID_STORAGE_SIZE])
+{
+}
+
+void ServiceIntrospection::publish_request_received_event(
+  const void *, int64_t, const uint8_t (&)[RMW_GID_STORAGE_SIZE])
+{
+}
+
+void ServiceIntrospection::publish_response_sent_event(
+  const void *, int64_t, const uint8_t (&)[RMW_GID_STORAGE_SIZE])
+{
+}
+
+void ServiceIntrospection::publish_response_received_event(
+  const void *, int64_t, const uint8_t (&)[RMW_GID_STORAGE_SIZE])
+{
+}
+
+// NOLINTNEXTLINE(readability-convert-member-functions-to-static)
+bool ServiceIntrospection::want_contents() const
+{
+  return false;
+}
+// NOLINTEND(hicpp-named-parameter, readability-named-parameter, cppcoreguidelines-avoid-c-arrays,
+// hicpp-avoid-c-arrays,modernize-avoid-c-arrays)
 
 }  // namespace agnocast
 

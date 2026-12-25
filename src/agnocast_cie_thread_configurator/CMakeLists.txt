@@ -31,13 +31,19 @@ add_library(agnocast_thread_configurator SHARED
   src/non_ros_thread_ipc.cpp
   src/announcement_sources.cpp
 )
-target_link_libraries(agnocast_thread_configurator PUBLIC rclcpp::rclcpp ${agnocast_cie_config_msgs_TARGETS})
+target_link_libraries(agnocast_thread_configurator
+  ${rclcpp_TARGETS}
+  ${agnocast_cie_config_msgs_TARGETS}
+)
 
 add_executable(
   thread_configurator_node
   src/main.cpp
   src/thread_configurator_node.cpp
-  src/prerun_node.cpp
+)
+target_link_libraries(thread_configurator_node
+  ${rclcpp_TARGETS}
+  ${agnocast_cie_config_msgs_TARGETS}
 )
 target_link_libraries(thread_configurator_node
   yaml-cpp agnocast_thread_configurator agnocast_thread_configurator_core
@@ -53,6 +59,10 @@ add_executable(
   src/prerun_node.cpp
 )
 target_link_libraries(prerun_node
+  ${rclcpp_TARGETS}
+  ${agnocast_cie_config_msgs_TARGETS}
+)
+target_link_libraries(prerun_node
   yaml-cpp agnocast_thread_configurator agnocast_thread_configurator_core
 )
 
@@ -62,7 +72,7 @@ target_include_directories(prerun_node PRIVATE
 
 target_include_directories(agnocast_thread_configurator PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-  $<INSTALL_INTERFACE:include>
+  $<INSTALL_INTERFACE:include/${PROJECT_NAME}>
 )
 
 install(TARGETS agnocast_thread_configurator
@@ -70,12 +80,12 @@ install(TARGETS agnocast_thread_configurator
   LIBRARY DESTINATION lib
   ARCHIVE DESTINATION lib
   RUNTIME DESTINATION bin
-  INCLUDES DESTINATION include
+  INCLUDES DESTINATION include/${PROJECT_NAME}
 )
 
 install(
   DIRECTORY include/
-  DESTINATION include
+  DESTINATION include/${PROJECT_NAME}
 )
 
 install(TARGETS thread_configurator_node prerun_node DESTINATION lib/${PROJECT_NAME})
@@ -86,7 +96,7 @@ install(
 )
 
 ament_export_targets(export_${PROJECT_NAME} HAS_LIBRARY_TARGET)
-ament_export_include_directories(include)
+ament_export_include_directories("include/${PROJECT_NAME}")
 ament_export_dependencies(agnocast_cie_config_msgs yaml-cpp rclcpp)
 
 if(BUILD_TESTING)
@@ -121,6 +131,11 @@ if(BUILD_TESTING)
   target_include_directories(test_system_scan PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
   )
+
+  ament_add_gtest(test_get_default_domain_id
+    test/test_get_default_domain_id.cpp
+  )
+  target_link_libraries(test_get_default_domain_id agnocast_thread_configurator)
 endif()
 
 ament_package()

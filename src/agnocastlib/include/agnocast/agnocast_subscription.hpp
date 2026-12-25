@@ -6,7 +6,6 @@
 #include "agnocast/agnocast_smart_pointer.hpp"
 #include "agnocast/agnocast_tracepoint_wrapper.h"
 #include "agnocast/agnocast_utils.hpp"
-#include "rclcpp/detail/qos_parameters.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp/serialized_message.hpp"
 #include "rcpputils/shared_library.hpp"
@@ -23,6 +22,8 @@ namespace agnocast
 class Node;
 
 extern std::mutex mmap_mtx;
+
+void map_read_only_area(const pid_t pid, const uint64_t shm_addr, const uint64_t shm_size);
 
 // Get the default callback group from an agnocast::Node for tracepoint use.
 // Defined in .cpp to avoid circular inclusion between agnocast_subscription.hpp and
@@ -43,6 +44,11 @@ struct SubscriptionOptions
   bool ignore_local_publications{false};
   /// QoS parameter override options (same semantics as rclcpp).
   rclcpp::QosOverridingOptions qos_overriding_options{};
+  /// Internal: set by agnocast::Service and GenericService on their request topic. Leave empty.
+  /// The service's registration with the bridge (see encode_service_registration()), kept in the
+  /// kernel module as the topic's type so that a bridge manager started after the service can
+  /// still learn of it.
+  std::string service_registration{};
 };
 
 /**
@@ -50,22 +56,28 @@ struct SubscriptionOptions
  *
  * Encodes two properties of a subscription:
  *   - whether it is used by the bridge implementation itself
- *   - whether it should issue an R2A bridge request on construction
+ *   - whether it wakes the bridge manager on construction
  *
- *   | Role            | kmod `is_bridge` | bridge request issued |
- *   |-----------------|------------------|-----------------------|
- *   | Default         | false            | yes (R2A)             |
- *   | AgnocastOnly    | false            | no                    |
- *   | BridgeInternal  | true             | no                    |
+ * The bridge manager decides what to bridge from the endpoints it reads from the kmod, leaving out
+ * those marked `is_bridge` and the topics of Agnocast services. The wake only makes it read them at
+ * once rather than on its next pass: apart from BridgeInternal, the role does not decide whether a
+ * subscription is bridged.
+ *
+ *   | Role            | kmod `is_bridge` | wakes the bridge manager |
+ *   |-----------------|------------------|--------------------------|
+ *   | Default         | false            | yes                      |
+ *   | AgnocastOnly    | false            | no                       |
+ *   | BridgeInternal  | true             | no                       |
  */
 enum class SubscriptionRole : uint8_t {
-  /// User-created subscription; issues an R2A bridge request.
+  /// User-created subscription; wakes the bridge manager.
   Default,
-  /// Used internally by the service/client implementation; no bridge request.
+  /// Used internally by the service/client implementation, on the topics of Agnocast services,
+  /// which the bridge manager leaves to the service bridges; does not wake the bridge manager.
   /// Not intended for direct use by application code.
   AgnocastOnly,
-  /// Used by the bridge implementation itself; marked as bridge in kmod and
-  /// issues no bridge request.
+  /// Used by the bridge implementation itself; marked as bridge in kmod, so that the bridge manager
+  /// leaves it out, and does not wake the bridge manager.
   /// Not intended for direct use by application code.
   BridgeInternal,
 };
@@ -73,6 +85,9 @@ enum class SubscriptionRole : uint8_t {
 // These are cut out of the class for information hiding.
 void close_notify_eventfd(int notify_eventfd);
 uint32_t get_publisher_count_core(const std::string & topic_name);
+// Counts only the ROS 2 publishers the bridge reaches this subscriber from.
+uint32_t get_publisher_count_core(
+  const std::string & topic_name, const topic_local_id_t subscriber_id);
 
 template <typename NodeT>
 rclcpp::CallbackGroup::SharedPtr get_valid_callback_group(
@@ -95,15 +110,21 @@ rclcpp::CallbackGroup::SharedPtr get_valid_callback_group(
 
 class SubscriptionBase
 {
+public:
+  topic_local_id_t get_id() const { return id_; }
+
 protected:
   topic_local_id_t id_{-1};
   const std::string topic_name_;
   int notify_eventfd_ = -1;  // publish-notification eventfd (-1 for take subscriptions)
   // The depth is a placeholder: rclcpp::QoS has no default constructor.
   rclcpp::QoS actual_qos_{1};
+  // `service_registration` (see SubscriptionOptions) is registered with the kernel module in
+  // place of the empty `type_name`.
   void initialize(
     const rclcpp::QoS & qos, const bool is_take_sub, const bool ignore_local_publications,
-    SubscriptionRole role, const std::string & node_name, const std::string & type_name);
+    SubscriptionRole role, const std::string & node_name, const std::string & type_name,
+    const std::string & service_registration = "");
 
   template <typename NodeT>
   void init_base(
@@ -121,7 +142,9 @@ public:
   AGNOCAST_PUBLIC
   const char * get_topic_name() const { return topic_name_.c_str(); }
 
-  uint32_t get_publisher_count() const { return get_publisher_count_core(topic_name_); }
+  // As in ROS 2, a ROS 2 publisher is counted only if its QoS matches the bridge's ROS 2
+  // subscriber that passes its messages on to this subscriber.
+  uint32_t get_publisher_count() const { return get_publisher_count_core(topic_name_, id_); }
 
   /**
    * @brief Return the QoS passed at construction with any `qos_overriding_options` applied.
@@ -255,13 +278,27 @@ public:
 
   ~Subscription()
   {
-    // Remove from callback info map to prevent stale references on re-subscription and to avoid
-    // fd reuse conflicts. ~SubscriptionBase() closes the eventfd once this body returns, after
-    // which the OS may reuse the same fd number for a new subscription. If the old entry remained
-    // in id2_callback_info, adding the new fd to epoll (EPOLL_CTL_ADD) could fail with EEXIST
-    // because epoll would still associate that fd number with the stale entry.
-    std::lock_guard<std::mutex> lock(id2_callback_info_mtx);
-    id2_callback_info.erase(callback_info_id_);
+    // Stale entries and fd reuse:
+    //   Remove from callback info map to prevent stale references on re-subscription and to avoid
+    //   fd reuse conflicts. ~SubscriptionBase() closes the eventfd once this body returns, after
+    //   which the OS may reuse the same fd number for a new subscription. If the old entry remained
+    //   in id2_callback_info, adding the new fd to epoll (EPOLL_CTL_ADD) could fail with EEXIST
+    //   because epoll would still associate that fd number with the stale entry.
+    //
+    // Lock scope and deadlock avoidance:
+    //   Move the entry out under the lock, but destroy it only after releasing the lock. The
+    //   callback may own the last reference to another Subscription (e.g. a Client held by a
+    //   relayed service callback); destroying it under the lock would make the nested
+    //   ~Subscription() lock id2_callback_info_mtx on this thread again and deadlock.
+    CallbackInfo callback_info;
+    {
+      std::lock_guard<std::mutex> lock(id2_callback_info_mtx);
+      const auto it = id2_callback_info.find(callback_info_id_);
+      if (it != id2_callback_info.end()) {
+        callback_info = std::move(it->second);
+        id2_callback_info.erase(it);
+      }
+    }
   }
 };
 
@@ -393,16 +430,33 @@ public:
         "take(false) instead.");
     }
 
+    publisher_shm_info pub_shm_infos[MAX_PUBLISHER_NUM]{};
+
     union ioctl_take_msg_args take_args;
     take_args.topic_name = {topic_name_.c_str(), topic_name_.size()};
     take_args.subscriber_id = id_;
     take_args.allow_same_message = allow_same_message;
-    try {
-      take_and_map(take_args);
-    } catch (const std::system_error & error) {
-      RCLCPP_ERROR(logger, "AGNOCAST_TAKE_MSG_CMD failed: %s", error.what());
-      close(agnocast_fd);
-      exit(EXIT_FAILURE);
+    take_args.pub_shm_info_addr = reinterpret_cast<uint64_t>(pub_shm_infos);
+    take_args.pub_shm_info_size = MAX_PUBLISHER_NUM;
+
+    {
+      // Must cover the ioctl and the mapping below: it pairs the returned publisher info with the
+      // mmap that makes it usable, and it is what serializes same-subscriber takes for the kernel
+      // module, which holds only read locks. See mmap_mtx in agnocast.cpp.
+      std::lock_guard<std::mutex> lock(mmap_mtx);
+
+      if (ioctl(agnocast_fd, AGNOCAST_TAKE_MSG_CMD, &take_args) < 0) {
+        RCLCPP_ERROR(logger, "AGNOCAST_TAKE_MSG_CMD failed: %s", strerror(errno));
+        close(agnocast_fd);
+        exit(EXIT_FAILURE);
+      }
+
+      for (uint32_t i = 0; i < take_args.ret_pub_shm_num; i++) {
+        const pid_t pid = pub_shm_infos[i].pid;
+        const uint64_t addr = pub_shm_infos[i].shm_addr;
+        const uint64_t size = pub_shm_infos[i].shm_size;
+        map_read_only_area(pid, addr, size);
+      }
     }
 
     if (take_args.ret_addr == 0) {
@@ -440,83 +494,6 @@ public:
     MessageT * ptr = reinterpret_cast<MessageT *>(take_args.ret_addr);
     return agnocast::ipc_shared_ptr<const MessageT>(ptr, topic_name_, id_, take_args.ret_entry_id);
   }
-};
-
-/**
- * @brief Agnocast polling subscriber for a compile-time known message type.
- *
- * Wraps TakeSubscription<MessageT> and exposes a simple take_data() API that keeps returning the
- * message it last obtained until a newer one becomes available (or an empty pointer if nothing has
- * been published yet). It is meant for a history depth of 1, the only depth at which the message
- * it returns is the most recent one; see take_data().
- *
- * @tparam MessageT  ROS message type.
- *
- * @note This class is planned to move to `autoware_agnocast_wrapper` and be removed from agnocast:
- * it reproduces Autoware's polling subscriber, which is an Autoware-specific API that agnocast does
- * not intend to maintain as public API.
- */
-AGNOCAST_PUBLIC
-template <typename MessageT>
-class PollingSubscriber
-{
-  typename TakeSubscription<MessageT>::SharedPtr subscriber_;
-
-public:
-  using SharedPtr = std::shared_ptr<PollingSubscriber<MessageT>>;
-
-  explicit PollingSubscriber(
-    rclcpp::Node * node, const std::string & topic_name, const rclcpp::QoS & qos = rclcpp::QoS{1},
-    agnocast::SubscriptionOptions options = agnocast::SubscriptionOptions(),
-    SubscriptionRole role = SubscriptionRole::Default)
-  {
-    subscriber_ =
-      std::make_shared<TakeSubscription<MessageT>>(node, topic_name, qos, options, role);
-  };
-
-  explicit PollingSubscriber(
-    agnocast::Node * node, const std::string & topic_name, const rclcpp::QoS & qos = rclcpp::QoS{1},
-    agnocast::SubscriptionOptions options = agnocast::SubscriptionOptions(),
-    SubscriptionRole role = SubscriptionRole::Default)
-  {
-    subscriber_ =
-      std::make_shared<TakeSubscription<MessageT>>(node, topic_name, qos, options, role);
-  };
-
-  /// @deprecated Behaves identically to take_data(), including the history-depth caveat
-  /// documented there.
-  [[deprecated(
-    "agnocast::PollingSubscriber is planned to move to autoware_agnocast_wrapper and be removed "
-    "from agnocast. Obtain a polling subscriber from the wrapper, or use "
-    "agnocast::create_take_subscription(): its take() returns each message at most once, so keep "
-    "the last returned message on the caller side to keep the latched behaviour.")]]
-  const agnocast::ipc_shared_ptr<const MessageT> takeData()
-  {
-    return subscriber_->take(true);
-  };
-  /// @brief Retrieve one message, keeping the one obtained last until it leaves the history
-  /// window. Returns an empty pointer if no message has been published yet.
-  /// @note Assumes a history depth of 1, the only depth at which the returned message is the
-  /// newest one. With a greater depth it lags the newest by exactly `depth - 1` once at least
-  /// `depth` messages have been published, and the lag does not recover; see
-  /// TakeSubscription::take().
-  /// @return Shared pointer to the retrieved message.
-  AGNOCAST_PUBLIC
-  [[deprecated(
-    "agnocast::PollingSubscriber is planned to move to autoware_agnocast_wrapper and be removed "
-    "from agnocast. Obtain a polling subscriber from the wrapper, or use "
-    "agnocast::create_take_subscription(): its take() returns each message at most once, so keep "
-    "the last returned message on the caller side to keep the latched behaviour.")]]
-  const agnocast::ipc_shared_ptr<const MessageT> take_data()
-  {
-    return subscriber_->take(true);
-  };
-
-  /// @brief Return the QoS of the wrapped take-subscription. See
-  /// SubscriptionBase::get_actual_qos() for the contract.
-  /// @return Effective QoS of this subscriber.
-  AGNOCAST_PUBLIC
-  rclcpp::QoS get_actual_qos() const { return subscriber_->get_actual_qos(); }
 };
 
 /// @brief Mirrors `rclcpp::GenericSubscription` semantics: the topic type is supplied

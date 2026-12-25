@@ -124,11 +124,12 @@ public:
     const rclcpp::node_interfaces::PostSetParametersCallbackHandle * const handler) override;
 #endif
 
-#if RCLCPP_VERSION_MAJOR >= 32
+  const std::map<std::string, rclcpp::ParameterValue> & get_parameter_overrides() const override;
+
+  // rclcpp 29.5 added this method to NodeParametersInterface.
+#if RCLCPP_VERSION_GTE(29, 5, 0)
   void enable_parameter_modification() override;
 #endif
-
-  const std::map<std::string, rclcpp::ParameterValue> & get_parameter_overrides() const override;
 
 protected:
   void perform_automatically_declare_parameters_from_overrides();

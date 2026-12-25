@@ -52,9 +52,8 @@ public:
   void for_each_callback_group(const CallbackGroupFunction & func) override;
 
   std::atomic_bool & get_associated_with_executor_atomic() override;
-#if RCLCPP_VERSION_MAJOR >= 32
-  rclcpp::GuardCondition & get_notify_guard_condition();
-#else
+  // rclcpp 29.6.1 removed this method from NodeBaseInterface.
+#if !RCLCPP_VERSION_GTE(29, 6, 1)
   rclcpp::GuardCondition & get_notify_guard_condition() override;
 #endif
 
@@ -104,7 +103,7 @@ private:
   // agnocast::Node uses its own epoll-based dispatch and does not need this guard condition,
   // but rclcpp::Executor::add_node() (called by ComponentManager::add_node_to_executor())
   // requires it in add_callback_group_to_map().
-  rclcpp::GuardCondition::SharedPtr notify_guard_condition_;
+  std::optional<rclcpp::GuardCondition> notify_guard_condition_;
   mutable std::recursive_mutex notify_guard_condition_mutex_;
 };
 

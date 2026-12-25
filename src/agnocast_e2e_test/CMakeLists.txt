@@ -20,7 +20,8 @@ target_link_libraries(agnocast_test_talker_component
   ${rclcpp_TARGETS}
   ${rclcpp_components_TARGETS}
   ${std_msgs_TARGETS}
-  ${agnocastlib_TARGETS})
+  ${agnocastlib_TARGETS}
+)
 target_include_directories(agnocast_test_talker_component PRIVATE
   ${agnocastlib_INCLUDE_DIRS}
 )
@@ -35,7 +36,8 @@ target_link_libraries(agnocast_test_listener_component
   ${rclcpp_TARGETS}
   ${rclcpp_components_TARGETS}
   ${std_msgs_TARGETS}
-  ${agnocastlib_TARGETS})
+  ${agnocastlib_TARGETS}
+)
 target_include_directories(agnocast_test_listener_component PRIVATE
   ${agnocastlib_INCLUDE_DIRS}
 )
@@ -50,7 +52,8 @@ target_link_libraries(agnocast_test_taker_component
   ${rclcpp_TARGETS}
   ${rclcpp_components_TARGETS}
   ${std_msgs_TARGETS}
-  ${agnocastlib_TARGETS})
+  ${agnocastlib_TARGETS}
+)
 target_include_directories(agnocast_test_taker_component PRIVATE
   ${agnocastlib_INCLUDE_DIRS}
 )
@@ -64,7 +67,8 @@ add_library(agnocast_test_ros2_listener_component SHARED src/test_ros2_subscribe
 target_link_libraries(agnocast_test_ros2_listener_component
   ${rclcpp_TARGETS}
   ${rclcpp_components_TARGETS}
-  ${std_msgs_TARGETS})
+  ${std_msgs_TARGETS}
+)
 rclcpp_components_register_node(
   agnocast_test_ros2_listener_component
   PLUGIN "TestROS2Subscriber"
@@ -75,7 +79,8 @@ add_library(agnocast_test_ros2_talker_component SHARED src/test_ros2_publisher.c
 target_link_libraries(agnocast_test_ros2_talker_component
   ${rclcpp_TARGETS}
   ${rclcpp_components_TARGETS}
-  ${std_msgs_TARGETS})
+  ${std_msgs_TARGETS}
+)
 rclcpp_components_register_node(
   agnocast_test_ros2_talker_component
   PLUGIN "TestROS2Publisher"
@@ -87,7 +92,8 @@ target_link_libraries(agnocast_test_client_component
   ${rclcpp_TARGETS}
   ${rclcpp_components_TARGETS}
   ${agnocastlib_TARGETS}
-  ${agnocast_sample_interfaces_TARGETS})
+  ${agnocast_sample_interfaces_TARGETS}
+)
 target_include_directories(agnocast_test_client_component PRIVATE
   ${agnocastlib_INCLUDE_DIRS}
 )
@@ -107,7 +113,8 @@ target_link_libraries(agnocast_test_server_component
   ${rclcpp_TARGETS}
   ${rclcpp_components_TARGETS}
   ${agnocastlib_TARGETS}
-  ${agnocast_sample_interfaces_TARGETS})
+  ${agnocast_sample_interfaces_TARGETS}
+)
 target_include_directories(agnocast_test_server_component PRIVATE
   ${agnocastlib_INCLUDE_DIRS}
 )
@@ -128,7 +135,8 @@ target_link_libraries(agnocast_test_cie_publisher_component
   ${rclcpp_components_TARGETS}
   ${std_msgs_TARGETS}
   ${agnocastlib_TARGETS}
-  ${agnocast_cie_thread_configurator_TARGETS})
+  ${agnocast_cie_thread_configurator_TARGETS}
+)
 
 agnocast_components_register_node(agnocast_test_cie_publisher_component
   PLUGIN "agnocast_e2e_test::TestPublisherComponent"
@@ -139,11 +147,35 @@ add_library(agnocast_test_cie_subscription_component SHARED src/test_subscriptio
 target_link_libraries(agnocast_test_cie_subscription_component
   ${rclcpp_TARGETS}
   ${rclcpp_components_TARGETS}
-  ${std_msgs_TARGETS})
+  ${std_msgs_TARGETS}
+)
 
 agnocast_components_register_node(agnocast_test_cie_subscription_component
   PLUGIN "agnocast_e2e_test::TestSubscriptionComponent"
   EXECUTABLE test_cie_subscriber
+  EXECUTOR CallbackIsolatedAgnocastExecutor)
+
+add_library(agnocast_test_cie_late_callback_group_component SHARED src/test_late_callback_group_component.cpp)
+target_link_libraries(agnocast_test_cie_late_callback_group_component
+  ${rclcpp_TARGETS}
+  ${rclcpp_components_TARGETS}
+)
+
+agnocast_components_register_node(agnocast_test_cie_late_callback_group_component
+  PLUGIN "agnocast_e2e_test::TestLateCallbackGroupComponent"
+  EXECUTABLE test_cie_late_callback_group
+  EXECUTOR CallbackIsolatedAgnocastExecutor)
+
+add_library(agnocast_test_cie_named_callback_group_component SHARED src/test_named_callback_group_component.cpp)
+target_link_libraries(agnocast_test_cie_named_callback_group_component
+  ${rclcpp_TARGETS}
+  ${rclcpp_components_TARGETS}
+  ${agnocastlib_TARGETS}
+)
+
+agnocast_components_register_node(agnocast_test_cie_named_callback_group_component
+  PLUGIN "agnocast_e2e_test::TestNamedCallbackGroupComponent"
+  EXECUTABLE test_cie_named_callback_group
   EXECUTOR CallbackIsolatedAgnocastExecutor)
 
 ament_export_targets(export_agnocast_test_talker_component)
@@ -190,6 +222,8 @@ install(TARGETS agnocast_test_client_component
                 agnocast_test_server_component
                 agnocast_test_cie_publisher_component
                 agnocast_test_cie_subscription_component
+                agnocast_test_cie_late_callback_group_component
+                agnocast_test_cie_named_callback_group_component
         ARCHIVE DESTINATION lib
         LIBRARY DESTINATION lib
         RUNTIME DESTINATION bin
@@ -209,6 +243,7 @@ if(BUILD_TESTING)
   add_launch_test(test/functional/test_thread_configurator_multi_domain_launch.py TIMEOUT 120)
   add_launch_test(test/functional/test_thread_configurator_wildcard_launch.py TIMEOUT 120)
   add_launch_test(test/functional/test_thread_configurator_precedence_launch.py TIMEOUT 120)
+  add_launch_test(test/functional/test_thread_configurator_named_group_launch.py TIMEOUT 120)
 endif()
 
 ament_package()

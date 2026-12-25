@@ -6,9 +6,10 @@ rule injection that opens same-IPC-namespace zero-copy cross-domain delivery. Th
 topic name, its ``remap`` target, and the domain pair matter here; ``type`` and
 other fields are ignored.
 """
-from collections import namedtuple
+
 import glob
 import os
+from collections import namedtuple
 
 import yaml
 
@@ -28,7 +29,7 @@ _UINT32_MAX = 0xFFFFFFFF
 
 
 def default_config_dir():
-    """Return the drop-in directory beside ``DEFAULT_CONFIG_PATH`` (``/etc/agnocast/domain_bridge.d``).
+    """Return the drop-in directory beside ``DEFAULT_CONFIG_PATH``.
 
     Derived, not a constant, so moving the default path in a test moves the directory too.
     """
@@ -48,17 +49,6 @@ def _default_config_paths():
     paths = [DEFAULT_CONFIG_PATH] if os.path.isfile(DEFAULT_CONFIG_PATH) else []
     paths += sorted(glob.glob(os.path.join(default_config_dir(), '*.yaml')))
     return paths or [DEFAULT_CONFIG_PATH]
-
-
-SHADOWED_DROP_INS_NOTICE = f'{CONFIG_ENV} is set, so these drop-ins are not read'
-
-
-def shadowed_drop_ins():
-    """Return the drop-ins ``CONFIG_ENV`` is suppressing, for the caller to report.
-
-    The variable replaces the default location instead of adding to it.
-    """
-    return sorted(glob.glob(os.path.join(default_config_dir(), '*.yaml')))
 
 
 def resolve_config_paths():
@@ -102,7 +92,7 @@ def _as_bool(value, field, topic_name):
 
 
 def _as_topic_name(value):
-    """Coerce a YAML topic key or ``remap`` target to the absolute name domain_bridge resolves it to.
+    """Coerce a YAML topic key or ``remap`` target to the absolute name used by ``domain_bridge``.
 
     ``domain_bridge`` resolves a relative name against the root, so ``my_topic`` and
     ``/my_topic`` name the same topic there. Matching that here keeps a shared config

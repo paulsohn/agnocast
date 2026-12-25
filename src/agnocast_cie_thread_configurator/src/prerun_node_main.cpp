@@ -8,9 +8,9 @@
 
 int main(int argc, char * argv[])
 {
-  rclcpp::init(argc, argv);
-
   try {
+    rclcpp::init(argc, argv);
+
     auto node = std::make_shared<PrerunNode>();
     agnocast_cie_thread_configurator::spin_with_domain_nodes(node, node->get_domain_nodes());
 
@@ -18,10 +18,14 @@ int main(int argc, char * argv[])
     node->dump_yaml_config(std::filesystem::current_path());
   } catch (const std::exception & e) {
     std::cerr << "[ERROR] " << e.what() << std::endl;
-    rclcpp::shutdown();
+    if (rclcpp::ok()) {
+      rclcpp::shutdown();
+    }
     return 1;
   }
 
-  rclcpp::shutdown();
+  if (rclcpp::ok()) {
+    rclcpp::shutdown();
+  }
   return 0;
 }

@@ -2,7 +2,9 @@
 
 #include "agnocast/agnocast_ioctl.hpp"
 #include "rclcpp/rclcpp.hpp"
+#include "rcpputils/shared_library.hpp"
 
+#include <memory>
 #include <string>
 
 namespace agnocast
@@ -93,7 +95,9 @@ void validate_ld_preload();
 // or unparsable), matching ROS 2's default. Registered with the kmod so topics
 // in different domains are isolated.
 uint32_t get_ros_domain_id();
-std::string create_uds_addr_for_bridge();
+std::string create_uds_addr_for_bridge_request();
+std::string create_uds_addr_for_bridge_status();
+std::string create_shm_name(const pid_t pid);
 // Return the inode number of the calling process's IPC namespace
 // (`/proc/self/ns/ipc`). Used by the type registry writer/reader as the
 // per-namespace key for the tmpfs directory
@@ -114,5 +118,12 @@ uint64_t agnocast_get_timestamp();
 // Returns a pointer to the inner node handle that can be used for the TRACEPOINT macro.
 const void * get_node_base_address(agnocast::Node * node);
 const void * get_node_base_address(rclcpp::Node * node);
+
+// rclcpp::get_typesupport_library(), looked up once per package and typesupport identifier and
+// then shared. The lookup walks every prefix of AMENT_PREFIX_PATH, and the library depends only on
+// the package, so a process that makes many endpoints of a few packages (such as the bridge with
+// the parameter services) would otherwise repeat it for each.
+std::shared_ptr<rcpputils::SharedLibrary> get_typesupport_library_cached(
+  const std::string & type, const std::string & typesupport_identifier);
 
 }  // namespace agnocast

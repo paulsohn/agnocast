@@ -215,7 +215,7 @@ size_t NodeGraph::count_services(const std::string & service_name) const
 }
 #endif
 
-#if RCLCPP_VERSION_MAJOR >= 32
+#if RCLCPP_VERSION_GTE(30, 1, 3)
 std::vector<rclcpp::ServiceEndpointInfo> NodeGraph::get_clients_info_by_service(
   const std::string & service_name, bool no_mangle) const
 {

@@ -2,7 +2,7 @@
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
   <name>agnocastlib</name>
-  <version>2.4.1</version>
+  <version>3.0.0</version>
   <description>
     True Zero Copy Communication Middleware for Unsized ROS 2 Message Types.
   </description>
@@ -21,15 +21,13 @@
   <buildtool_depend>ament_cmake</buildtool_depend>
 
   <depend>ament_index_cpp</depend>
-  <depend>libgoogle-glog-dev</depend>
   <depend>liblttng-ust-dev</depend>
   <depend>message_filters</depend>
   <depend>rcl_yaml_param_parser</depend>
+  <depend>yaml_cpp_vendor</depend>
   <depend>rclcpp</depend>
-  <depend>rclcpp_components</depend>
   <depend>rcpputils</depend>
   <depend>rmw</depend>
-  <depend>agnocast_transport</depend>
   <depend>rosgraph_msgs</depend>
   <depend>rosidl_typesupport_introspection_cpp</depend>
   <!-- service_msgs does not exist before Iron. -->
@@ -38,6 +36,7 @@
 
   <depend>agnocast_cie_config_msgs</depend>
   <depend>agnocast_cie_thread_configurator</depend>
+  <depend>agnocast_ioctl_wrapper</depend>
   <depend>diagnostic_msgs</depend>
   <depend>diagnostic_updater</depend>
   <depend>geometry_msgs</depend>

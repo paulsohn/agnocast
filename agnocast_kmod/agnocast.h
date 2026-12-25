@@ -1,443 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause */
 #pragma once
 
+#include "agnocast_ioctl_abi.h"
+
 #include <linux/ipc_namespace.h>
-#include <linux/limits.h>
 #include <linux/types.h>
-
-#define MAX_PUBLISHER_NUM 1024   // Maximum number of publishers per topic
-#define MAX_TOPIC_LOCAL_ID 4096  // Bitmap size for per-entry subscriber reference tracking
-#define MAX_SUBSCRIBER_NUM \
-  (MAX_TOPIC_LOCAL_ID - MAX_PUBLISHER_NUM)  // Maximum number of subscribers per topic
-/* Maximum number of entries that can be received at one ioctl. This value is heuristically set to
- * balance the number of calling ioctl and the overhead of copying data between user and kernel
- * space. */
-#define MAX_RECEIVE_NUM 10
-#define MAX_RELEASE_NUM 3           // Maximum number of entries that can be released at one ioctl
-#define NODE_NAME_BUFFER_SIZE 256   // Maximum length of node name: 256 characters
-#define MAX_NODE_NUM 1024           // Maximum number of node names returned by GET_NODE_NAMES
-#define TOPIC_NAME_BUFFER_SIZE 256  // Maximum length of topic name: 256 characters
-#define VERSION_BUFFER_LEN 32       // Maximum size of version number represented as a string
-
-typedef int32_t topic_local_id_t;
-
-struct publisher_shm_info
-{
-  int32_t memfd;
-  uint64_t shm_addr;
-  uint64_t shm_size;
-};
-
-// Kernel-only counterpart to publisher_shm_info that carries the memfd file pointer.
-struct publisher_shm_info_internal
-{
-  struct mempool_entry * pool;
-  int reserved_fd;
-  struct file * memf;
-  uint64_t shm_addr;
-  uint64_t shm_size;
-};
-
-struct name_info
-{
-  const char * ptr;
-  uint64_t len;
-};
-
-struct ioctl_get_version_args
-{
-  char ret_version[VERSION_BUFFER_LEN];
-};
-
-union ioctl_get_node_names_args {
-  struct
-  {
-    uint64_t node_name_buffer_addr;
-    uint32_t node_name_buffer_size;
-  };
-  uint32_t ret_node_num;
-};
-
-enum process_role {
-  PROCESS_ROLE_APPLICATION = 0,
-  PROCESS_ROLE_BRIDGE_MANAGER = 1,
-};
-
-union ioctl_add_process_args {
-  struct
-  {
-    uint32_t role;       // enum process_role
-    uint32_t domain_id;  // The process's ROS_DOMAIN_ID (0 if unset).
-  };
-  struct
-  {
-    uint64_t ret_addr;
-    uint64_t ret_shm_size;
-    bool ret_bridge_daemon_exist;
-    bool ret_discovery_agent_exist;
-  };
-};
-
-union ioctl_add_subscriber_args {
-  struct
-  {
-    struct name_info topic_name;
-    struct name_info node_name;
-    uint32_t qos_depth;
-    bool qos_is_transient_local;
-    bool qos_is_reliable;
-    bool is_take_sub;
-    bool ignore_local_publications;
-    bool is_bridge;
-    int32_t eventfd;  // eventfd created by userspace, passed to the kernel for publish notification
-  };
-  struct
-  {
-    topic_local_id_t ret_id;
-  };
-};
-
-union ioctl_add_publisher_args {
-  struct
-  {
-    struct name_info topic_name;
-    struct name_info node_name;
-    uint32_t qos_depth;
-    bool qos_is_transient_local;
-    bool is_bridge;
-  };
-  struct
-  {
-    topic_local_id_t ret_id;
-  };
-};
-
-struct ioctl_update_entry_args
-{
-  struct name_info topic_name;
-  topic_local_id_t pubsub_id;
-  int64_t entry_id;
-};
-
-union ioctl_receive_msg_args {
-  struct
-  {
-    struct name_info topic_name;
-    topic_local_id_t subscriber_id;
-    // Unlike ret_* fields which are returned via the union copy, publisher shm info is written
-    // directly to this user-space buffer via copy_to_user. The caller must ensure the buffer
-    // remains valid until the ioctl returns.
-    uint64_t pub_shm_info_addr;
-    uint32_t pub_shm_info_size;
-  };
-  struct
-  {
-    uint16_t ret_entry_num;
-    bool ret_call_again;
-    int64_t ret_entry_ids[MAX_RECEIVE_NUM];
-    uint64_t ret_entry_addrs[MAX_RECEIVE_NUM];
-    uint32_t ret_pub_shm_num;
-  };
-};
-
-union ioctl_publish_msg_args {
-  struct
-  {
-    struct name_info topic_name;
-    topic_local_id_t publisher_id;
-    uint64_t msg_virtual_address;
-  };
-  struct
-  {
-    int64_t ret_entry_id;
-    uint32_t ret_released_num;
-    uint64_t ret_released_addrs[MAX_RELEASE_NUM];
-  };
-};
-
-union ioctl_take_msg_args {
-  struct
-  {
-    struct name_info topic_name;
-    topic_local_id_t subscriber_id;
-    bool allow_same_message;
-    // Unlike ret_* fields which are returned via the union copy, publisher shm info is written
-    // directly to this user-space buffer via copy_to_user. The caller must ensure the buffer
-    // remains valid until the ioctl returns.
-    uint64_t pub_shm_info_addr;
-    uint32_t pub_shm_info_size;
-  };
-  struct
-  {
-    uint64_t ret_addr;
-    int64_t ret_entry_id;
-    uint32_t ret_pub_shm_num;
-  };
-};
-
-union ioctl_get_subscriber_num_args {
-  struct name_info topic_name;
-  struct
-  {
-    uint32_t ret_other_process_subscriber_num;
-    uint32_t ret_same_process_subscriber_num;
-    uint32_t ret_ros2_subscriber_num;
-    // Subscribers in the domain a bridge rule pairs this one with, counted only where the rule
-    // delivers this way round. Disjoint from the own-domain counts above.
-    uint32_t ret_other_domain_subscriber_num;
-    bool ret_a2r_bridge_exist;
-    bool ret_r2a_bridge_exist;
-  };
-};
-
-union ioctl_get_publisher_num_args {
-  struct name_info topic_name;
-  struct
-  {
-    uint32_t ret_publisher_num;
-    uint32_t ret_ros2_publisher_num;
-    bool ret_r2a_bridge_exist;
-    bool ret_a2r_bridge_exist;
-  };
-};
-
-struct ioctl_get_subscriber_qos_args
-{
-  struct
-  {
-    struct name_info topic_name;
-    topic_local_id_t subscriber_id;
-  };
-  struct
-  {
-    uint32_t ret_depth;
-    bool ret_is_transient_local;
-    bool ret_is_reliable;
-  };
-};
-
-struct ioctl_get_publisher_qos_args
-{
-  struct
-  {
-    struct name_info topic_name;
-    topic_local_id_t publisher_id;
-  };
-  struct
-  {
-    uint32_t ret_depth;
-    bool ret_is_transient_local;
-  };
-};
-
-struct ioctl_remove_subscriber_args
-{
-  struct name_info topic_name;
-  topic_local_id_t subscriber_id;
-};
-
-struct ioctl_remove_publisher_args
-{
-  struct name_info topic_name;
-  topic_local_id_t publisher_id;
-};
-
-// Drain ret_more immediately. When ret_pending is set, the owner must retry
-// later: the remaining addresses are still held by subscribers.
-struct ioctl_remove_publisher_and_release_args
-{
-  struct ioctl_remove_publisher_args publisher;
-  uint32_t ret_released_num;
-  uint32_t ret_more;
-  uint64_t ret_pending;
-  uint64_t ret_released_addrs[MAX_RELEASE_NUM];
-};
-
-struct ioctl_add_bridge_args
-{
-  struct
-  {
-    struct name_info topic_name;
-    bool is_r2a;
-  };
-  struct
-  {
-    pid_t ret_pid;
-    bool ret_has_r2a;
-    bool ret_has_a2r;
-  };
-};
-
-struct ioctl_remove_bridge_args
-{
-  struct name_info topic_name;
-  bool is_r2a;
-};
-
-struct ioctl_check_and_request_bridge_shutdown_args
-{
-  bool ret_should_shutdown;
-};
-
-// The caller's IPC namespace and pid come from `current` in the kmod, so they are
-// not passed here; only the domain is (the kernel cannot infer a ROS_DOMAIN_ID).
-struct ioctl_discovery_agent_should_exit_args
-{
-  uint32_t domain_id;
-  // false: read-only idle poll (userspace counts consecutive idle polls before exiting).
-  // true: atomic exit gate -- deregister iff the domain is truly empty, serialized against
-  // add_process so a process racing in vetoes the exit instead of being orphaned.
-  bool commit;
-  bool ret_should_exit;
-};
-
-// The caller's IPC namespace and pid come from `current` in the kmod, so they are
-// not passed here; only the domain is (the kernel cannot infer a ROS_DOMAIN_ID).
-struct ioctl_add_discovery_agent_args
-{
-  uint32_t domain_id;
-  bool ret_owned_by_caller;  // false: someone else owns this (ns, domain); caller must exit
-};
-
-// The caller's IPC namespace and pid come from `current` in the kmod, so they are
-// not passed here; only the domain is (the kernel cannot infer a ROS_DOMAIN_ID).
-struct ioctl_discovery_agent_exists_args
-{
-  uint32_t domain_id;
-  bool
-    ret_exists;  // whether an agent is registered for this (ns, domain); read-only liveness query
-};
-
-struct ioctl_set_ros2_subscriber_num_args
-{
-  struct name_info topic_name;
-  uint32_t ros2_subscriber_num;
-};
-
-struct ioctl_set_ros2_publisher_num_args
-{
-  struct name_info topic_name;
-  uint32_t ros2_publisher_num;
-};
-
-struct ioctl_add_domain_bridge_args
-{
-  // topic_name_from / topic_name_to may differ (rename); equal for a plain bridge.
-  struct name_info topic_name_from;
-  struct name_info topic_name_to;
-  uint32_t from_domain;
-  uint32_t to_domain;
-};
-
-// Bridges every topic whose name starts with topic_name_prefix, pairing it with the identical
-// name in the other domain. For topic families whose full names appear only at runtime and so
-// cannot be listed in a config -- an Agnocast service's per-client response topics.
-struct ioctl_add_domain_bridge_prefix_args
-{
-  struct name_info topic_name_prefix;
-  uint32_t from_domain;
-  uint32_t to_domain;
-};
-
-struct ioctl_register_process_shm_args
-{
-  int32_t memfd;
-};
-
-#define AGNOCAST_GET_VERSION_CMD _IOR(0xA6, 1, struct ioctl_get_version_args)
-#define AGNOCAST_ADD_PROCESS_CMD _IOWR(0xA6, 2, union ioctl_add_process_args)
-#define AGNOCAST_ADD_SUBSCRIBER_CMD _IOWR(0xA6, 3, union ioctl_add_subscriber_args)
-#define AGNOCAST_ADD_PUBLISHER_CMD _IOWR(0xA6, 4, union ioctl_add_publisher_args)
-#define AGNOCAST_RELEASE_SUB_REF_CMD _IOW(0xA6, 6, struct ioctl_update_entry_args)
-#define AGNOCAST_PUBLISH_MSG_CMD _IOWR(0xA6, 7, union ioctl_publish_msg_args)
-#define AGNOCAST_RECEIVE_MSG_CMD _IOWR(0xA6, 8, union ioctl_receive_msg_args)
-#define AGNOCAST_TAKE_MSG_CMD _IOWR(0xA6, 9, union ioctl_take_msg_args)
-#define AGNOCAST_GET_SUBSCRIBER_NUM_CMD _IOWR(0xA6, 10, union ioctl_get_subscriber_num_args)
-#define AGNOCAST_GET_SUBSCRIBER_QOS_CMD _IOWR(0xA6, 12, struct ioctl_get_subscriber_qos_args)
-#define AGNOCAST_GET_PUBLISHER_QOS_CMD _IOWR(0xA6, 13, struct ioctl_get_publisher_qos_args)
-#define AGNOCAST_ADD_BRIDGE_CMD _IOWR(0xA6, 14, struct ioctl_add_bridge_args)
-#define AGNOCAST_REMOVE_BRIDGE_CMD _IOW(0xA6, 15, struct ioctl_remove_bridge_args)
-#define AGNOCAST_GET_PUBLISHER_NUM_CMD _IOWR(0xA6, 16, union ioctl_get_publisher_num_args)
-#define AGNOCAST_REMOVE_SUBSCRIBER_CMD _IOW(0xA6, 17, struct ioctl_remove_subscriber_args)
-#define AGNOCAST_REMOVE_PUBLISHER_CMD _IOW(0xA6, 18, struct ioctl_remove_publisher_args)
-// Experimental split transport: EMFILE never consumes a sample or mapping.
-#define AGNOCAST_HAS_RETRYABLE_MEMFD_CMD _IO(0xA6, 37)
-// Returns zero when the driver can retain and return reader-held history.
-#define AGNOCAST_HAS_DEFERRED_HISTORY_CMD _IO(0xA6, 36)
-#define AGNOCAST_REMOVE_PUBLISHER_AND_RELEASE_CMD \
-  _IOWR(0xA6, 35, struct ioctl_remove_publisher_and_release_args)
-#define AGNOCAST_CHECK_AND_REQUEST_BRIDGE_SHUTDOWN_CMD \
-  _IOR(0xA6, 19, struct ioctl_check_and_request_bridge_shutdown_args)
-#define AGNOCAST_SET_ROS2_SUBSCRIBER_NUM_CMD \
-  _IOW(0xA6, 25, struct ioctl_set_ros2_subscriber_num_args)
-#define AGNOCAST_SET_ROS2_PUBLISHER_NUM_CMD _IOW(0xA6, 26, struct ioctl_set_ros2_publisher_num_args)
-#define AGNOCAST_NOTIFY_BRIDGE_SHUTDOWN_CMD _IO(0xA6, 27)
-#define AGNOCAST_ADD_DOMAIN_BRIDGE_CMD _IOW(0xA6, 28, struct ioctl_add_domain_bridge_args)
-#define AGNOCAST_DISCOVERY_AGENT_SHOULD_EXIT_CMD \
-  _IOWR(0xA6, 29, struct ioctl_discovery_agent_should_exit_args)
-#define AGNOCAST_ADD_DISCOVERY_AGENT_CMD _IOWR(0xA6, 30, struct ioctl_add_discovery_agent_args)
-#define AGNOCAST_DISCOVERY_AGENT_EXISTS_CMD \
-  _IOWR(0xA6, 31, struct ioctl_discovery_agent_exists_args)
-#define AGNOCAST_ADD_DOMAIN_BRIDGE_PREFIX_CMD \
-  _IOW(0xA6, 32, struct ioctl_add_domain_bridge_prefix_args)
-#define AGNOCAST_GET_NODE_NAMES_CMD _IOWR(0xA6, 33, union ioctl_get_node_names_args)
-#define AGNOCAST_REGISTER_PROCESS_SHM_CMD _IOW(0xA6, 34, struct ioctl_register_process_shm_args)
-
-// ================================================
-// ros2cli ioctls
-
-#define MAX_TOPIC_NUM 2048
-
-union ioctl_topic_list_args {
-  struct
-  {
-    uint64_t topic_name_buffer_addr;
-    // Parallel array of uint32 domain_ids, one per returned topic name. The same
-    // topic name can appear in multiple domains, so the caller pairs name[i] with
-    // domain_id[i] to disambiguate. Pass 0 to skip domain output.
-    uint64_t domain_id_buffer_addr;
-    uint32_t topic_name_buffer_size;
-  };
-  uint32_t ret_topic_num;
-};
-
-union ioctl_node_info_args {
-  struct
-  {
-    struct name_info node_name;
-    uint64_t topic_name_buffer_addr;
-    uint32_t topic_name_buffer_size;
-  };
-  uint32_t ret_topic_num;
-};
-
-struct topic_info_ret
-{
-  char node_name[NODE_NAME_BUFFER_SIZE];
-  uint32_t qos_depth;
-  bool qos_is_transient_local;
-  bool qos_is_reliable;
-  bool is_bridge;
-};
-
-union ioctl_topic_info_args {
-  struct
-  {
-    struct name_info topic_name;
-    uint64_t topic_info_ret_buffer_addr;
-    uint32_t topic_info_ret_buffer_size;
-    // Which domain's endpoints to return. A topic name can exist in multiple
-    // domains; the caller selects one (paired with get_topic_list output).
-    uint32_t domain_id;
-  };
-  uint32_t ret_topic_info_ret_num;
-};
-
-#define AGNOCAST_GET_TOPIC_LIST_CMD _IOWR(0xA6, 20, union ioctl_topic_list_args)
-#define AGNOCAST_GET_TOPIC_SUBSCRIBER_INFO_CMD _IOWR(0xA6, 21, union ioctl_topic_info_args)
-#define AGNOCAST_GET_TOPIC_PUBLISHER_INFO_CMD _IOWR(0xA6, 22, union ioctl_topic_info_args)
-#define AGNOCAST_GET_NODE_SUBSCRIBER_TOPICS_CMD _IOWR(0xA6, 23, union ioctl_node_info_args)
-#define AGNOCAST_GET_NODE_PUBLISHER_TOPICS_CMD _IOWR(0xA6, 24, union ioctl_node_info_args)
 
 // ================================================
 // public macros and functions in agnocast_main.c
@@ -458,14 +25,32 @@ void agnocast_exit_device(void);
 
 int agnocast_ioctl_add_subscriber(
   const char * topic_name, const struct ipc_namespace * ipc_ns, const char * node_name,
-  const pid_t subscriber_pid, const uint32_t qos_depth, const bool qos_is_transient_local,
-  const bool qos_is_reliable, const bool is_take_sub, const bool ignore_local_publications,
-  const bool is_bridge, const int32_t eventfd, union ioctl_add_subscriber_args * ioctl_ret);
+  const char * type_name, const pid_t subscriber_pid, const uint32_t qos_depth,
+  const bool qos_is_transient_local, const bool qos_is_reliable, const bool is_take_sub,
+  const bool ignore_local_publications, const bool is_bridge, const bool paused,
+  const int32_t eventfd, union ioctl_add_subscriber_args * ioctl_ret);
+
+int agnocast_ioctl_set_bridge_route(
+  const char * topic_name, const struct ipc_namespace * ipc_ns, const pid_t caller_pid,
+  const struct ioctl_set_bridge_route_args * route_args);
+
+int agnocast_ioctl_set_bridge_qos(
+  const char * topic_name, const struct ipc_namespace * ipc_ns, const pid_t caller_pid,
+  const struct ioctl_set_bridge_qos_args * qos_args);
+
+int agnocast_ioctl_set_bridge_writer_matched(
+  const char * topic_name, const struct ipc_namespace * ipc_ns, const pid_t caller_pid,
+  const struct ioctl_set_bridge_writer_matched_args * matched_args);
+
+int agnocast_ioctl_get_topic_endpoints(
+  const char * topic_name, const struct ipc_namespace * ipc_ns,
+  union ioctl_topic_endpoints_args * endpoints_args);
 
 int agnocast_ioctl_add_publisher(
   const char * topic_name, const struct ipc_namespace * ipc_ns, const char * node_name,
-  const pid_t publisher_pid, const uint32_t qos_depth, const bool qos_is_transient_local,
-  const bool is_bridge, union ioctl_add_publisher_args * ioctl_ret);
+  const char * type_name, const pid_t publisher_pid, const uint32_t qos_depth,
+  const bool qos_is_transient_local, const bool is_bridge,
+  union ioctl_add_publisher_args * ioctl_ret);
 
 int agnocast_ioctl_release_message_entry_reference(
   const char * topic_name, const struct ipc_namespace * ipc_ns, const topic_local_id_t pubsub_id,
@@ -473,7 +58,7 @@ int agnocast_ioctl_release_message_entry_reference(
 
 int agnocast_ioctl_receive_msg(
   const char * topic_name, const struct ipc_namespace * ipc_ns,
-  const topic_local_id_t subscriber_id, struct publisher_shm_info_internal * pub_shm_infos,
+  const topic_local_id_t subscriber_id, struct publisher_shm_info * pub_shm_infos,
   uint32_t pub_shm_infos_size, union ioctl_receive_msg_args * ioctl_ret);
 
 int agnocast_ioctl_publish_msg(
@@ -483,26 +68,36 @@ int agnocast_ioctl_publish_msg(
 int agnocast_ioctl_take_msg(
   const char * topic_name, const struct ipc_namespace * ipc_ns,
   const topic_local_id_t subscriber_id, bool allow_same_message,
-  struct publisher_shm_info_internal * pub_shm_infos, uint32_t pub_shm_infos_size,
+  struct publisher_shm_info * pub_shm_infos, uint32_t pub_shm_infos_size,
   union ioctl_take_msg_args * ioctl_ret);
 
 int agnocast_ioctl_add_process(
   const pid_t pid, const struct ipc_namespace * ipc_ns, const enum process_role role,
   const uint32_t domain_id, union ioctl_add_process_args * ioctl_ret);
 
-int agnocast_ioctl_register_process_shm(const pid_t pid, const int32_t memfd);
-
 int agnocast_ioctl_get_subscriber_num(
   const char * topic_name, const struct ipc_namespace * ipc_ns, const pid_t pid,
   union ioctl_get_subscriber_num_args * ioctl_ret);
+
+// The same, but ret_ros2_subscriber_num counts only the ROS 2 subscribers the bridge reaches from
+// the publisher (see ioctl_get_subscriber_num_args::for_publisher).
+int agnocast_ioctl_get_subscriber_num_for_publisher(
+  const char * topic_name, const struct ipc_namespace * ipc_ns, const pid_t pid,
+  const topic_local_id_t publisher_id, union ioctl_get_subscriber_num_args * ioctl_ret);
 
 int agnocast_ioctl_get_publisher_num(
   const char * topic_name, const struct ipc_namespace * ipc_ns,
   union ioctl_get_publisher_num_args * ioctl_ret);
 
+// The same, but ret_ros2_publisher_num counts only the ROS 2 publishers the bridge reaches the
+// subscriber from (see ioctl_get_publisher_num_args::for_subscriber).
+int agnocast_ioctl_get_publisher_num_for_subscriber(
+  const char * topic_name, const struct ipc_namespace * ipc_ns,
+  const topic_local_id_t subscriber_id, union ioctl_get_publisher_num_args * ioctl_ret);
+
 int agnocast_ioctl_get_topic_list(
-  const struct ipc_namespace * ipc_ns, char * topic_name_buf, uint32_t * domain_id_buf,
-  const uint32_t buf_topic_num, uint32_t * ret_topic_num);
+  const struct ipc_namespace * ipc_ns, const uint32_t max_topic_num, char ** topic_name_buf,
+  uint32_t ** domain_id_buf, uint32_t * ret_topic_num);
 
 int agnocast_ioctl_get_node_names(
   const struct ipc_namespace * ipc_ns, const pid_t pid, char * buf, const uint32_t buf_node_num,
@@ -578,6 +173,14 @@ int agnocast_ioctl_add_discovery_agent(
 int agnocast_ioctl_discovery_agent_exists(
   const struct ipc_namespace * ipc_ns, const uint32_t domain_id, bool * ret_exists);
 
+// Returns the exited process's global pid, or -1 if the namespace has none.
+pid_t agnocast_ioctl_get_exit_process(
+  const struct ipc_namespace * ipc_ns, struct ioctl_get_exit_process_args * ioctl_ret);
+
+void agnocast_commit_exit_process(
+  const struct ipc_namespace * ipc_ns, pid_t global_pid, pid_t caller_pid,
+  bool * ret_daemon_should_exit);
+
 void agnocast_process_exit_cleanup(const pid_t pid);
 
 void agnocast_enqueue_exit_pid(const pid_t pid);
@@ -592,7 +195,7 @@ int agnocast_increment_message_entry_rc(
   const int64_t entry_id);
 int agnocast_get_alive_proc_num(void);
 int agnocast_get_discovery_agent_num(void);
-bool agnocast_is_proc_alive(const pid_t pid);
+bool agnocast_is_proc_exited(const pid_t pid);
 int agnocast_get_topic_entries_num(const char * topic_name, const struct ipc_namespace * ipc_ns);
 int64_t agnocast_get_latest_received_entry_id(
   const char * topic_name, const struct ipc_namespace * ipc_ns,
@@ -619,5 +222,4 @@ bool agnocast_get_domain_rule(
 // or 0 if no such wrapper exists. Used to observe domain-bridge grouping.
 int agnocast_topic_wrapper_refcnt(
   const char * topic_name, const struct ipc_namespace * ipc_ns, uint32_t domain_id);
-int agnocast_register_publisher_memf(const pid_t publisher_pid, struct file ** ret_memf);
 #endif

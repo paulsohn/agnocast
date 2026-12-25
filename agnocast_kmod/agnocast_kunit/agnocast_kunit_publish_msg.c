@@ -4,8 +4,10 @@
 #include "../agnocast.h"
 #include "../agnocast_memory_allocator.h"
 #include "agnocast_kunit_eventfd.h"
+#include "agnocast_kunit_helpers.h"
 
 #include <kunit/test.h>
+#include <linux/delay.h>
 
 static char * topic_name = "/kunit_test_topic";
 static char * node_name = "/kunit_test_node";
@@ -25,15 +27,9 @@ static topic_local_id_t add_subscriber_with_eventfd(
   struct kunit * test, const pid_t pid, const int eventfd, const bool ignore_local_publications,
   const bool sub_is_bridge)
 {
-  union ioctl_add_subscriber_args add_subscriber_args;
-  KUNIT_ASSERT_EQ(
-    test,
-    agnocast_ioctl_add_subscriber(
-      topic_name, current->nsproxy->ipc_ns, node_name, pid, qos_depth, qos_is_transient_local,
-      qos_is_reliable, is_take_sub, ignore_local_publications, sub_is_bridge, eventfd,
-      &add_subscriber_args),
-    0);
-  return add_subscriber_args.ret_id;
+  return agnocast_kunit_setup_subscriber(
+    test, topic_name, node_name, pid, qos_depth, qos_is_transient_local, qos_is_reliable,
+    is_take_sub, ignore_local_publications, sub_is_bridge, eventfd);
 }
 
 // Same, but in a process of its own, registered in the given domain.
@@ -42,14 +38,7 @@ static topic_local_id_t setup_one_subscriber_in_domain_with_eventfd(
   const bool ignore_local_publications)
 {
   subscriber_pid++;
-
-  union ioctl_add_process_args add_process_args;
-  KUNIT_ASSERT_EQ(
-    test,
-    agnocast_ioctl_add_process(
-      subscriber_pid, current->nsproxy->ipc_ns, PROCESS_ROLE_APPLICATION, domain_id,
-      &add_process_args),
-    0);
+  agnocast_kunit_setup_process(test, subscriber_pid, domain_id);
   return add_subscriber_with_eventfd(
     test, subscriber_pid, eventfd, ignore_local_publications, sub_is_bridge);
 }
@@ -72,22 +61,9 @@ static void setup_publisher_in_domain(
   struct kunit * test, const pid_t pid, const uint32_t domain_id, const bool pub_is_bridge,
   topic_local_id_t * publisher_id, uint64_t * ret_addr)
 {
-  union ioctl_add_process_args add_process_args;
-  KUNIT_ASSERT_EQ(
-    test,
-    agnocast_ioctl_add_process(
-      pid, current->nsproxy->ipc_ns, PROCESS_ROLE_APPLICATION, domain_id, &add_process_args),
-    0);
-  *ret_addr = add_process_args.ret_addr;
-
-  union ioctl_add_publisher_args add_publisher_args;
-  KUNIT_ASSERT_EQ(
-    test,
-    agnocast_ioctl_add_publisher(
-      topic_name, current->nsproxy->ipc_ns, node_name, pid, qos_depth, qos_is_transient_local,
-      pub_is_bridge, &add_publisher_args),
-    0);
-  *publisher_id = add_publisher_args.ret_id;
+  *ret_addr = agnocast_kunit_setup_process(test, pid, domain_id);
+  *publisher_id = agnocast_kunit_setup_publisher(
+    test, topic_name, node_name, pid, qos_depth, qos_is_transient_local, pub_is_bridge);
 }
 
 static void setup_one_publisher(
@@ -439,23 +415,13 @@ void test_case_publish_msg_does_not_signal_take_sub(struct kunit * test)
   setup_one_publisher(test, &publisher_id, &ret_addr);
 
   subscriber_pid++;
-  union ioctl_add_process_args add_process_args;
-  KUNIT_ASSERT_EQ(
-    test,
-    agnocast_ioctl_add_process(
-      subscriber_pid, current->nsproxy->ipc_ns, PROCESS_ROLE_APPLICATION, 0, &add_process_args),
-    0);
+  agnocast_kunit_setup_process(test, subscriber_pid, 0);
 
   const int take_eventfd = 0;
   const int notify_eventfd = 1;
-  union ioctl_add_subscriber_args take_sub_args;
-  KUNIT_ASSERT_EQ(
-    test,
-    agnocast_ioctl_add_subscriber(
-      topic_name, current->nsproxy->ipc_ns, node_name, subscriber_pid, qos_depth,
-      qos_is_transient_local, qos_is_reliable, true /* is_take_sub */, false, is_bridge,
-      take_eventfd, &take_sub_args),
-    0);
+  agnocast_kunit_setup_subscriber(
+    test, topic_name, node_name, subscriber_pid, qos_depth, qos_is_transient_local, qos_is_reliable,
+    true /* is_take_sub */, false, is_bridge, take_eventfd);
   add_subscriber_with_eventfd(test, subscriber_pid, notify_eventfd, false, is_bridge);
 
   union ioctl_publish_msg_args ioctl_publish_msg_ret = {0};
@@ -480,12 +446,7 @@ void test_case_publish_msg_signals_large_fanout(struct kunit * test)
 
   const int subscriber_num = 100;
   subscriber_pid++;
-  union ioctl_add_process_args add_process_args;
-  KUNIT_ASSERT_EQ(
-    test,
-    agnocast_ioctl_add_process(
-      subscriber_pid, current->nsproxy->ipc_ns, PROCESS_ROLE_APPLICATION, 0, &add_process_args),
-    0);
+  agnocast_kunit_setup_process(test, subscriber_pid, 0);
   for (int eventfd = 0; eventfd < subscriber_num; eventfd++) {
     add_subscriber_with_eventfd(test, subscriber_pid, eventfd, false, is_bridge);
   }
@@ -589,8 +550,9 @@ void test_case_publish_msg_stops_signaling_removed_subscriber(struct kunit * tes
   KUNIT_EXPECT_EQ(test, signal_count_of(kept_eventfd), 1);
 }
 
-// Process-exit cleanup must unlink a subscriber from notify lists just like REMOVE_SUBSCRIBER;
-// leaving it behind would make the next publish signal a released context.
+// A subscriber also has to leave the notify lists when its process exits, which reaches the unlink
+// through the exit handler instead of REMOVE_SUBSCRIBER. Leaving it behind would make the next
+// publish signal a released context.
 void test_case_publish_msg_stops_signaling_exited_subscriber(struct kunit * test)
 {
   // Arrange
@@ -605,7 +567,9 @@ void test_case_publish_msg_stops_signaling_exited_subscriber(struct kunit * test
   const pid_t exiting_pid = subscriber_pid;  // the helper advanced it to the pid it used
   setup_one_subscriber_with_eventfd(test, kept_eventfd, false);
 
-  agnocast_process_exit_cleanup(exiting_pid);
+  agnocast_enqueue_exit_pid(exiting_pid);
+  msleep(20);
+  KUNIT_ASSERT_TRUE(test, agnocast_is_proc_exited(exiting_pid));
 
   // Act
   union ioctl_publish_msg_args ioctl_publish_msg_ret = {0};
@@ -658,8 +622,9 @@ void test_case_publish_msg_address_above_mempool(struct kunit * test)
   KUNIT_EXPECT_EQ(test, agnocast_get_topic_entries_num(topic_name, current->nsproxy->ipc_ns), 0);
 }
 
-// A publisher outlives its process when a subscriber still references one of its entries.
-// Publishing on that stale id must be rejected rather than dereferencing the missing process info.
+// A publisher outlives its process when a subscriber still references one of its entries: the
+// exit handler keeps publisher_info alive, but the daemon reaps process_info. Publishing on that
+// stale id must be rejected rather than dereferencing the missing mempool.
 void test_case_publish_msg_no_process(struct kunit * test)
 {
   // Arrange
@@ -683,8 +648,20 @@ void test_case_publish_msg_no_process(struct kunit * test)
       topic_name, current->nsproxy->ipc_ns, subscriber_id, first_publish_ret.ret_entry_id),
     0);
 
-  // The referenced entry keeps publisher_info alive while cleanup removes process_info.
-  agnocast_process_exit_cleanup(exiting_pid);
+  // The referenced entry keeps publisher_info alive through the exit handler.
+  agnocast_enqueue_exit_pid(exiting_pid);
+  msleep(20);
+  KUNIT_ASSERT_TRUE(test, agnocast_is_proc_exited(exiting_pid));
+
+  // The unlink daemon then reaps process_info, leaving the publisher without one.
+  struct ioctl_get_exit_process_args get_exit_args;
+  memset(&get_exit_args, 0, sizeof(get_exit_args));
+  const pid_t global_pid =
+    agnocast_ioctl_get_exit_process(current->nsproxy->ipc_ns, &get_exit_args);
+  KUNIT_ASSERT_EQ(test, global_pid, exiting_pid);
+  KUNIT_ASSERT_EQ(test, get_exit_args.ret_pid, exiting_pid);
+  bool daemon_should_exit = false;
+  agnocast_commit_exit_process(current->nsproxy->ipc_ns, global_pid, -1, &daemon_should_exit);
 
   union ioctl_publish_msg_args ioctl_publish_msg_ret;
 

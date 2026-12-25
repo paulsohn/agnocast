@@ -4,8 +4,11 @@
 #include "agnocast/node/agnocast_context.hpp"
 #include "agnocast/node/agnocast_node.hpp"
 
+#include <rosidl_runtime_cpp/message_initialization.hpp>
+
 #include <chrono>
 #include <cstring>
+#include <memory>
 
 using namespace std::chrono;
 using namespace std::chrono_literals;
@@ -28,8 +31,10 @@ uint32_t get_reachable_agnocast_sub_count(const std::string & topic_name)
     exit(EXIT_FAILURE);
   }
 
+  // On a request topic, a bridge subscriber is the A2R bridge's service, which does answer. The
+  // kmod counts those apart from the others.
   return args.ret_same_process_subscriber_num + args.ret_other_process_subscriber_num +
-         args.ret_other_domain_subscriber_num;
+         args.ret_other_domain_subscriber_num + args.ret_bridge_subscriber_num;
 }
 
 bool service_is_ready_core(const std::string & service_name)
@@ -113,38 +118,18 @@ GenericClient::SharedFutureAndRequestId GenericClient::async_send_request(
   ipc_shared_ptr<void> && request, std::function<void(SharedFuture)> && callback)
 {
   SharedFuture shared_future;
-  auto generic_request_wrapper =
-    GenericRequestWrapper(service_ts_bundle_.request_members, std::move(request));
-  int64_t seqno = generic_request_wrapper.seqno();
-
-  {
-    std::lock_guard<std::mutex> lock(seqno2_response_call_info_mtx_);
-    auto it = seqno2_response_call_info_.try_emplace(seqno, std::move(callback)).first;
-    shared_future = it->second.shared_future.value();
-  }
-
-  publisher_->publish(std::move(generic_request_wrapper).take_request(), [this](void * p) {
-    GenericRequestWrapper::free(p, this->service_ts_bundle_.request_members);
-  });
+  const int64_t seqno = send_request_impl(
+    std::move(request), ResponseCallInfo(std::move(callback)),
+    [&shared_future](ResponseCallInfo & info) { shared_future = info.shared_future.value(); });
   return {std::move(shared_future), seqno};
 }
 
 GenericClient::FutureAndRequestId GenericClient::async_send_request(ipc_shared_ptr<void> && request)
 {
   Future future;
-  auto generic_request_wrapper =
-    GenericRequestWrapper(service_ts_bundle_.request_members, std::move(request));
-  int64_t seqno = generic_request_wrapper.seqno();
-
-  {
-    std::lock_guard<std::mutex> lock(seqno2_response_call_info_mtx_);
-    auto it = seqno2_response_call_info_.try_emplace(seqno).first;
-    future = it->second.promise.get_future();
-  }
-
-  publisher_->publish(std::move(generic_request_wrapper).take_request(), [this](void * p) {
-    GenericRequestWrapper::free(p, this->service_ts_bundle_.request_members);
-  });
+  const int64_t seqno = send_request_impl(
+    std::move(request), ResponseCallInfo(),
+    [&future](ResponseCallInfo & info) { future = info.promise.get_future(); });
   return {std::move(future), seqno};
 }
 
