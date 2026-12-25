@@ -1,6 +1,6 @@
 # rmw_agnocast
 
-> **Pilot 5 development.** See the [rewrite plan](PILOT5.md) and [verification journal](qualification/pilot5/JOURNAL.md). The evaluation instructions below describe the tagged Pilot 4 reference.
+> **Pilot 5 development on Agnocast 3.0.0.** Follow the [isolated build and guest checks](qualification/v3/README.md#shared-transport) for this branch. See the [3.0.0 journal](qualification/v3/JOURNAL.md) for results. The evaluation instructions below describe the tagged Pilot 4 reference.
 
 > [Pilot 4](PILOT4.md) requires the matching **2.4.1+rmw.2** driver.
 > Stock 2.4.1 and Pilot 3 drivers are incompatible despite the common protocol number.
@@ -74,8 +74,8 @@ executor, warmup, missing messages and what each timestamp measures.
 |---|---|
 | `src/rcl` | Patched [ros2/rcl Lyrical 10.4.6](https://github.com/ros2/rcl/tree/3266126f461b1f6774769d632f75248b4cd50179/rcl). A per-node lock protects type registrations and type-description responses. |
 | `src/rclcpp` | Patched rclcpp package from [ros2/rclcpp 32.0.3](https://github.com/ros2/rclcpp/tree/9a1e199abeea7ac07363d5c890bdf9078d2d3b3d/rclcpp), including shared ownership for retained subscription loans. |
-| `agnocast_heaphook/`, `agnocast_kmod/` | Host runtime sources from [AWF Agnocast 2.4.1](https://github.com/autowarefoundation/agnocast/tree/a6034b52ef9ce798a668fbafba9ce15e46436846). The kernel module includes the #1663 memfd changes and local fixes. Both host components sit outside the colcon overlay. |
-| `src/agnocast_transport` | Shared transport and heap hook entry point derived from AWF Agnocast 2.4.1 and the memfd work in #1663. |
+| `agnocast_heaphook/`, `agnocast_kmod/` | Host runtime sources from [AWF Agnocast 3.0.0](https://github.com/autowarefoundation/agnocast/tree/cf62796f7b4953001584307b28033b1d982bccff). The pilot driver adds subscriber slot reuse and publisher history reclamation. Both host components sit outside the colcon overlay. |
+| `src/agnocast_transport` | Shared transport and heap hook entry point using 3.0.0 named pools and the ioctl header from agnocast_ioctl_wrapper. |
 | `src/agnocastlib` | Native C++ client, executors and bridge. Native discovery, CLI tools and components are sibling packages. |
 | `src/agnocast_buffer` | Optional read-only access to shared ROS Buffer payloads for C++ subscribers. |
 | `src/rmw_agnocast` | Native RMW implementation. |
@@ -84,6 +84,6 @@ executor, warmup, missing messages and what each timestamp measures.
 
 The original overlay history was extracted with `git filter-repo` from [the tested colcon revision](https://github.com/paulsohn/autoware/commit/1592a744da2d46b06ea10fa0a8b9646f4c9bf64b). History follows the selected packages and migration guide, with package directories moved to their current paths. Original commit IDs changed during filtering. The source experiment retains the benchmark fixtures and journal.
 
-The host runtime history was filtered separately from the same upstream release. It includes the earlier paths `kmod/`, `src/agnocast_heaphook_rust/` and `src/agnocast_heaphook/`. To follow an individual file across renames, run `git log --follow -- agnocast_kmod/agnocast_main.c` or `git log --follow -- agnocast_heaphook/src/lib.rs`.
+The host runtime history was filtered separately before the 3.0.0 refresh. It includes the earlier paths `kmod/`, `src/agnocast_heaphook_rust/` and `src/agnocast_heaphook/`. To follow an individual file across renames, run `git log --follow -- agnocast_kmod/agnocast_main.c` or `git log --follow -- agnocast_heaphook/src/lib.rs`.
 
 Both clients depend on `agnocast_transport`. Applications using the ROS middleware can omit the native client and its tools. Local graph queries use the RMW graph registry. Cross-island route discovery uses the gateway and `rmw_agnocast_discovery_msgs`. Native observer tools do not receive endpoint annotations from the RMW.
