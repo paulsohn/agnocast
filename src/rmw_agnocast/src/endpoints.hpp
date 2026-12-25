@@ -21,12 +21,13 @@ namespace endpoints __attribute__((visibility("hidden")))
 {
 using rosidl_typesupport_introspection_cpp::MessageMembers;
 
-/// Cross-process data contains only vectors. Never send a Buffer vtable or shared_ptr.
+/// A prepared frame stores primitive spans followed by length-prefixed string bytes.
+/// Other writers keep the original CDR representation. Only the sender owns the vectors.
 struct BufferFrame
 {
-  // Full CDR for C/serialized writers, otherwise CDR with empty payload slots.
-  std::vector<uint8_t> cdr;
+  std::vector<uint8_t> metadata;
   std::vector<std::vector<uint8_t>> payloads;
+  bool prepared{};
 };
 
 /// Private service loan layout is RpcFrame, SampleHeader, then inline CDR bytes.
@@ -35,6 +36,10 @@ struct RpcFrame
   rmw_request_id_t request;
   size_t size;
 };
+
+struct BufferPlan;
+/// Resolve fixed field locations once. Variable-layout messages keep the recursive conversion.
+std::shared_ptr<const BufferPlan> make_buffer_plan(const MessageMembers & members);
 
 struct Endpoint
 {
@@ -47,6 +52,7 @@ struct Endpoint
   std::shared_ptr<Deadline> deadline;
   bool internal;
   bool cdr_wire{};
+  std::shared_ptr<const BufferPlan> buffer_plan;
   /// Return whether the wire object uses the native ROS C++ message layout.
   bool typed_wire() const { return !internal && !cdr_wire; }
   /// Return the size of the wire object itself, excluding separately allocated payloads.
@@ -147,7 +153,7 @@ public:
   void publish_bytes(
     const rmw_serialized_message_t & bytes,
     const std::vector<const rosidl::Buffer<uint8_t> *> & fields = {},
-    rosidl::Buffer<uint8_t> * transferable = nullptr);
+    rosidl::Buffer<uint8_t> * transferable = nullptr, const void * source = nullptr);
   /// Destroy the message according to its wire representation and release its storage.
   void destroy(void * p);
   /// Return an unpublished loan and destroy its application-side contents.

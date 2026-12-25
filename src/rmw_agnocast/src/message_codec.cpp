@@ -11,6 +11,192 @@ namespace rmw_agnocast::endpoints
 {
 using namespace rosidl_typesupport_introspection_cpp;
 
+struct BufferFields
+{
+  std::vector<size_t> buffers;
+  std::vector<size_t> strings;
+};
+
+// Build the copy schedule once. Only primitive subobjects are copied, never
+// message padding, container control blocks or C++ object headers.
+struct CopyPlan
+{
+  const MessageMembers * type;
+  struct Span
+  {
+    size_t offset, bytes;
+  };
+  std::vector<Span> spans;
+  /// Extend the copy plan with the fixed-size fields at the supplied base offset.
+  bool append(const MessageMembers & members, size_t base, BufferFields * fields = nullptr)
+  {
+    for (size_t i = 0; i < members.member_count_; ++i) {
+      const auto & f = members.members_[i];
+      if (fields && f.is_rosidl_buffer_ && f.type_id_ == ROS_TYPE_UINT8) {
+        fields->buffers.push_back(base + f.offset_);
+        continue;
+      }
+      if (fields && f.type_id_ == ROS_TYPE_STRING && !f.is_array_) {
+        fields->strings.push_back(base + f.offset_);
+        continue;
+      }
+      if (f.is_rosidl_buffer_ || (f.is_array_ && (!f.array_size_ || f.is_upper_bound_)))
+        return false;
+      size_t offset = base + f.offset_, count = f.is_array_ ? f.array_size_ : 1;
+      if (f.type_id_ == ROS_TYPE_MESSAGE) {
+        const auto & nested = *static_cast<const MessageMembers *>(f.members_->data);
+        for (size_t n = 0; n < count; ++n)
+          if (!append(nested, offset + n * nested.size_of_, fields)) return false;
+        continue;
+      }
+      size_t width;
+      switch (f.type_id_) {
+        case ROS_TYPE_BOOLEAN:
+          width = sizeof(bool);
+          break;
+        case ROS_TYPE_CHAR:
+        case ROS_TYPE_OCTET:
+        case ROS_TYPE_INT8:
+        case ROS_TYPE_UINT8:
+          width = 1;
+          break;
+        case ROS_TYPE_WCHAR:
+        case ROS_TYPE_INT16:
+        case ROS_TYPE_UINT16:
+          width = 2;
+          break;
+        case ROS_TYPE_FLOAT:
+        case ROS_TYPE_INT32:
+        case ROS_TYPE_UINT32:
+          width = 4;
+          break;
+        case ROS_TYPE_DOUBLE:
+        case ROS_TYPE_INT64:
+        case ROS_TYPE_UINT64:
+          width = 8;
+          break;
+        case ROS_TYPE_LONG_DOUBLE:
+          width = sizeof(long double);
+          break;
+        default:
+          return false;
+      }
+      spans.push_back({offset, count * width});
+    }
+    return true;
+  }
+  /// Apply the prepared byte ranges to an initialized destination message.
+  void copy(const void * source, void * dest) const
+  {
+    for (auto span : spans)
+      std::memcpy(
+        static_cast<char *>(dest) + span.offset, static_cast<const char *>(source) + span.offset,
+        span.bytes);
+  }
+};
+
+/// Offsets are relative to an initialized C++ object. No message addresses are cached.
+struct BufferPlan
+{
+  CopyPlan primitives;
+  BufferFields fields;
+
+  size_t bytes{};
+
+  /// Encode fixed spans and counted strings into one shared allocation.
+  void store(const void * source, std::vector<uint8_t> & out) const
+  {
+    const auto * base = static_cast<const char *>(source);
+    auto field = [&](size_t offset) -> const std::string & {
+      return *reinterpret_cast<const std::string *>(base + offset);
+    };
+    size_t total = bytes;
+    for (auto offset : fields.strings) {
+      const size_t n = field(offset).size();
+      if (out.max_size() - total < sizeof(n) || n > out.max_size() - total - sizeof(n))
+        throw std::length_error("shared string metadata too large");
+      total += sizeof(n) + n;
+    }
+    out.resize(total);
+    size_t pos = 0;
+    for (const auto & span : primitives.spans) {
+      std::memcpy(out.data() + pos, base + span.offset, span.bytes);
+      pos += span.bytes;
+    }
+    for (auto offset : fields.strings) {
+      const auto & value = field(offset);
+      const size_t n = value.size();
+      std::memcpy(out.data() + pos, &n, sizeof(n));
+      pos += sizeof(n);
+      std::memcpy(out.data() + pos, value.data(), n);
+      pos += n;
+    }
+  }
+
+  /// Check each length before copying into the initialized destination.
+  void restore(const std::vector<uint8_t> & in, void * target) const
+  {
+    auto * base = static_cast<char *>(target);
+    size_t pos = 0;
+    auto consume = [&](size_t n) {
+      if (n > in.size() - pos) throw std::runtime_error("short shared metadata");
+      const auto * data = in.data() + pos;
+      pos += n;
+      return data;
+    };
+    for (const auto & span : primitives.spans)
+      std::memcpy(base + span.offset, consume(span.bytes), span.bytes);
+    for (auto offset : fields.strings) {
+      size_t n;
+      std::memcpy(&n, consume(sizeof(n)), sizeof(n));
+      reinterpret_cast<std::string *>(base + offset)->assign(
+        reinterpret_cast<const char *>(consume(n)), n);
+    }
+    if (pos != in.size()) throw std::runtime_error("trailing shared metadata");
+  }
+};
+
+std::shared_ptr<const BufferPlan> make_buffer_plan(const MessageMembers & members)
+{
+  auto plan = std::make_shared<BufferPlan>();
+  plan->primitives.type = &members;
+  if (!plan->primitives.append(members, 0, &plan->fields)) return {};
+  if (plan->fields.buffers.empty()) return {};
+  for (const auto & span : plan->primitives.spans) plan->bytes += span.bytes;
+  return plan;
+}
+
+void Writer::publish_bytes(
+  const rmw_serialized_message_t & bytes,
+  const std::vector<const rosidl::Buffer<uint8_t> *> & fields,
+  rosidl::Buffer<uint8_t> * transferable, const void * source)
+{
+  auto loan = publisher.borrow_loaned_message(wire_size() + sizeof(SampleHeader));
+  auto * frame = new (loan.get()) BufferFrame;
+  try {
+    // Construct strings and vectors only while the publisher pool is active.
+    frame->prepared = source != nullptr;
+    if (source)
+      buffer_plan->store(source, frame->metadata);
+    else
+      frame->metadata.assign(bytes.buffer, bytes.buffer + bytes.buffer_length);
+    // Allocate every payload inside the active publisher pool.
+    frame->payloads.reserve(fields.size());
+    for (const auto * field : fields) {
+      if (field == transferable) {
+        auto & storage = static_cast<std::vector<uint8_t> &>(*transferable);
+        frame->payloads.push_back(std::move(storage));
+      } else {
+        frame->payloads.push_back(field->to_vector());
+      }
+    }
+  } catch (...) {
+    publisher.cancel_message(std::move(loan), [this](void * p) { destroy(p); });
+    throw;
+  }
+  send(std::move(loan));
+}
+
 namespace
 {
 /// Copy a ROS C++ message field by field using its introspection metadata.
@@ -123,20 +309,34 @@ rmw_ret_t restore(
   const auto & frame = *static_cast<const BufferFrame *>(loan.get());
   // A reused destination may own a backend with an application-defined deleter.
   // Move it out before deserializing. The moved-from Buffer has empty CPU storage.
+  const auto visit = [&](auto fn) {
+    if (reader.buffer_plan) {
+      for (auto offset : reader.buffer_plan->fields.buffers)
+        fn(*reinterpret_cast<Buffer *>(static_cast<char *>(msg) + offset));
+    } else {
+      visit_buffers(*reader.members, msg, fn);
+    }
+  };
   if (retired) {
-    visit_buffers(*reader.members, msg, [retired](Buffer & buffer) {
+    visit([retired](Buffer & buffer) {
       const auto * impl = buffer.get_impl();
       if (typeid(*impl) != typeid(rosidl::CpuBufferImpl<uint8_t>))
         retired->emplace_back(std::move(buffer));
     });
   }
-  rmw_serialized_message_t bytes{};
-  bytes.buffer = const_cast<uint8_t *>(frame.cdr.data());
-  bytes.buffer_length = bytes.buffer_capacity = frame.cdr.size();
-  auto ret = rmw_deserialize(&bytes, reader.native_ts, msg);
-  if (ret != RMW_RET_OK || frame.payloads.empty()) return ret;
+  if (frame.prepared) {
+    if (!reader.buffer_plan || frame.payloads.size() != reader.buffer_plan->fields.buffers.size())
+      throw std::runtime_error("incompatible shared Buffer plan");
+    reader.buffer_plan->restore(frame.metadata, msg);
+  } else {
+    rmw_serialized_message_t bytes{};
+    bytes.buffer = const_cast<uint8_t *>(frame.metadata.data());
+    bytes.buffer_length = bytes.buffer_capacity = frame.metadata.size();
+    auto ret = rmw_deserialize(&bytes, reader.native_ts, msg);
+    if (ret != RMW_RET_OK || frame.payloads.empty()) return ret;
+  }
   std::vector<Buffer *> fields;
-  visit_buffers(*reader.members, msg, [&](Buffer & b) { fields.push_back(&b); });
+  visit([&](Buffer & b) { fields.push_back(&b); });
   if (fields.size() != frame.payloads.size()) throw std::runtime_error("Buffer count mismatch");
   auto owner = borrow ? reader.transport.retain(loan) : nullptr;
   for (size_t i = 0; i < fields.size(); ++i) {
@@ -156,27 +356,37 @@ rmw_ret_t restore(
 rmw_ret_t serialize_frame(Reader & reader, const Loan & loan, rmw_serialized_message_t * msg)
 {
   const auto & frame = *static_cast<const BufferFrame *>(loan.get());
-  if (!frame.payloads.empty()) {
+  if (frame.prepared || !frame.payloads.empty()) {
     LocalMessage local(*reader.members);
     const auto ret = restore(reader, loan, local.get(), false);
     if (ret != RMW_RET_OK) return ret;
     return rmw_serialize(local.get(), reader.native_ts, msg);
   }
-  if (msg->buffer_capacity < frame.cdr.size()) {
-    const auto ret = rmw_serialized_message_resize(msg, frame.cdr.size());
+  if (msg->buffer_capacity < frame.metadata.size()) {
+    const auto ret = rmw_serialized_message_resize(msg, frame.metadata.size());
     if (ret != RMW_RET_OK) return ret;
   }
-  std::memcpy(msg->buffer, frame.cdr.data(), frame.cdr.size());
-  msg->buffer_length = frame.cdr.size();
+  std::memcpy(msg->buffer, frame.metadata.data(), frame.metadata.size());
+  msg->buffer_length = frame.metadata.size();
   return RMW_RET_OK;
 }
 
 /// Encode metadata separately and move only an explicitly surrendered pool vector.
 rmw_ret_t publish_buffer_frame(Writer & w, const void * msg, Buffer * transferable)
 {
+  std::vector<const Buffer *> fields;
+  // Preserve lazy codec retry for endpoints whose CDR support was absent at creation.
+  if (w.buffer_plan && !w.library &&
+      std::strcmp(w.application_ts->typesupport_identifier, "rosidl_typesupport_fastrtps_cpp") == 0) {
+    fields.reserve(w.buffer_plan->fields.buffers.size());
+    for (auto offset : w.buffer_plan->fields.buffers)
+      fields.push_back(reinterpret_cast<const Buffer *>(static_cast<const char *>(msg) + offset));
+    w.publish_bytes({}, fields, transferable, msg);
+    return RMW_RET_OK;
+  }
+
   SerializedMessage scratch;
   auto & bytes = scratch.data;
-  std::vector<const Buffer *> fields;
   std::optional<LocalMessage> metadata;
   if (!w.library) {
     metadata.emplace(*w.members);
@@ -190,76 +400,6 @@ rmw_ret_t publish_buffer_frame(Writer & w, const void * msg, Buffer * transferab
 }
 
 }  // namespace
-
-// Build the copy schedule once. Only primitive subobjects are copied, never
-// message padding, container control blocks or C++ object headers.
-struct CopyPlan
-{
-  const MessageMembers * type;
-  struct Span
-  {
-    size_t offset, bytes;
-  };
-  std::vector<Span> spans;
-  /// Extend the copy plan with the fixed-size fields at the supplied base offset.
-  bool append(const MessageMembers & members, size_t base)
-  {
-    for (size_t i = 0; i < members.member_count_; ++i) {
-      const auto & f = members.members_[i];
-      if (f.is_rosidl_buffer_ || (f.is_array_ && (!f.array_size_ || f.is_upper_bound_)))
-        return false;
-      size_t offset = base + f.offset_, count = f.is_array_ ? f.array_size_ : 1;
-      if (f.type_id_ == ROS_TYPE_MESSAGE) {
-        const auto & nested = *static_cast<const MessageMembers *>(f.members_->data);
-        for (size_t n = 0; n < count; ++n)
-          if (!append(nested, offset + n * nested.size_of_)) return false;
-        continue;
-      }
-      size_t width;
-      switch (f.type_id_) {
-        case ROS_TYPE_BOOLEAN:
-          width = sizeof(bool);
-          break;
-        case ROS_TYPE_CHAR:
-        case ROS_TYPE_OCTET:
-        case ROS_TYPE_INT8:
-        case ROS_TYPE_UINT8:
-          width = 1;
-          break;
-        case ROS_TYPE_WCHAR:
-        case ROS_TYPE_INT16:
-        case ROS_TYPE_UINT16:
-          width = 2;
-          break;
-        case ROS_TYPE_FLOAT:
-        case ROS_TYPE_INT32:
-        case ROS_TYPE_UINT32:
-          width = 4;
-          break;
-        case ROS_TYPE_DOUBLE:
-        case ROS_TYPE_INT64:
-        case ROS_TYPE_UINT64:
-          width = 8;
-          break;
-        case ROS_TYPE_LONG_DOUBLE:
-          width = sizeof(long double);
-          break;
-        default:
-          return false;
-      }
-      spans.push_back({offset, count * width});
-    }
-    return true;
-  }
-  /// Apply the prepared byte ranges to an initialized destination message.
-  void copy(const void * source, void * dest) const
-  {
-    for (auto span : spans)
-      std::memcpy(
-        static_cast<char *>(dest) + span.offset, static_cast<const char *>(source) + span.offset,
-        span.bytes);
-  }
-};
 
 rmw_ret_t resolve_plan(
   const Reader & reader, const rmw_subscription_allocation_t & allocation, const CopyPlan *& plan)
