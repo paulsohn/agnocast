@@ -233,6 +233,13 @@ bool check_ipc(rclcpp::Node & node, const std::string & topic, const std::string
       auto loan = pub->borrow_loaned_message();
       auto & msg = loan.get();
       msg.data.resize(size, i);
+      // Exercise both inline and allocated metadata across process boundaries.
+      msg.header.stamp.sec = -i;
+      msg.header.stamp.nanosec = 1000u * i;
+      msg.encoding = i % 2 ? "mono8" : std::string(128, 'a' + i);
+      msg.height = i;
+      msg.is_bigendian = i % 2;
+      msg.step = 100u + i;
       if (enabled && i > 1)
         msg.header.frame_id = std::to_string(reinterpret_cast<uintptr_t>(msg.data.data()));
       pub->publish(std::move(loan));
@@ -251,6 +258,10 @@ bool check_ipc(rclcpp::Node & node, const std::string & topic, const std::string
     if (!wait([&] { return sub->take(msg, info); })) return false;
     auto bytes = agnocast_buffer::try_share(msg.data);
     if (!bytes || bytes->size() != size || bytes->front() != i || bytes->back() != i) return false;
+    if (msg.header.stamp.sec != -i || msg.header.stamp.nanosec != 1000u * i ||
+        msg.encoding != (i % 2 ? "mono8" : std::string(128, 'a' + i)) ||
+        msg.height != static_cast<uint32_t>(i) || msg.is_bigendian != i % 2 ||
+        msg.step != 100u + i) return false;
     if ((role == "reader" && i > 1) != !msg.header.frame_id.empty()) return false;
     if (!msg.header.frame_id.empty() &&
         std::stoull(msg.header.frame_id) != reinterpret_cast<uintptr_t>(bytes->data())) return false;

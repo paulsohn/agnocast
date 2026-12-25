@@ -89,6 +89,14 @@ by itself. Use the [matching Pilot 4 guest build](PILOT4.md).
 | C clients, serialized tools and service traffic | Generated codecs or serialized frames handle conversion. Fast CDR and generated Fast RTPS type support provide codecs. They do not start a Fast DDS participant. |
 
 The Buffer path uses field introspection across message types.
+For eligible C++ messages the endpoint resolves primitive spans, strings
+and byte Buffer offsets once. The writer packs the primitive values and
+length-prefixed strings into local transport metadata. No container
+headers or pointers cross through that metadata. Variable layouts such
+as a sequence of nested messages use the recursive CDR path. A serialized
+reader reconstructs the message and emits ordinary CDR for the caller.
+Both endpoints must agree on the private Buffer frame format.
+
 A publisher loan can reserve shared capacity for the first direct byte
 Buffer based on the previous payload. Transfer requires unchanged CPU
 storage and at least half the reserved capacity in use. Otherwise the writer

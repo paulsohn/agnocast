@@ -185,6 +185,7 @@ Endpoint::Endpoint(
     }
     members = static_cast<const MessageMembers *>(intro->data);
     cdr_wire = has_buffer(*members);
+    if (cdr_wire) buffer_plan = make_buffer_plan(*members);
     // A C publisher converts to the native C++ layout during a shared loan.
     // Resolve both codecs here so their process-lifetime allocations stay private.
     if (library && !cdr_wire) {
@@ -217,7 +218,7 @@ Endpoint::Endpoint(
   } else
     route = std::string(rpc ? "/_rmw_agnocast/rpc4/d" : "/_rmw_agnocast/v4/d") +
             std::to_string(owner->context->actual_domain_id) + topic + "/" + type;
-  if (cdr_wire) route += "/buffer_v1";
+  if (cdr_wire) route += "/buffer_v3";
   // Reserve room for the reliability/durability suffix and the terminating NUL.
   if (route.size() + sizeof("/r/t") > TOPIC_NAME_BUFFER_SIZE)
     route = "/_rmw_agnocast/long/" + sha256_hex(route);
@@ -301,32 +302,6 @@ bool LocalPublisherLoan::can_transfer(rosidl::Buffer<uint8_t> & buffer) const
   return address && cpu && cpu->get_storage().size() >= (capacity + 1) / 2 &&
     cpu->get_storage().capacity() == capacity &&
     reinterpret_cast<uintptr_t>(cpu->get_storage().data()) == address;
-}
-
-void Writer::publish_bytes(
-  const rmw_serialized_message_t & bytes,
-  const std::vector<const rosidl::Buffer<uint8_t> *> & fields,
-  rosidl::Buffer<uint8_t> * transferable)
-{
-  auto loan = publisher.borrow_loaned_message(wire_size() + sizeof(SampleHeader));
-  auto * frame = new (loan.get()) BufferFrame;
-  try {
-    frame->cdr.assign(bytes.buffer, bytes.buffer + bytes.buffer_length);
-    // Allocate every payload inside the active publisher pool.
-    frame->payloads.reserve(fields.size());
-    for (const auto * field : fields) {
-      if (field == transferable) {
-        auto & storage = static_cast<std::vector<uint8_t> &>(*transferable);
-        frame->payloads.push_back(std::move(storage));
-      } else {
-        frame->payloads.push_back(field->to_vector());
-      }
-    }
-  } catch (...) {
-    publisher.cancel_message(std::move(loan), [this](void * p) { destroy(p); });
-    throw;
-  }
-  send(std::move(loan));
 }
 
 void Writer::destroy(void * p)

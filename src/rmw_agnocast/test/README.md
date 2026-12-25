@@ -23,12 +23,12 @@ because some cases check exact endpoint counts. The domain isolation test
 also uses the next domain modulo 101.
 
 From the workspace root, source the ROS underlay and any dependency overlays.
-For the packaged 3.0.0 hook, run
+For the packaged 2.4.1 hook, run
 
 ```bash
 unset LD_PRELOAD
 export ROS_DOMAIN_ID=73
-export AGNOCAST_HOOK="$(dpkg-query -L agnocast-heaphook-v3.0.0 | grep '/libagnocast_heaphook[.]so$')"
+export AGNOCAST_HOOK="$(dpkg-query -L agnocast-heaphook-v2.4.1 | grep '/libagnocast_heaphook[.]so$')"
 test -f "$AGNOCAST_HOOK"
 test -r /dev/agnocast
 test -w /dev/agnocast
