@@ -303,6 +303,24 @@ struct ioctl_remove_publisher_args
   topic_local_id_t publisher_id;
 };
 
+// Repeat with the same publisher ID while ret_more is set. The final batch
+// unregisters the publisher. Addresses still held by readers are never returned.
+struct ioctl_remove_publisher_and_release_args
+{
+  struct ioctl_remove_publisher_args publisher;
+  uint32_t ret_released_num;
+  uint32_t ret_more;
+  uint64_t ret_released_addrs[MAX_RELEASE_NUM];
+};
+
+// Opt in to closing admission while outstanding readers drain. The owner
+// retries with the same ID until both ret_more and ret_pending reach zero.
+struct ioctl_retire_publisher_args
+{
+  struct ioctl_remove_publisher_and_release_args batch;
+  uint64_t ret_pending;
+};
+
 struct ioctl_add_bridge_args
 {
   struct
@@ -556,6 +574,10 @@ struct ioctl_set_bridge_writer_matched_args
 #define AGNOCAST_SET_BRIDGE_QOS_CMD _IOW(0xA6, 36, struct ioctl_set_bridge_qos_args)
 #define AGNOCAST_SET_BRIDGE_WRITER_MATCHED_CMD \
   _IOW(0xA6, 37, struct ioctl_set_bridge_writer_matched_args)
+#define AGNOCAST_REMOVE_PUBLISHER_AND_RELEASE_CMD \
+  _IOWR(0xA6, 38, struct ioctl_remove_publisher_and_release_args)
+#define AGNOCAST_HAS_DEFERRED_HISTORY_CMD _IO(0xA6, 40)
+#define AGNOCAST_RETIRE_PUBLISHER_CMD _IOWR(0xA6, 39, struct ioctl_retire_publisher_args)
 
 // ================================================
 // Size pins (LP64). The ioctl command number encodes the argument size, so any change here is an
@@ -579,6 +601,8 @@ AGNOCAST_ABI_ASSERT_SIZE(struct ioctl_get_subscriber_qos_args, 32);
 AGNOCAST_ABI_ASSERT_SIZE(struct ioctl_get_publisher_qos_args, 32);
 AGNOCAST_ABI_ASSERT_SIZE(struct ioctl_remove_subscriber_args, 24);
 AGNOCAST_ABI_ASSERT_SIZE(struct ioctl_remove_publisher_args, 24);
+AGNOCAST_ABI_ASSERT_SIZE(struct ioctl_remove_publisher_and_release_args, 56);
+AGNOCAST_ABI_ASSERT_SIZE(struct ioctl_retire_publisher_args, 64);
 AGNOCAST_ABI_ASSERT_SIZE(struct ioctl_add_bridge_args, 32);
 AGNOCAST_ABI_ASSERT_SIZE(struct ioctl_remove_bridge_args, 24);
 AGNOCAST_ABI_ASSERT_SIZE(struct ioctl_check_and_request_bridge_shutdown_args, 1);
