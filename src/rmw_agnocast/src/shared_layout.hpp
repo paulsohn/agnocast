@@ -18,12 +18,13 @@ struct SharedLayout
   using Field = rosidl_typesupport_introspection_cpp::MessageMember;
   struct Check {
     const Field * field;
+    size_t offset;
     std::vector<Check> children;
   };
   std::vector<Check> checks;
 
   /// Compile the field walk once per writer. Unsupported layouts keep local staging.
-  static bool build(const MessageMembers & m, std::vector<Check> & out, int depth)
+  static bool build(const MessageMembers & m, std::vector<Check> & out, int depth, size_t base = 0)
   {
     using namespace rosidl_typesupport_introspection_cpp;
     if (depth > 16) return false;
@@ -31,10 +32,17 @@ struct SharedLayout
       const auto & f = m.members_[i];
       if (f.is_rosidl_buffer_ || f.type_id_ == ROS_TYPE_WSTRING) return false;
       const bool dynamic = f.is_array_ && (!f.array_size_ || f.is_upper_bound_);
-      Check check{&f, {}};
+      // Inline submessages are part of their parent. Resolve their offsets once,
+      // stopping at arrays where each element has its own base address.
+      if (f.offset_ > SIZE_MAX - base) return false;
+      Check check{&f, base + f.offset_, {}};
       if (f.type_id_ == ROS_TYPE_MESSAGE) {
-        if (!build(*static_cast<const MessageMembers *>(f.members_->data),
-                   check.children, depth + 1)) return false;
+        const auto & child = *static_cast<const MessageMembers *>(f.members_->data);
+        if (!f.is_array_) {
+          if (!build(child, out, depth + 1, check.offset)) return false;
+          continue;
+        }
+        if (!build(child, check.children, depth + 1)) return false;
       }
       if (!dynamic && check.children.empty() && f.type_id_ != ROS_TYPE_STRING) continue;
       if (f.is_array_ && (!f.size_function || !f.get_const_function ||
@@ -65,12 +73,17 @@ struct SharedLayout
       hi = std::max(hi, start + bytes);
       return true;
     }
+    bool add_string(const void * data)
+    {
+      const auto & s = *static_cast<const std::string *>(data);
+      return add(s.data(), s.capacity() + 1);
+    }
     bool visit(const std::vector<Check> & checks, const void * obj)
     {
       using namespace rosidl_typesupport_introspection_cpp;
       for (const auto & check : checks) {
         const auto & f = *check.field;
-        const void * field = static_cast<const char *>(obj) + f.offset_;
+        const void * field = static_cast<const char *>(obj) + check.offset;
         const size_t n = f.is_array_ ? f.size_function(field) : 1;
         if (!n) return false;
         // The publisher still owns a valid generated C++ object. Live
@@ -78,11 +91,22 @@ struct SharedLayout
         if (f.is_array_ && (!add(f.get_const_function(field, 0), 1) ||
                             !add(f.get_const_function(field, n - 1), 1))) return false;
         if (check.children.empty() && f.type_id_ != ROS_TYPE_STRING) continue;
+        // Hoist the leaf decision out of the sequence loop. Still verify
+        // every string, including its reserve, via the generated accessor.
+        if (check.children.size() == 1) {
+          const auto & leaf = check.children.front();
+          if (!leaf.field->is_array_ && leaf.field->type_id_ == ROS_TYPE_STRING) {
+            for (size_t j = 0; j < n; ++j) {
+              const auto * element = static_cast<const char *>(f.get_const_function(field, j));
+              if (!add_string(element + leaf.offset)) return false;
+            }
+            continue;
+          }
+        }
         for (size_t j = 0; j < n; ++j) {
           auto * data = f.is_array_ ? f.get_const_function(field, j) : field;
           if (f.type_id_ == ROS_TYPE_STRING) {
-            const auto & s = *static_cast<const std::string *>(data);
-            if (!add(s.data(), s.capacity() + 1)) return false;
+            if (!add_string(data)) return false;
           } else if (!visit(check.children, data)) return false;
         }
       }
