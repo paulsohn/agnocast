@@ -21,9 +21,9 @@ design removed that dependency. These principles guide further work.
   the RMW at launch and use ordinary ROS endpoints. No application topic
   list is required. Unsupported operations should fail explicitly.
 - **Zero-copy whenever possible.** Let eligible local readers use the same
-  storage the publisher filled. Share only when ownership,
-  lifetime and layout are compatible. Preserve ROS semantics and keep
-  unrelated application allocations private. When a reader needs a private
+  storage the publisher filled. Share only when ownership, lifetime and
+  layout are compatible. Preserve ROS semantics and minimize the time
+  allocations are routed to shared memory. When a reader needs a private
   copy or a different representation, isolate that work to its delivery
   path so other readers can still share the sample.
 - **Separate delivery from scheduling.** The middleware acquires samples
@@ -144,6 +144,12 @@ The application must keep the publisher alive until then. See
 [loan handoff](src/rmw_agnocast/test/topic_check.cpp) and the
 [transport counter](src/agnocast_transport/src/agnocast_publisher.cpp).
 
+The [experimental dynamic loan policy](qualification/v3/transparent/README.md#allocation-caveat)
+extends shared allocation across application code. For pilot evaluation
+we accept that unrelated allocations on the borrowing thread can enter
+the pool during that interval. The current pilot still stages dynamic
+messages without Buffer fields privately.
+
 ### When a reader destroys itself
 
 Ordinary destruction stops and joins the worker. If the last handle is
@@ -261,7 +267,8 @@ shared sample even when the publisher copied into it first.
 For each supported path, test storage identity and retained contents
 across processes and after cross-thread loan handoff. Test fallback with
 private nested storage and empty containers that retain private capacity.
-Check that unrelated allocations stay private. Record where each copy
+Check which threads route allocations into the pool and when routing
+ends, including cancellation and exceptions. Record where each copy
 occurs, why it was needed and how many bytes it moved. Treat an unexpected
 copy on a path that promises sharing as a regression even when latency
 improves.
