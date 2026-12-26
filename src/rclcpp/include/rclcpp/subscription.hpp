@@ -390,8 +390,45 @@ public:
     void * loaned_message,
     const rclcpp::MessageInfo & message_info) override
   {
-    auto owner = share_dispatched_loan(loaned_message);
-    Subscription::handle_message(owner, message_info);
+    auto typed_message = static_cast<ROSMessageType *>(loaned_message);
+
+    auto sub_handle = this->get_subscription_handle();
+    auto sptr = std::shared_ptr<ROSMessageType>(
+      typed_message, [sub_handle](ROSMessageType * msg) {
+        if (msg == nullptr) {
+          return;
+        }
+        rcl_ret_t ret = rcl_return_loaned_message_from_subscription(
+          sub_handle.get(), static_cast<void *>(msg));
+        if (RCL_RET_OK != ret) {
+          RCLCPP_ERROR(
+            rclcpp::get_logger("rclcpp"),
+            "rcl_return_loaned_message_from_subscription() failed: %s",
+            rcl_get_error_string().str);
+          rcl_reset_error();
+        }
+      });
+
+    if (matches_any_intra_process_publishers(&message_info.get_rmw_message_info().publisher_gid)) {
+      // In this case, the message will be delivered via intra process and
+      // we should ignore this copy of the message.
+      return;
+    }
+
+    std::chrono::time_point<std::chrono::system_clock> now;
+    if (subscription_topic_statistics_) {
+      // get current time before executing callback to
+      // exclude callback duration from topic statistics result.
+      now = std::chrono::system_clock::now();
+    }
+
+    any_callback_.dispatch(sptr, message_info);
+
+    if (subscription_topic_statistics_) {
+      const auto nanos = std::chrono::time_point_cast<std::chrono::nanoseconds>(now);
+      const auto time = rclcpp::Time(nanos.time_since_epoch().count());
+      subscription_topic_statistics_->handle_message(message_info.get_rmw_message_info(), time);
+    }
   }
 
   /// Return the borrowed message.

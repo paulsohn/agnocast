@@ -492,6 +492,15 @@ if(TARGET test_executors_timer_cancel_behavior)
 endif()
 
 ament_add_ros_isolated_gtest(
+  test_executors_time_jump
+  executors/test_executors_time_jump.cpp
+  APPEND_LIBRARY_DIRS "${append_library_dirs}"
+  TIMEOUT 180)
+if(TARGET test_executors_time_jump)
+  target_link_libraries(test_executors_time_jump ${PROJECT_NAME} rosgraph_msgs::rosgraph_msgs)
+endif()
+
+ament_add_ros_isolated_gtest(
   test_executors_callback_group_behavior
   executors/test_executors_callback_group_behavior.cpp
   APPEND_LIBRARY_DIRS "${append_library_dirs}"
@@ -539,6 +548,19 @@ ament_add_ros_isolated_gtest(test_events_cbg_executor_reentrant executors/test_e
   APPEND_LIBRARY_DIRS "${append_library_dirs}")
 if(TARGET test_events_cbg_executor_reentrant)
   target_link_libraries(test_events_cbg_executor_reentrant ${PROJECT_NAME}  test_msgs::test_msgs)
+endif()
+
+ament_add_ros_isolated_gtest(test_events_cbg_executor_shutdown executors/test_events_cbg_executor_shutdown.cpp
+  APPEND_LIBRARY_DIRS "${append_library_dirs}")
+if(TARGET test_events_cbg_executor_shutdown)
+  target_link_libraries(test_events_cbg_executor_shutdown ${PROJECT_NAME})
+endif()
+
+ament_add_ros_isolated_gtest(test_events_cbg_executor_timer_removal
+  executors/test_events_cbg_executor_timer_removal.cpp
+  APPEND_LIBRARY_DIRS "${append_library_dirs}")
+if(TARGET test_events_cbg_executor_timer_removal)
+  target_link_libraries(test_events_cbg_executor_timer_removal ${PROJECT_NAME})
 endif()
 
 ament_add_ros_isolated_gtest(test_entities_collector executors/test_entities_collector.cpp

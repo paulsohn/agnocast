@@ -45,20 +45,6 @@ using namespace std::chrono_literals;
 
 using rclcpp::Executor;
 
-// The virtual loaned handler accepts a raw pointer. Carry its owner through
-// synchronous dispatch without changing that interface or SubscriptionBase's layout.
-static thread_local const std::shared_ptr<void> * dispatched_loan = nullptr;
-
-std::shared_ptr<void>
-rclcpp::SubscriptionBase::share_dispatched_loan(void * message)
-{
-  if (dispatched_loan && dispatched_loan->get() == message) {
-    return *dispatched_loan;
-  }
-  // A direct caller of the raw handler remains responsible for its storage.
-  return std::shared_ptr<void>(message, [](void *) {});
-}
-
 /// Mask to indicate to the waitset to only add the subscription.
 /// The events and intraprocess waitable are already added via the callback group.
 static constexpr rclcpp::SubscriptionWaitSetMask kDefaultSubscriptionMask = {true, false, false};
@@ -578,15 +564,19 @@ Executor::execute_subscription(const rclcpp::SubscriptionBase::SharedPtr & subsc
     case rclcpp::DeliveredMessageKind::ROS_MESSAGE:
       {
         if (subscription->can_loan_messages()) {
-          auto handle = subscription->get_subscription_handle();
+          // This is the case where a loaned message is taken from the middleware via
+          // inter-process communication, given to the user for their callback,
+          // and then returned.
           void * loaned_msg = nullptr;
+          // TODO(wjwwood): refactor this into methods on subscription when LoanedMessage
+          //   is extened to support subscriptions as well.
           take_and_do_error_handling(
             "taking a loaned message from topic",
             subscription->get_topic_name(),
             [&]()
             {
               rcl_ret_t ret = rcl_take_loaned_message(
-                handle.get(),
+                subscription->get_subscription_handle().get(),
                 &loaned_msg,
                 &message_info.get_rmw_message_info(),
                 nullptr);
@@ -598,19 +588,7 @@ Executor::execute_subscription(const rclcpp::SubscriptionBase::SharedPtr & subsc
               }
               return true;
             },
-            [&]() {
-              std::shared_ptr<void> owner(loaned_msg, [handle](void * msg) {
-                if (rcl_return_loaned_message_from_subscription(handle.get(), msg) != RCL_RET_OK) {
-                  RCLCPP_ERROR(
-                    rclcpp::get_logger("rclcpp"), "Failed to return subscription loan: %s",
-                    rcl_get_error_string().str);
-                  rcl_reset_error();
-                }
-              });
-              auto previous = std::exchange(dispatched_loan, &owner);
-              RCPPUTILS_SCOPE_EXIT(dispatched_loan = previous;);
-              subscription->handle_loaned_message(loaned_msg, message_info);
-            });
+            [&]() {subscription->handle_loaned_message(loaned_msg, message_info);});
         } else {
           // This case is taking a copy of the message data from the middleware via
           // inter-process communication.
@@ -806,6 +784,19 @@ Executor::get_next_ready_executable(AnyExecutable & any_executable)
     return false;
   }
 
+  // If an entity is ready but its callback group cannot be taken from (e.g. it
+  // is a mutually exclusive group currently executing in another thread), the
+  // entities collection must be rebuilt so the group is excluded from the next
+  // wait. Otherwise a level-triggered entity wakes the wait set immediately and
+  // the calling thread busy waits until the callback group is released.
+  auto can_be_taken_from = [this](const rclcpp::CallbackGroup::SharedPtr & callback_group) {
+      if (!callback_group || !callback_group->can_be_taken_from()) {
+        entities_need_rebuild_.store(true);
+        return false;
+      }
+      return true;
+    };
+
   if (!valid_executable) {
     size_t current_timer_index = 0;
     while (true) {
@@ -817,7 +808,7 @@ Executor::get_next_ready_executable(AnyExecutable & any_executable)
       auto entity_iter = current_collection_.timers.find(timer->get_timer_handle().get());
       if (entity_iter != current_collection_.timers.end()) {
         auto callback_group = entity_iter->second.callback_group.lock();
-        if (!callback_group || !callback_group->can_be_taken_from()) {
+        if (!can_be_taken_from(callback_group)) {
           current_timer_index++;
           continue;
         }
@@ -847,7 +838,7 @@ Executor::get_next_ready_executable(AnyExecutable & any_executable)
         subscription->get_subscription_handle().get());
       if (entity_iter != current_collection_.subscriptions.end()) {
         auto callback_group = entity_iter->second.callback_group.lock();
-        if (!callback_group || !callback_group->can_be_taken_from()) {
+        if (!can_be_taken_from(callback_group)) {
           continue;
         }
         any_executable.subscription = subscription;
@@ -863,7 +854,7 @@ Executor::get_next_ready_executable(AnyExecutable & any_executable)
       auto entity_iter = current_collection_.services.find(service->get_service_handle().get());
       if (entity_iter != current_collection_.services.end()) {
         auto callback_group = entity_iter->second.callback_group.lock();
-        if (!callback_group || !callback_group->can_be_taken_from()) {
+        if (!can_be_taken_from(callback_group)) {
           continue;
         }
         any_executable.service = service;
@@ -879,7 +870,7 @@ Executor::get_next_ready_executable(AnyExecutable & any_executable)
       auto entity_iter = current_collection_.clients.find(client->get_client_handle().get());
       if (entity_iter != current_collection_.clients.end()) {
         auto callback_group = entity_iter->second.callback_group.lock();
-        if (!callback_group || !callback_group->can_be_taken_from()) {
+        if (!can_be_taken_from(callback_group)) {
           continue;
         }
         any_executable.client = client;
@@ -895,7 +886,7 @@ Executor::get_next_ready_executable(AnyExecutable & any_executable)
       auto entity_iter = current_collection_.waitables.find(waitable.get());
       if (entity_iter != current_collection_.waitables.end()) {
         auto callback_group = entity_iter->second.callback_group.lock();
-        if (!callback_group || !callback_group->can_be_taken_from()) {
+        if (!can_be_taken_from(callback_group)) {
           continue;
         }
         any_executable.waitable = waitable;

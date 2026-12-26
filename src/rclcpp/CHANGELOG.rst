@@ -2,6 +2,64 @@
 Changelog for package rclcpp
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+32.0.8 (2026-12-23)
+-------------------
+* Fix MultiThreadedExecutor busy wait on busy callback groups (`#3395 <https://github.com/ros2/rclcpp/issues/3395>`_) (`#3541 <https://github.com/ros2/rclcpp/issues/3541>`_)
+  If an entity becomes ready while its mutually exclusive callback group is
+  executing in another thread, the idle executor threads skipped it in
+  get_next_ready_executable() but kept it in their wait set. Level-triggered
+  entities (e.g. a subscription with queued data, or a waitable that
+  re-triggers its guard condition) then woke the wait set immediately, so the
+  idle threads busy waited until the callback group was released.
+  build_entities_collection() already excludes callback groups that cannot be
+  taken from, but nothing requested a rebuild when this happened. Request a
+  rebuild whenever a ready entity is skipped because of its callback group;
+  the group is added back by the rebuild that follows the interrupt guard
+  condition triggered once the group is released.
+  This was the cause of the flaky TestBusyWaiting/MultiThreadedExecutor.test_spin
+  failures in nightly_linux_repeated. Adds a deterministic regression test.
+  (cherry picked from commit 917c1240535e18fe2201c20326eae26e1e477e5b)
+  Co-authored-by: Michael Carroll <mjcarroll.oss@gmail.com>
+* Avoid publisher destruction under the intra-process manager lock (`#3478 <https://github.com/ros2/rclcpp/issues/3478>`_) (`#3517 <https://github.com/ros2/rclcpp/issues/3517>`_)
+  (cherry picked from commit bb22de5e3823ed8a60de8f3beed528ac9efce267)
+  Co-authored-by: yinzeq <95479167+yinzeq@users.noreply.github.com>
+* Include <exception> for std::exception_ptr in exceptions.hpp (backport `#3475 <https://github.com/ros2/rclcpp/issues/3475>`_) (`#3476 <https://github.com/ros2/rclcpp/issues/3476>`_)
+  (cherry picked from commit 0eac803bcf1e8145b70d59d6955656a721291c63)
+  Co-authored-by: Michael Carroll <mjcarroll.oss@gmail.com>
+  Co-authored-by: Chris Lalancette <clalancette@gmail.com>
+* Contributors: mergify[bot]
+
+32.0.7 (2026-12-10)
+-------------------
+* Include ``<new>`` for ``std::bad_alloc`` in ``exceptions.hpp`` (`#3472 <https://github.com/ros2/rclcpp/issues/3472>`_) (`#3474 <https://github.com/ros2/rclcpp/issues/3474>`_)
+* Contributors: Chris Lalancette, Claude Opus 5.5
+
+32.0.6 (2026-12-09)
+-------------------
+* fix: Fix use-after-free of removed timers in EventsCBGExecutor (backport `#3315 <https://github.com/ros2/rclcpp/issues/3315>`_, `#3424 <https://github.com/ros2/rclcpp/issues/3424>`_) (`#3440 <https://github.com/ros2/rclcpp/issues/3440>`_)
+  Co-authored-by: Skyler Medeiros <skye.galaxy@proton.me>
+  Co-authored-by: Skyler Medeiros <skye@polymathrobotics.com>
+* Contributors: mergify[bot]
+
+32.0.5 (2026-12-04)
+-------------------
+* fix: compile error when using RCLCPP\_*_STREAM_FUNCTION (backport `#3462 <https://github.com/ros2/rclcpp/issues/3462>`_) (`#3467 <https://github.com/ros2/rclcpp/issues/3467>`_)
+* fix: build RCLCPP_LOG_STREAM_EXPRESSION message if expression is true (`#3460 <https://github.com/ros2/rclcpp/issues/3460>`_) (`#3466 <https://github.com/ros2/rclcpp/issues/3466>`_)
+* Expect event callbacks only for handlers that were created (`#3461 <https://github.com/ros2/rclcpp/issues/3461>`_) (`#3465 <https://github.com/ros2/rclcpp/issues/3465>`_)
+* fix(scheduler): always wakeup worker threads for ready entities in reentrant groups (`#3426 <https://github.com/ros2/rclcpp/issues/3426>`_) (`#3433 <https://github.com/ros2/rclcpp/issues/3433>`_)
+* Fix EventsCBGExecutor spin_some and spin_all(0) executing only one entity (backport `#3415 <https://github.com/ros2/rclcpp/issues/3415>`_) (`#3421 <https://github.com/ros2/rclcpp/issues/3421>`_)
+* Re-key EventsCBGExecutor timers after a time jump (backport `#3344 <https://github.com/ros2/rclcpp/issues/3344>`_) (`#3405 <https://github.com/ros2/rclcpp/issues/3405>`_)
+* Contributors: mergify[bot]
+
+32.0.4 (2026-11-03)
+-------------------
+* Fix loaned message ownership transfer by returning loans via shared_ptr custom deleter (`#3280 <https://github.com/ros2/rclcpp//issues/3280>`_) (`#3376 <https://github.com/ros2/rclcpp//issues/3376>`_)
+* Fix possible data race while calling has_ready_entities in EventsCBGExecutor (`#3288 <https://github.com/ros2/rclcpp//issues/3288>`_) (`#3371 <https://github.com/ros2/rclcpp//issues/3371>`_)
+* Don't let exceptions escape destructors (backport `#3278 <https://github.com/ros2/rclcpp//issues/3278>`_) (`#3356 <https://github.com/ros2/rclcpp//issues/3356>`_)
+* Don't let malformed set_parameters requests crash the node (backport `#3256 <https://github.com/ros2/rclcpp//issues/3256>`_) (`#3264 <https://github.com/ros2/rclcpp//issues/3264>`_)
+* Reject incompatible parameter range constraints (`#3243 <https://github.com/ros2/rclcpp//issues/3243>`_) (`#3254 <https://github.com/ros2/rclcpp//issues/3254>`_)
+* Contributors: mergify[bot]
+
 32.0.3 (2026-08-31)
 -------------------
 * Add wait_for_message overload using node interfaces (backport `#3230 <https://github.com/ros2/rclcpp/issues/3230>`_) (`#3233 <https://github.com/ros2/rclcpp/issues/3233>`_)

@@ -348,14 +348,7 @@ SubscriptionBase::setup_intra_process(
 bool
 SubscriptionBase::can_loan_messages() const
 {
-  bool retval = rcl_subscription_can_loan_messages(subscription_handle_.get());
-  if (retval) {
-    RCLCPP_WARN_ONCE(
-      this->node_logger_,
-      "Retaining subscription loans requires typed subscriptions built with shared loan ownership. "
-      "Legacy raw loan handlers must finish using the sample before returning.");
-  }
-  return retval;
+  return rcl_subscription_can_loan_messages(subscription_handle_.get());
 }
 
 rclcpp::Waitable::SharedPtr
