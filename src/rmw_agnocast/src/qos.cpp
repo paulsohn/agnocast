@@ -10,10 +10,12 @@ namespace rmw_agnocast
 {
 void resolve_defaults(rmw_qos_profile_t & qos)
 {
-  if (qos.history == RMW_QOS_POLICY_HISTORY_SYSTEM_DEFAULT) {
+  if (qos.history == RMW_QOS_POLICY_HISTORY_SYSTEM_DEFAULT)
     qos.history = RMW_QOS_POLICY_HISTORY_KEEP_LAST;
-    if (!qos.depth) qos.depth = 10;
-  }
+  // rclcpp::SystemDefaultsQoS represents default history as KeepLast with default depth.
+  if (qos.history == RMW_QOS_POLICY_HISTORY_KEEP_LAST &&
+      qos.depth == RMW_QOS_POLICY_DEPTH_SYSTEM_DEFAULT)
+    qos.depth = rmw_qos_profile_default.depth;
   if (qos.reliability == RMW_QOS_POLICY_RELIABILITY_SYSTEM_DEFAULT)
     qos.reliability = RMW_QOS_POLICY_RELIABILITY_RELIABLE;
   if (qos.durability == RMW_QOS_POLICY_DURABILITY_SYSTEM_DEFAULT)
