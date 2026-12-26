@@ -1,4 +1,5 @@
 #include "endpoints.hpp"
+#include "shared_layout.hpp"
 
 #include <agnocast/agnocast_ioctl.hpp>
 #include <ament_index_cpp/get_package_prefix.hpp>
@@ -481,9 +482,11 @@ public:
 
 Writer::~Writer()
 {
-  for (auto & entry : borrowed) {
+  while (!borrowed.empty()) {
+    auto loan = std::move(borrowed.begin()->second.message);
+    borrowed.erase(borrowed.begin());
     agnocast::increment_borrowed_publisher_num();
-    cancel(std::move(entry.second));
+    cancel(std::move(loan));
   }
   if (!retirement.empty() && publisher.remove_and_release([this](void * p) { destroy(p); })) {
     try {
@@ -523,7 +526,10 @@ Writer::Writer(
       }
     }
   }
-  fixed_loan = !library && typed_wire() && has_inline_storage(*members);
+  if (!library && typed_wire()) {
+    fixed_loan = has_inline_storage(*members);
+    if (!fixed_loan) layout = SharedLayout::make(*members);
+  }
   handle = {id, this, topic.c_str(), options, !library && (typed_wire() || buffer_offset)};
 }
 

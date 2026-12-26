@@ -90,7 +90,7 @@ by itself. Use the [matching Pilot 4 guest build](PILOT4.md).
 | Operation | Where the bytes go |
 |---|---|
 | Ordinary typed C++ publish without Buffer fields | The writer copies the object into shared storage. An eligible subscriber can take a loan on that object. |
-| C++ publisher loan without Buffer fields | Inline-only layouts can use shared storage immediately. Dynamic layouts such as strings use local staging and copy at publication so another thread can safely fill the loan. |
+| C++ publisher loan without Buffer fields | Inline-only layouts use shared storage directly. For supported dynamic layouts the writer routes allocations to the shared pool and checks the finished object before transfer. Other layouts use local staging. |
 | Typed C++ message containing byte Buffers | The writer serializes metadata and stores payloads separately. Ordinary readers receive independent CPU bytes. Readers accepting the [agnocast backend](src/agnocast_buffer/include/agnocast_buffer/agnocast_buffer.hpp) can retain a read-only view of shared payloads. |
 | C clients, serialized tools and service traffic | Generated codecs or serialized frames handle conversion. Fast CDR and generated Fast RTPS type support provide codecs. They do not start a Fast DDS participant. |
 
@@ -144,11 +144,22 @@ The application must keep the publisher alive until then. See
 [loan handoff](src/rmw_agnocast/test/topic_check.cpp) and the
 [transport counter](src/agnocast_transport/src/agnocast_publisher.cpp).
 
-The [experimental dynamic loan policy](qualification/v3/transparent/README.md#allocation-caveat)
-extends shared allocation across application code. For pilot evaluation
-we accept that unrelated allocations on the borrowing thread can enter
-the pool during that interval. The current pilot still stages dynamic
-messages without Buffer fields privately.
+For a dynamic loan the transport keeps a separate count for the borrowing
+thread. Each registered loan owns one allocation scope. Removing the loan
+from the writer ends that scope, even on another thread. The counter
+survives until the last owner releases it. The heap hook reads the count
+without allocating. Unrelated allocations on the borrowing thread can
+enter the pool during this interval. See the
+[application guidance](TUTORIAL.md#hand-a-publisher-loan-to-another-thread).
+
+The writer [plans the storage checks](src/rmw_agnocast/src/shared_layout.hpp)
+once from the generated C++ type. At publish time it walks the live strings
+and contiguous sequences, including nested fields. Their enclosing address
+range must fit in the local publisher pool. An empty sequence can hide
+private reserved storage, so it always triggers a copy. If any check fails,
+the writer copies into a fresh shared message while it still owns the source.
+The caller must provide a valid message and stop modifying it at handoff.
+An address check cannot establish exclusive ownership.
 
 ### When a reader destroys itself
 

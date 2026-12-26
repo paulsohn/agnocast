@@ -1,4 +1,5 @@
 #include "message_codec.hpp"
+#include "shared_layout.hpp"
 
 using namespace rmw_agnocast;
 using namespace rmw_agnocast::endpoints;
@@ -57,7 +58,7 @@ rmw_ret_t Writer::borrow_for_application(void ** msg)
 {
   std::lock_guard lock(loan_mutex);
   try {
-    if (!fixed_loan) {
+    if (!fixed_loan && !layout) {
       auto loan = std::make_unique<LocalPublisherLoan>(*members);
       auto * ptr = loan->message.get();
       if (buffer_offset) {
@@ -74,7 +75,7 @@ rmw_ret_t Writer::borrow_for_application(void ** msg)
     // End the transport's thread-local allocation scope before handing out the pointer.
     agnocast::decrement_borrowed_publisher_num();
     try {
-      borrowed.try_emplace(ptr, std::move(loan));
+      borrowed.try_emplace(ptr, std::move(loan), layout != nullptr);
     } catch (...) {
       agnocast::increment_borrowed_publisher_num();
       cancel(std::move(loan));
@@ -104,22 +105,34 @@ static rmw_ret_t finish_loan(const rmw_publisher_t * p, void * msg, bool publish
 rmw_ret_t Writer::finish_application_loan(void * msg, bool publish)
 {
   std::unique_lock lock(loan_mutex);
-  if (!fixed_loan) {
+  if (!fixed_loan && !layout) {
     auto entry = local_loans.extract(msg);
     if (!entry) return RMW_RET_INVALID_ARGUMENT;
     lock.unlock();
     return finish_local(std::move(entry.mapped()), publish);
   }
   // Publishing transfers ownership even when admission fails.
-  auto loan = borrowed.extract(msg);
-  if (!loan) return RMW_RET_INVALID_ARGUMENT;
+  auto entry = borrowed.find(msg);
+  if (entry == borrowed.end()) return RMW_RET_INVALID_ARGUMENT;
+  auto loan = std::move(entry->second.message);
+  borrowed.erase(entry);  // Close the allocation scope on the original thread.
+  lock.unlock();
+
+  if (publish && layout && !layout->eligible(msg)) {
+    // A worker may have filled the loan, or the caller may have moved
+    // private storage into it. Keep the source alive until copying finishes.
+    const auto result = publish_message(*this, msg);
+    agnocast::increment_borrowed_publisher_num();
+    cancel(std::move(loan));
+    return result;
+  }
   // Both send and cancel close this scope on the completing thread.
   agnocast::increment_borrowed_publisher_num();
   try {
     if (publish)
-      this->send(std::move(loan.mapped()));
+      this->send(std::move(loan));
     else
-      cancel(std::move(loan.mapped()));
+      cancel(std::move(loan));
   } catch (const std::exception & e) {
     RMW_SET_ERROR_MSG(e.what());
     return RMW_RET_ERROR;

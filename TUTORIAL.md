@@ -279,11 +279,21 @@ If shutdown starts first, let the loan go out of scope before destroying
 the publisher. Build consumers with the overlay headers because the
 patched LoanedMessage records which allocator owns its storage.
 
-Fixed-size C++ messages can use shared storage directly. For dynamic
-typed messages such as String or Path, the worker fills local storage
-and publication copies the message into the shared pool. A successful
-borrow alone does not establish zero-copy delivery. Byte Buffers have
-a separate transfer path.
+Fixed-size C++ messages can use shared storage directly. For a dynamic
+message such as String or Path, borrow and fill on the same thread when
+possible. Publishing on another thread can still transfer that storage.
+Filling on another thread or moving an existing vector into a loan may
+require a copy. The middleware checks the storage when you publish.
+Byte Buffers follow the [separate transfer path](#fill-a-byte-buffer-through-a-publisher-loan).
+
+**Keep the loan interval short.** While a routed loan is open, other
+allocations on the borrowing thread may also use shared memory. Moving
+the loan to a worker leaves that behavior on the original thread until
+its last routed loan is published or returned. Allocate scratch buffers
+and caches outside that interval. Keep sensitive data out of the pool.
+Handle allocation failures and let unpublished loans go out of scope.
+Build with the overlay headers so loan cleanup can run even if the pool
+is full.
 
 ### Recover from a publisher pool mapping error
 

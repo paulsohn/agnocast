@@ -108,6 +108,7 @@ struct LocalPublisherLoan
 };
 
 struct RetiredWriter;
+struct SharedLayout;
 
 struct Writer : Endpoint
 {
@@ -119,16 +120,25 @@ struct Writer : Endpoint
   uint64_t sequence{};
   rmw_publisher_t handle{};
 
-  /// Hand out one staged or fixed-layout message after registering its owner.
+  /// Hand out a staged or shared message after registering its owner.
   rmw_ret_t borrow_for_application(void ** message);
   /// Consume a registered application loan once, on any completing thread.
   rmw_ret_t finish_application_loan(void * message, bool publish);
 
 private:
   std::mutex loan_mutex;
-  // Only fixed layouts can live in the pool while application code runs on arbitrary threads.
   bool fixed_loan{};
-  std::map<void *, agnocast::ipc_shared_ptr<void>> borrowed;
+  std::unique_ptr<const SharedLayout> layout;
+  struct SharedLoan
+  {
+    // Acquire the scope before moving the message. If allocation fails, the
+    // caller still owns the original loan and can cancel it.
+    agnocast::PublisherAllocationScope scope;
+    agnocast::ipc_shared_ptr<void> message;
+    SharedLoan(agnocast::ipc_shared_ptr<void> && loan, bool route)
+    : scope(route), message(std::move(loan)) {}
+  };
+  std::map<void *, SharedLoan> borrowed;
 
   // Bound speculative pool reservations across outstanding application loans.
   static constexpr size_t reservation_budget = 8 * 1024 * 1024;
