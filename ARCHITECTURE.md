@@ -15,11 +15,17 @@ production readiness or real-time guarantees.
 The project began with a loan experiment that delegated discovery and waits
 to Cyclone DDS. That was useful for isolating costs, but it made the choice
 of transport depend on which topic an application used. The standalone
-design removed that dependency. Three decisions shaped the result.
+design removed that dependency. These principles guide further work.
 
 - **Keep the ROS application interface.** Build against the overlay, select
   the RMW at launch and use ordinary ROS endpoints. No application topic
   list is required. Unsupported operations should fail explicitly.
+- **Zero-copy whenever possible.** Let eligible local readers use the same
+  storage the publisher filled. Share only when ownership,
+  lifetime and layout are compatible. Preserve ROS semantics and keep
+  unrelated application allocations private. When a reader needs a private
+  copy or a different representation, isolate that work to its delivery
+  path so other readers can still share the sample.
 - **Separate delivery from scheduling.** The middleware acquires samples
   and reports readiness. The executor decides when to run subscription
   callbacks. A callback-isolated executor is optional.
@@ -244,6 +250,21 @@ handoff, reader retirement, history, QoS and failure paths. The
 matching, retries and framing. Use [deployment checks](DEPLOYMENT_TESTS.md)
 for the installed stack. A passing local test does not qualify physical
 multi-host delivery.
+
+Verify zero-copy independently of latency. Trace storage from construction
+through publication and take to the callback. A **whole-message** claim
+covers the root object and every nested allocation, including vectors
+and strings. A **payload-only** claim names the shared fields and accounts
+for any metadata copied or reconstructed. A subscriber can borrow a
+shared sample even when the publisher copied into it first.
+
+For each supported path, test storage identity and retained contents
+across processes and after cross-thread loan handoff. Test fallback with
+private nested storage and empty containers that retain private capacity.
+Check that unrelated allocations stay private. Record where each copy
+occurs, why it was needed and how many bytes it moved. Treat an unexpected
+copy on a path that promises sharing as a regression even when latency
+improves.
 
 For performance changes, compare equivalent ownership and delivery
 semantics. Measure shared-view availability and completed copying
