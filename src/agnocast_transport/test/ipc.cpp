@@ -54,6 +54,14 @@ int main()
   if (!is_in_local_mempool(cancelled.get(), sizeof(uint32_t)) ||
       is_in_local_mempool(&writer, 1) || is_in_local_mempool(cancelled.get(), SIZE_MAX) ||
       is_in_local_mempool(cancelled.get(), 0)) return 10;
+  const auto range = local_pool_range();
+  if (!range.contains(cancelled.get(), sizeof(uint32_t)) ||
+      !range.contains(reinterpret_cast<const void *>(range.begin), range.bytes) ||
+      !range.contains(reinterpret_cast<const void *>(range.begin + range.bytes - 1), 1) ||
+      range.contains(reinterpret_cast<const void *>(range.begin - 1), 1) ||
+      range.contains(reinterpret_cast<const void *>(range.begin + range.bytes - 1), 2) ||
+      range.contains(nullptr, 1) || range.contains(cancelled.get(), SIZE_MAX) ||
+      range.contains(cancelled.get(), 0) || PoolRange{}.contains(cancelled.get(), 1)) return 19;
   auto alias = cancelled;
   writer.cancel_message(std::move(cancelled), release);
   if (alias) return 1;
