@@ -14,6 +14,7 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -363,4 +364,23 @@ TEST_F(TestWaitSet, get_result_from_wait_result_not_ready_error) {
   RCLCPP_EXPECT_THROW_EQ(
     const_result.get_wait_set(),
     std::runtime_error("cannot access wait set when the result was not ready"));
+}
+
+TEST_F(TestWaitSet, sequential_wait_can_be_reused_after_timeout_and_trigger) {
+  using namespace std::chrono_literals;
+  auto check = [](auto & wait_set, const auto & guard) {
+      EXPECT_EQ(rclcpp::WaitResultKind::Timeout, wait_set.wait(0ns).kind());
+      EXPECT_EQ(rclcpp::WaitResultKind::Timeout, wait_set.wait(1ms).kind());
+      guard->trigger();
+      EXPECT_EQ(rclcpp::WaitResultKind::Ready, wait_set.wait().kind());
+      EXPECT_EQ(rclcpp::WaitResultKind::Timeout, wait_set.wait(0ns).kind());
+    };
+
+  auto dynamic_guard = std::make_shared<rclcpp::GuardCondition>();
+  rclcpp::WaitSet dynamic_set({}, {dynamic_guard});
+  check(dynamic_set, dynamic_guard);
+
+  auto static_guard = std::make_shared<rclcpp::GuardCondition>();
+  rclcpp::StaticWaitSet<0, 1, 0, 0, 0, 0> static_set({}, {static_guard});
+  check(static_set, static_guard);
 }
