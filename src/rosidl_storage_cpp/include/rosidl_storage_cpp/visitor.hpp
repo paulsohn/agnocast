@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -42,6 +43,31 @@ struct Inspect
   }
 };
 
+/// Find allocations that moving a parent can preserve. Only run after inspection fails.
+struct ReusableStorage
+{
+  Region region;
+  bool found = false;
+
+  template<typename T>
+  void operator()(const std::vector<T> & v)
+  {
+    if (!found && v.capacity()) {
+      found = region.contains(region.context, v.data(), v.capacity() * sizeof(T));
+    }
+  }
+
+  void operator()(const std::string & s)
+  {
+    if (found) return;
+    // A short string inside the object moves with its parent.
+    const auto data = reinterpret_cast<uintptr_t>(s.data());
+    const auto object = reinterpret_cast<uintptr_t>(&s);
+    if (data >= object && data - object < sizeof(s)) return;
+    found = region.contains(region.context, s.data(), s.capacity() + 1);
+  }
+};
+
 struct Relocate
 {
   Region region;
@@ -73,4 +99,29 @@ struct Relocate
     v.swap(replacement);
   }
 };
+
+/// Repair an exclusively owned value while the destination allocator is active.
+/// Preserve its value even if a later allocation fails during selective repair.
+template<typename Message, typename Visit>
+bool repair(Message & msg, Region region, Visit visit) noexcept
+{
+  try {
+    if constexpr (std::is_nothrow_move_assignable_v<Message>) {
+      ReusableStorage shared{region};
+      visit(std::as_const(msg), shared);
+      if (!shared.found) {
+        // Construct parents and children together. Fixed arrays can make the
+        // root too large for the caller's stack. Commit only after success.
+        auto replacement = std::make_unique<Message>(msg);
+        msg = std::move(*replacement);
+        return true;
+      }
+    }
+    Relocate op{region};
+    visit(msg, op);
+    return true;
+  } catch (...) {
+    return false;
+  }
+}
 }  // namespace rosidl_storage

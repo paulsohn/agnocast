@@ -86,13 +86,8 @@ bool inspect(const void * data, Region region) noexcept
 
 bool relocate(void * data, Region region) noexcept
 {{
-  try {{
-    Relocate op{{region}};
-    visit(*static_cast<Message *>(data), op);
-    return true;
-  }} catch (...) {{
-    return false;
-  }}
+  return repair(*static_cast<Message *>(data), region,
+    [](auto & msg, auto & op) {{ visit(msg, op); }});
 }}
 }}
 
