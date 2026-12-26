@@ -57,6 +57,12 @@ cycles of node creation and destruction. The `late_reply` client removes
 a pending request and exits. A new client reuses its sequence number and
 must receive its own response even when the old response is sent first.
 
+The `shared_layout` test takes a subscription loan after each publish. It
+checks both payload equality and whether the received root has the same
+address. It alternates fully shared messages with private strings, moved
+vectors and empty containers retaining private capacity. ROS intra-process
+delivery stays disabled.
+
 The `topic_handoff` test moves fixed-size and String publisher loans to
 a worker for publication and cancellation. A separate process checks the
 long string allocated on the worker. Fixed-size loans use pool storage

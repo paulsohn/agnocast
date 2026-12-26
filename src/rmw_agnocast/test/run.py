@@ -48,6 +48,9 @@ def run(probe, case, library_dir):
             time.sleep(0.01)
 
     try:
+        if case == "shared_layout":
+            check(start(ROS_DISABLE_LOANED_MESSAGES="0"))
+            return 0
         if case == "buffer_c_typesupport":
             relay = start(name, "relay")
             script = Path(__file__).with_name("buffer_c_typesupport.py")
