@@ -7,6 +7,7 @@
 #include <unistd.h>
 #include <mutex>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 
 namespace agnocast
@@ -34,6 +35,23 @@ uint32_t get_registered_domain_id() noexcept;
 /// @return False for null, empty or inherited ranges and before local registration.
 /// @note This only checks the mapping. It cannot establish allocation lifetime or ownership.
 bool is_in_local_mempool(const void * data, std::size_t bytes) noexcept;
+
+/// Snapshot the local writable range for one synchronous traversal. Do not
+/// cache across registrations or fork. Returns an empty range if unavailable.
+struct PoolRange
+{
+  uintptr_t begin;
+  std::size_t bytes;
+
+  /// True only for a nonempty range wholly inside this mapping.
+  bool contains(const void * data, std::size_t size) const noexcept
+  {
+    const auto address = reinterpret_cast<uintptr_t>(data);
+    return begin && data && size && size <= bytes && address >= begin &&
+           address - begin <= bytes - size;
+  }
+};
+PoolRange local_pool_range() noexcept;
 
 /// Create the named pool and close its descriptor after mapping.
 void * map_writable_area(pid_t pid, uint64_t shm_addr, uint64_t shm_size);

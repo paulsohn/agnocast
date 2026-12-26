@@ -43,12 +43,16 @@ static pid_t local_pool_pid = -1;
 static uintptr_t local_pool_begin = 0;
 static uint64_t local_pool_size = 0;
 
+PoolRange local_pool_range() noexcept
+{
+  if (!local_pool_begin || !local_pool_size || getpid() != local_pool_pid) return {};
+  return {local_pool_begin, local_pool_size};
+}
+
 bool is_in_local_mempool(const void * data, std::size_t bytes) noexcept
 {
-  const auto address = reinterpret_cast<uintptr_t>(data);
-  // Subtract only after the lower-bound checks so neither endpoint can wrap.
-  return data != nullptr && bytes != 0 && bytes <= local_pool_size && address >= local_pool_begin &&
-         address - local_pool_begin <= local_pool_size - bytes && getpid() == local_pool_pid;
+  return PoolRange{local_pool_begin, local_pool_size}.contains(data, bytes) &&
+         getpid() == local_pool_pid;
 }
 
 std::string create_shm_name(pid_t pid)
