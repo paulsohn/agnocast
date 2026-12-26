@@ -18,6 +18,7 @@
 #include <string>
 
 #include "rcl/node_options.h"
+#include "rclcpp/detail/rcl_node_mutex.hpp"
 #include "rclcpp/node.hpp"
 #include "rclcpp/node_interfaces/node_base.hpp"
 #include "rclcpp/rclcpp.hpp"
@@ -68,6 +69,18 @@ TEST_F(TestNodeBase, construct_from_node)
   const auto * const_node_base = node_base;
   EXPECT_NE(nullptr, const_node_base->get_rcl_node_handle());
   EXPECT_NE(nullptr, const_node_base->get_shared_rcl_node_handle());
+}
+
+TEST_F(TestNodeBase, distinct_type_cache_locks)
+{
+  auto first = std::make_shared<rclcpp::Node>("first");
+  auto second = std::make_shared<rclcpp::Node>("second");
+  auto a = first->get_node_base_interface();
+  auto b = second->get_node_base_interface();
+  const auto & const_a = *a;
+  auto mutex = rclcpp::detail::get_rcl_node_mutex(a->get_shared_rcl_node_handle());
+  EXPECT_EQ(mutex, rclcpp::detail::get_rcl_node_mutex(const_a.get_shared_rcl_node_handle()));
+  EXPECT_NE(mutex, rclcpp::detail::get_rcl_node_mutex(b->get_shared_rcl_node_handle()));
 }
 
 TEST_F(TestNodeBase, construct_destruct_rcl_guard_condition_init_error) {

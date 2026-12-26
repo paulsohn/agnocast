@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <mutex>
+#include "rclcpp/detail/rcl_node_mutex.hpp"
 #include "rclcpp/subscription_base.hpp"
 
 #include <cstdio>
@@ -58,7 +60,12 @@ SubscriptionBase::SubscriptionBase(
     [node_handle = this->node_handle_, context = node_base_->get_context()](
     rcl_subscription_t * rcl_subs) mutable
     {
-      if (rcl_subscription_fini(rcl_subs, node_handle.get()) != RCL_RET_OK) {
+      rcl_ret_t ret;
+      {
+        rclcpp::detail::RclNodeLock lock(node_handle);
+        ret = rcl_subscription_fini(rcl_subs, node_handle.get());
+      }
+      if (ret != RCL_RET_OK) {
         RCLCPP_ERROR(
           rclcpp::get_node_logger(node_handle.get()).get_child("rclcpp"),
           "Error in destruction of rcl subscription handle: %s",
@@ -76,12 +83,16 @@ SubscriptionBase::SubscriptionBase(
     new rcl_subscription_t, custom_deletor);
   *subscription_handle_.get() = rcl_get_zero_initialized_subscription();
 
-  rcl_ret_t ret = rcl_subscription_init(
-    subscription_handle_.get(),
-    node_handle_.get(),
-    &type_support_handle,
-    topic_name.c_str(),
-    &subscription_options);
+  rcl_ret_t ret;
+  {
+    rclcpp::detail::RclNodeLock lock(node_handle_);
+    ret = rcl_subscription_init(
+      subscription_handle_.get(),
+      node_handle_.get(),
+      &type_support_handle,
+      topic_name.c_str(),
+      &subscription_options);
+  }
   if (ret != RCL_RET_OK) {
     if (ret == RCL_RET_TOPIC_NAME_INVALID) {
       auto rcl_node_handle = node_handle_.get();

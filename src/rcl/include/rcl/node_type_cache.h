@@ -82,16 +82,16 @@ rcl_ret_t rcl_node_type_cache_fini(rcl_node_t * node);
 /// Register a type with the node's type cache.
 /**
  * This function registers the given type, uniquely identified by the type_hash,
- * with the node's type cache. Multiple registrations of the same
+ * with the node with the node's type cache. Multiple registrations of the same
  * type will increment its registration count.
  *
  * <hr>
  * Attribute          | Adherence
  * ------------------ | -------------
  * Allocates Memory   | Yes
- * Thread-Safe        | Yes
+ * Thread-Safe        | No
  * Uses Atomics       | No
- * Lock-Free          | No
+ * Lock-Free          | Yes
  *
  * \param[in] node the handle to the node whose type cache should be finalized
  * \param[in] type_hash hash of the type
@@ -120,9 +120,9 @@ rcl_ret_t rcl_node_type_cache_register_type(
  * Attribute          | Adherence
  * ------------------ | -------------
  * Allocates Memory   | Yes
- * Thread-Safe        | Yes
+ * Thread-Safe        | No
  * Uses Atomics       | No
- * Lock-Free          | No
+ * Lock-Free          | Yes
  *
  * \param[in] node the handle to the node whose type cache should be finalized
  * \param[in] type_hash type hash
@@ -141,8 +141,7 @@ rcl_ret_t rcl_node_type_cache_unregister_type(
  * This function returns the desired type information from the node's type cache
  *
  * The `type_info` field must point to an allocated `rcl_type_info_t` object to
- * which the type information will be written. The returned pointers are borrowed.
- * Keep a registration for this type alive while using them.
+ * which the type information will be written.
  *
  * <hr>
  * Attribute          | Adherence
@@ -150,7 +149,7 @@ rcl_ret_t rcl_node_type_cache_unregister_type(
  * Allocates Memory   | No
  * Thread-Safe        | No
  * Uses Atomics       | No
- * Lock-Free          | No
+ * Lock-Free          | Yes
  *
  * \param[in] node the handle to the node whose type cache should be queried
  * \param[in] type_hash type hash

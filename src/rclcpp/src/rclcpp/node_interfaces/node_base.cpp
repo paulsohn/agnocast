@@ -15,6 +15,8 @@
 #include <string>
 #include <limits>
 #include <memory>
+#include <mutex>
+#include <unordered_map>
 #include <vector>
 
 #include "rclcpp/node_interfaces/node_base.hpp"
@@ -23,6 +25,7 @@
 #include "rcl/node_type_cache.h"
 #include "rcl/logging.h"
 #include "rcl/logging_rosout.h"
+#include "rclcpp/detail/rcl_node_mutex.hpp"
 #include "rclcpp/exceptions.hpp"
 #include "rcutils/logging_macros.h"
 #include "rmw/validate_namespace.h"
@@ -33,6 +36,39 @@
 using rclcpp::exceptions::throw_from_rcl_error;
 
 using rclcpp::node_interfaces::NodeBase;
+
+namespace
+{
+
+// get_shared_rcl_node_handle() aliases the NodeBase control block. Use the
+// underlying node address so aliases and independently wrapped handles agree.
+// Never hold the registry mutex across a call to rcl or a node mutex wait.
+struct NodeMutexes
+{
+  std::mutex guard;
+  std::unordered_map<const rcl_node_t *, std::shared_ptr<rclcpp::detail::RclNodeMutex>> by_node;
+};
+
+NodeMutexes & node_mutexes()
+{
+  static NodeMutexes registry;
+  return registry;
+}
+
+}  // namespace
+
+std::shared_ptr<rclcpp::detail::RclNodeMutex>
+rclcpp::detail::get_rcl_node_mutex(const std::shared_ptr<const rcl_node_t> & node_handle)
+{
+  auto & registry = node_mutexes();
+  std::lock_guard<std::mutex> lock(registry.guard);
+  const auto it = registry.by_node.find(node_handle.get());
+  if (it != registry.by_node.end()) {
+    return it->second;
+  }
+  static auto fallback = std::make_shared<rclcpp::detail::RclNodeMutex>();
+  return fallback;
+}
 
 NodeBase::NodeBase(
   const std::string & node_name,
@@ -142,8 +178,19 @@ NodeBase::NodeBase(
           "Error in destruction of rcl node handle: %s", rcl_get_error_string().str);
         rcl_reset_error();
       }
+      {
+        auto & registry = node_mutexes();
+        std::lock_guard<std::mutex> lock(registry.guard);
+        registry.by_node.erase(node);
+      }
       delete node;
     });
+  {
+    auto & registry = node_mutexes();
+    auto mutex = std::make_shared<rclcpp::detail::RclNodeMutex>();
+    std::lock_guard<std::mutex> lock(registry.guard);
+    registry.by_node.emplace(node_handle_.get(), std::move(mutex));
+  }
 
   // Create the default callback group, if needed.
   if (nullptr == default_callback_group_) {

@@ -21,6 +21,7 @@
 
 #include "agnocast/internal/service_typesupport.hpp"
 
+#include <rclcpp/detail/rcl_node_mutex.hpp>
 #include <rclcpp/expand_topic_or_service_name.hpp>
 #include <rclcpp/function_traits.hpp>
 #include <rclcpp/macros.hpp>
@@ -127,7 +128,12 @@ public:
     service_handle_ = std::shared_ptr<rcl_service_t>(
       new rcl_service_t,
       [handle = node_handle_, service_name = service_name_](rcl_service_t * service) {
-        if (rcl_service_fini(service, handle.get()) != RCL_RET_OK) {
+        rcl_ret_t ret;
+        {
+          ::rclcpp::detail::RclNodeLock lock(handle);
+          ret = rcl_service_fini(service, handle.get());
+        }
+        if (ret != RCL_RET_OK) {
           RCLCPP_ERROR(
             ::rclcpp::get_node_logger(handle.get()).get_child("agnocast.rclcpp"),
             "Error in destruction of rcl service handle '%s': %s", service_name.c_str(),
@@ -141,9 +147,13 @@ public:
     rcl_service_options_t service_options = rcl_service_get_default_options();
     service_options.qos = qos.get_rmw_qos_profile();
 
-    rcl_ret_t ret = rcl_service_init(
-      service_handle_.get(), node_handle_.get(), service_ts_bundle_.service_ts,
-      service_name.c_str(), &service_options);
+    rcl_ret_t ret;
+    {
+      ::rclcpp::detail::RclNodeLock lock(node_handle_);
+      ret = rcl_service_init(
+        service_handle_.get(), node_handle_.get(), service_ts_bundle_.service_ts,
+        service_name.c_str(), &service_options);
+    }
     if (ret != RCL_RET_OK) {
       if (ret == RCL_RET_SERVICE_NAME_INVALID) {
         auto rcl_node_handle = get_rcl_node_handle();

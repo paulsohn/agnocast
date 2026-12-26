@@ -16,7 +16,6 @@ find_package(rosidl_runtime_c REQUIRED)
 find_package(service_msgs REQUIRED)
 find_package(tracetools REQUIRED)
 find_package(type_description_interfaces REQUIRED)
-find_package(Threads REQUIRED)
 find_package(yaml REQUIRED)
 
 include(cmake/rcl_set_symbol_visibility_hidden.cmake)
@@ -101,7 +100,6 @@ target_link_libraries(${PROJECT_NAME} PUBLIC
   type_description_interfaces::type_description_interfaces
 )
 target_link_libraries(${PROJECT_NAME} PRIVATE
-  Threads::Threads
   service_msgs::service_msgs
   tracetools::tracetools
   yaml

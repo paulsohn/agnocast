@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include "rclcpp/detail/rcl_node_mutex.hpp"
 #include "rclcpp/client.hpp"
 
 #include <algorithm>
@@ -51,7 +52,12 @@ ClientBase::ClientBase(
     {
       auto handle = weak_node_handle.lock();
       if (handle) {
-        if (rcl_client_fini(client, handle.get()) != RCL_RET_OK) {
+        rcl_ret_t ret;
+        {
+          rclcpp::detail::RclNodeLock lock(handle);
+          ret = rcl_client_fini(client, handle.get());
+        }
+        if (ret != RCL_RET_OK) {
           RCLCPP_ERROR(
             rclcpp::get_node_logger(handle.get()).get_child("rclcpp"),
             "Error in destruction of rcl client handle: %s", rcl_get_error_string().str);
