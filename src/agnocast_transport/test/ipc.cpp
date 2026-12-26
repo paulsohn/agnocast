@@ -5,7 +5,18 @@
 #include <poll.h>
 #include <rmw/qos_profiles.h>
 
+#include <memory>
 #include <stdexcept>
+#include <thread>
+
+namespace
+{
+bool routes_allocations()
+{
+  auto data = std::make_unique<char[]>(4096);
+  return agnocast::is_in_local_mempool(data.get(), 4096);
+}
+}  // namespace
 
 /// Exercise the actual heaphook and driver, without a node or executor.
 int main()
@@ -14,6 +25,23 @@ int main()
   if (agnocast_fd < 0) {
     std::fprintf(stderr, "Run with the matching Agnocast heaphook in LD_PRELOAD.\n");
     return 77;
+  }
+  // Returning a loan on a worker must update the origin's scope and leave
+  // the worker's own allocator unchanged.
+  {
+    PublisherAllocationScope fixed(false);
+    if (routes_allocations()) return 16;
+    auto first = std::make_unique<PublisherAllocationScope>(true);
+    auto second = std::make_unique<PublisherAllocationScope>(true);
+    bool worker_shared = false;
+    std::thread worker([&] {
+      first.reset();
+      worker_shared = routes_allocations();
+    });
+    worker.join();
+    if (worker_shared || !routes_allocations()) return 17;
+    second.reset();
+    if (routes_allocations()) return 18;
   }
   const std::string topic = "/ipc_test_" + std::to_string(getpid());
   constexpr uint32_t count = MAX_RECEIVE_NUM + 3;

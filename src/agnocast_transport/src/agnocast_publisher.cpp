@@ -21,9 +21,44 @@ namespace agnocast
 // 5. _dl_resize_dtv() calls malloc(), which loops back to step 1.
 __attribute__((tls_model("initial-exec"))) thread_local uint32_t borrowed_publisher_num = 0;
 
+namespace
+{
+// The hook runs inside malloc. Its lookup must neither allocate nor initialize
+// an object with a destructor. Only a borrow may create the owning counter.
+__attribute__((tls_model("initial-exec"))) thread_local std::atomic_uint * active_loans;
+thread_local bool origin_destroyed = false;
+
+struct LoanOrigin
+{
+  std::shared_ptr<std::atomic_uint> count = std::make_shared<std::atomic_uint>(0);
+  ~LoanOrigin()
+  {
+    active_loans = nullptr;
+    origin_destroyed = true;
+  }
+};
+}  // namespace
+
+PublisherAllocationScope::PublisherAllocationScope(bool enabled)
+{
+  // A later TLS destructor can still borrow. Leave its allocations private
+  // and let the writer validate the finished message as usual.
+  if (!enabled || origin_destroyed) return;
+  thread_local LoanOrigin origin;
+  count_ = origin.count;
+  active_loans = count_.get();
+  count_->fetch_add(1, std::memory_order_release);
+}
+
+PublisherAllocationScope::~PublisherAllocationScope()
+{
+  if (count_) count_->fetch_sub(1, std::memory_order_release);
+}
+
 extern "C" uint32_t agnocast_get_borrowed_publisher_num()
 {
-  return borrowed_publisher_num;
+  return borrowed_publisher_num +
+         (active_loans ? active_loans->load(std::memory_order_acquire) : 0);
 }
 
 void increment_borrowed_publisher_num()

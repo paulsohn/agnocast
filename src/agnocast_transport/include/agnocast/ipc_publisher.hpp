@@ -2,10 +2,27 @@
 
 #include "agnocast/agnocast_smart_pointer.hpp"
 
+#include <atomic>
+#include <memory>
+
 namespace agnocast
 {
 /// Enter shared allocation mode on this thread until the loan is resolved.
 void increment_borrowed_publisher_num();
+
+/// Route allocations on the borrowing thread until this loan closes on any thread.
+/// Each outstanding loan owns a reference even if the borrowing thread exits.
+class PublisherAllocationScope
+{
+  std::shared_ptr<std::atomic_uint> count_;
+
+public:
+  /// Inline messages have no nested allocations and leave routing disabled.
+  explicit PublisherAllocationScope(bool enabled);
+  ~PublisherAllocationScope();
+  PublisherAllocationScope(const PublisherAllocationScope &) = delete;
+  PublisherAllocationScope & operator=(const PublisherAllocationScope &) = delete;
+};
 
 /// The pilot driver rejected the payload before inserting its history entry.
 struct PublishRejected : std::bad_alloc
