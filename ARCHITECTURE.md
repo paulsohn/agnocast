@@ -185,9 +185,12 @@ if a sequence is empty or a field lies outside the pool.
 A generated visitor can inspect capacity. After the writer takes exclusive
 ownership, it obtains the [local pool range](src/agnocast_transport/include/agnocast/ipc_utils.hpp)
 for this operation. A shared message passes directly. Otherwise the writer
-enables shared allocation for the repair, replaces private storage and
-inspects the resulting value again. Failed repair or revalidation falls
-back to a fresh shared copy while the source is still alive. The caller
+enables shared allocation for the repair. The visitor preserves reusable
+allocations and replaces private ones. When nothing can be reused, it
+can copy-construct the value and move it into the original loan. The
+writer then inspects the result again. Failed repair or revalidation
+falls back to a fresh shared copy while the source is still alive. If
+that allocation also fails, publication can fail. The caller
 must stop using the loan at handoff. A range check cannot prove ownership
 or allocation lifetime.
 

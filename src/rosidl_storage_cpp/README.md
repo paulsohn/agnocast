@@ -36,10 +36,10 @@ hash and size alone cannot establish ABI compatibility.
 - `inspect` takes a const message. It checks string storage and sequence
   capacity, including unused slots. A zero-capacity sequence needs no storage.
 - `relocate` requires exclusive ownership and the destination allocator
-  already active. It replaces private allocations, recursively visiting
-  children after the parent. Existing references into the object can be
-  invalidated. A failure leaves an equivalent value, possibly with some
-  replacements already made. Inspect again before sharing the result.
+  already active. Call it only after a failed inspection. Repair can
+  invalidate references into the object. A failure leaves an equivalent
+  value, possibly with some allocations already replaced. Inspect again
+  before sharing the result, even if repair succeeds.
 - The consumer decides how to handle a failed check. A client can use
   inspection alone.
 
@@ -47,3 +47,23 @@ The current generator covers nested messages, fixed arrays, ordinary
 strings and unbounded vectors. It omits visitors for unsupported layouts
 including bounded sequences, wide strings, packed boolean vectors and
 Lyrical byte Buffers. Services and actions are outside its scope.
+
+## Choosing a repair
+
+The initial inspection checks one enclosing address range. If that fails,
+the range alone cannot tell whether an allocation inside it is reusable.
+Private allocations on opposite sides of the pool can enclose the pool
+without using it. A separate pass on failed inspection keeps per-field
+pool lookups off the successful path.
+
+If the object has any reusable storage, the visitor moves private vectors
+into the target region before visiting their children. Moving the elements
+preserves independently allocated shared strings and nested sequences.
+An inline string travels with its parent and cannot be reused separately.
+
+If nothing can be reused and move assignment is nonthrowing, the visitor
+copy-constructs the complete value and moves it into the original root.
+The temporary root lives on the heap to bound stack usage for messages
+with large fixed arrays. Budget for the temporary root as well as the new
+dynamic fields. Construction can fail without changing the original.
+Types without nonthrowing move assignment always use selective repair.

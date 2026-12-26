@@ -4,4 +4,7 @@ find_package(ament_cmake REQUIRED)
 find_package(rosidl_default_generators REQUIRED)
 rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/Mixed.msg" "msg/Static.msg" "msg/Bytes.msg" "msg/Flags.msg" "msg/Bounded.msg")
+find_package(rosidl_storage_cpp REQUIRED)
+add_executable(check_repair repair.cpp)
+target_link_libraries(check_repair PRIVATE rosidl_storage_cpp::storage)
 ament_package()
