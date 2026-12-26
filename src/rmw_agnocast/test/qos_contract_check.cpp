@@ -100,6 +100,14 @@ static void history(rclcpp::Node & node)
 
 static void topics(rclcpp::Node & node)
 {
+  const auto defaults = rclcpp::SystemDefaultsQoS();
+  auto default_writer = node.create_publisher<Msg>("/defaults", defaults);
+  auto default_reader = node.create_subscription<Msg>("/defaults", defaults, [](Msg::ConstSharedPtr) {});
+  for (const auto & qos : {default_writer->get_actual_qos(), default_reader->get_actual_qos()}) {
+    require(qos.history() == rclcpp::HistoryPolicy::KeepLast, "default history");
+    require(qos.depth() == rmw_qos_profile_default.depth, "default depth");
+  }
+
   auto regular = rclcpp::QoS(4);
   auto raw = regular;
   raw.avoid_ros_namespace_conventions(true);
