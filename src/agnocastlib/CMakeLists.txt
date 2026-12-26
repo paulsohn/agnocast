@@ -45,7 +45,7 @@ find_package(diagnostic_updater REQUIRED)
 find_package(rosidl_typesupport_introspection_cpp REQUIRED)
 
 add_library(agnocast SHARED
-  src/agnocast.cpp src/agnocast_utils.cpp src/agnocast_publisher.cpp src/agnocast_subscription.cpp
+  src/agnocast.cpp src/loan_validation.cpp src/agnocast_utils.cpp src/agnocast_publisher.cpp src/agnocast_subscription.cpp
   src/agnocast_smart_pointer.cpp src/agnocast_callback_info.cpp src/agnocast_epoll.cpp src/agnocast_epoll_update_dispatcher.cpp src/agnocast_timer_info.cpp src/agnocast_timer.cpp src/agnocast_executor.cpp
   src/agnocast_single_threaded_executor.cpp src/agnocast_multi_threaded_executor.cpp
   src/agnocast_callback_isolated_executor.cpp
@@ -295,6 +295,16 @@ if(BUILD_TESTING)
   target_link_libraries(test_integration_node_graph_${PROJECT_NAME} ${std_msgs_TARGETS})
   set_tests_properties(test_integration_node_graph_${PROJECT_NAME} PROPERTIES
     ENVIRONMENT "GTEST_DEATH_TEST_STYLE=threadsafe;LD_PRELOAD=${CMAKE_INSTALL_PREFIX}/lib/libagnocast_heaphook.so:$ENV{LD_PRELOAD}"
+    TIMEOUT 60
+    LABELS "requires_kernel_module;requires_heaphook"
+  )
+
+  # Use a separate process because the opt-in is cached on first use of each message type.
+  ament_add_gmock(test_integration_loan_validation_${PROJECT_NAME}
+    test/integration/test_loan_validation.cpp)
+  target_link_libraries(test_integration_loan_validation_${PROJECT_NAME} agnocast ${std_msgs_TARGETS})
+  set_tests_properties(test_integration_loan_validation_${PROJECT_NAME} PROPERTIES
+    ENVIRONMENT "AGNOCAST_VALIDATE_SHARED_MEMORY=1;LD_PRELOAD=${CMAKE_INSTALL_PREFIX}/lib/libagnocast_heaphook.so:$ENV{LD_PRELOAD}"
     TIMEOUT 60
     LABELS "requires_kernel_module;requires_heaphook"
   )

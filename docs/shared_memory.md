@@ -10,6 +10,33 @@ See official man page: <https://man7.org/linux/man-pages/man7/shm_overview.7.htm
 - A publisher opens a shared memory with a writable privilege.
 - A subscriber opens the shared memory with a read-only privilege which the corresponding publisher opened.
 
+### Checking a loan for private storage
+
+Moving a vector or a long string into a loan can transfer storage allocated
+before the loan. A subscriber in another process maps the publisher's shared
+pool and may be unable to read that storage. Build dynamic fields directly
+in the loan or copy them into a fresh loan.
+
+To diagnose this mistake, set the following variable before starting the publisher.
+
+```bash
+export AGNOCAST_VALIDATE_SHARED_MEMORY=1
+```
+
+A typed publisher caches the C++ introspection metadata for each dynamic ROS
+message type on first use. The matching introspection library must be installed.
+If a check finds data outside the publisher's pool, `publish()` throws
+`std::invalid_argument` with the topic and field path before sending anything.
+The caller still owns the loan. Discard it on the borrowing thread or replace
+the allocation and retry. Assigning new contents to an existing vector may reuse
+its private storage.
+
+This diagnostic is off by default. Its cost grows with the number of nested
+fields. It checks live elements and cannot detect private capacity retained by
+an empty sequence. It warns and skips unsupported fields such as ROSIDL Buffers
+and packed boolean sequences. Fixed-size messages, generic publishers and
+type-erased publishers bypass the check.
+
 ### Detailed usage
 
 There are three invocations for shared memory related procedures.

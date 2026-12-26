@@ -18,6 +18,13 @@ namespace agnocast
 {
 class Node;
 
+namespace detail
+{
+struct LoanValidator;
+std::shared_ptr<const LoanValidator> make_loan_validator(const char * type_name, size_t size);
+void validate_loan(const LoanValidator & plan, const void * message, const std::string & topic);
+}  // namespace detail
+
 const void * get_node_base_address(Node * node);
 
 // These are cut out of the class for information hiding.
@@ -202,6 +209,20 @@ AGNOCAST_PUBLIC
 template <typename MessageT>
 class Publisher : public PublisherBase
 {
+  // Keep the public class layout unchanged. Resolve introspection before the
+  // first borrow, while temporary allocations still use the ordinary heap.
+  static const detail::LoanValidator * loan_validator()
+  {
+    if constexpr (
+      rosidl_generator_traits::is_message<MessageT>::value &&
+      !rosidl_generator_traits::has_fixed_size<MessageT>::value) {
+      static const auto plan =
+        detail::make_loan_validator(rosidl_generator_traits::name<MessageT>(), sizeof(MessageT));
+      return plan.get();
+    }
+    return nullptr;
+  }
+
   template <typename NodeT>
   void constructor_impl(
     NodeT * node, const std::string & topic_name, const rclcpp::QoS & qos,
@@ -215,6 +236,7 @@ class Publisher : public PublisherBase
       type_name = rosidl_generator_traits::name<MessageT>();
     }
 
+    (void)loan_validator();
     this->init_base(node, topic_name, type_name, qos, options, role);
   }
 
@@ -274,6 +296,8 @@ public:
    * passed-in ipc_shared_ptr and all copies sharing its control block are invalidated —
    * dereferencing them calls std::terminate().
    *
+   * @throws std::invalid_argument if AGNOCAST_VALIDATE_SHARED_MEMORY=1 detects private
+   * storage. The caller retains ownership on rejection.
    * @param message Message obtained from borrow_loaned_message(). Must be moved in.
    */
   AGNOCAST_PUBLIC
@@ -283,6 +307,11 @@ public:
       RCLCPP_ERROR(logger, "Invalid message to publish.");
       close(agnocast_fd);
       exit(EXIT_FAILURE);
+    }
+
+    // Rejection leaves the caller's loan intact for correction or release.
+    if (const auto * plan = loan_validator()) {
+      detail::validate_loan(*plan, message.get(), topic_name_);
     }
 
     // Capture raw pointer BEFORE invalidation (get() returns nullptr after invalidation).
