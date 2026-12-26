@@ -1,6 +1,7 @@
 #pragma once
 
 #include "endpoints.hpp"
+#include <rosidl_storage_cpp/ops.hpp>
 #include <agnocast/ipc_utils.hpp>
 #include <rosidl_typesupport_introspection_cpp/field_types.hpp>
 #include <algorithm>
@@ -22,6 +23,7 @@ struct SharedLayout
     std::vector<Check> children;
   };
   std::vector<Check> checks;
+  const rosidl_storage::Ops * storage{};
 
   /// Compile the field walk once per writer. Unsupported layouts keep local staging.
   static bool build(const MessageMembers & m, std::vector<Check> & out, int depth, size_t base = 0)
@@ -53,7 +55,7 @@ struct SharedLayout
   }
 
   /// Return no plan if any dynamic field cannot be inspected safely.
-  static std::unique_ptr<const SharedLayout> make(const MessageMembers & members)
+  static std::unique_ptr<SharedLayout> make(const MessageMembers & members)
   {
     auto plan = std::make_unique<SharedLayout>();
     if (!build(members, plan->checks, 0) || plan->checks.empty()) return {};
@@ -115,9 +117,22 @@ struct SharedLayout
   };
 
   /// A failed check always chooses the existing deep copy path.
-  bool eligible(const void * msg) const noexcept
+  bool prepare_for_publish(void * msg) const noexcept
   {
     try {
+      if (storage) {
+        const auto pool = agnocast::local_pool_range();
+        if (!pool.bytes) return false;
+        const rosidl_storage::Region region{
+          &pool, [](const void * context, const void * data, size_t bytes) noexcept {
+            return static_cast<const agnocast::PoolRange *>(context)->contains(data, bytes);
+          }};
+        if (storage->inspect(msg, region)) return true;
+        // Only the consumed publisher loan is mutable. A failed repair
+        // preserves the value for the ordinary whole-message fallback.
+        agnocast::PublisherAllocationScope scope(true);
+        return storage->relocate(msg, region) && storage->inspect(msg, region);
+      }
       Span span;
       return span.visit(checks, msg) && span.hi > span.lo &&
         agnocast::is_in_local_mempool(reinterpret_cast<const void *>(span.lo), span.hi - span.lo);

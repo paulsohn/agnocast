@@ -118,7 +118,7 @@ rmw_ret_t Writer::finish_application_loan(void * msg, bool publish)
   borrowed.erase(entry);  // Close the allocation scope on the original thread.
   lock.unlock();
 
-  if (publish && layout && !layout->eligible(msg)) {
+  if (publish && layout && !layout->prepare_for_publish(msg)) {
     // A worker may have filled the loan, or the caller may have moved
     // private storage into it. Keep the source alive until copying finishes.
     const auto result = publish_message(*this, msg);

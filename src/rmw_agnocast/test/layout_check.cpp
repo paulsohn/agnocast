@@ -1,3 +1,4 @@
+#include <agnocast/ipc_utils.hpp>
 #include <rcl_interfaces/msg/parameter_descriptor.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/joint_state.hpp>
@@ -14,8 +15,48 @@
 
 using namespace std::chrono_literals;
 
-// Compare addresses in a single process, with ROS intra-process delivery off.
-// The fallback builds a new object before it releases the publisher loan.
+// The publisher and subscriber share this process, so a private pointer
+// could still produce the right value. Check the actual backing storage.
+template<class Container>
+bool in_pool(const Container & values)
+{
+  return !values.capacity() || agnocast::is_in_local_mempool(
+    values.data(), values.capacity() * sizeof(typename Container::value_type));
+}
+
+bool shared_fields(const std_msgs::msg::MultiArrayLayout & msg)
+{
+  if (!in_pool(msg.dim)) return false;
+  for (const auto & item : msg.dim) if (!in_pool(item.label)) return false;
+  return true;
+}
+
+bool shared_fields(const sensor_msgs::msg::JointState & msg)
+{
+  if (!in_pool(msg.header.frame_id) || !in_pool(msg.name)) return false;
+  for (const auto & name : msg.name) if (!in_pool(name)) return false;
+  return in_pool(msg.position) && in_pool(msg.velocity) && in_pool(msg.effort);
+}
+
+bool shared_fields(const sensor_msgs::msg::PointCloud & msg)
+{
+  if (!in_pool(msg.points) || !in_pool(msg.channels)) return false;
+  for (const auto & channel : msg.channels) {
+    if (!in_pool(channel.name) || !in_pool(channel.values)) return false;
+  }
+  return in_pool(msg.header.frame_id);
+}
+
+bool shared_fields(const rcl_interfaces::msg::ParameterDescriptor & msg)
+{
+  return in_pool(msg.name) && in_pool(msg.description) && in_pool(msg.additional_constraints) &&
+         msg.floating_point_range.size() == 1 && msg.integer_range.size() == 1 &&
+         agnocast::is_in_local_mempool(&msg.floating_point_range.front(), sizeof(msg.floating_point_range.front())) &&
+         agnocast::is_in_local_mempool(&msg.integer_range.front(), sizeof(msg.integer_range.front()));
+}
+
+// A valid direct loan must keep its root. A mixed loan may be repaired in
+// place or copied to a new root, but neither path may retain private storage.
 template<class Message, class Fill, class Change>
 void exercise(rclcpp::Node & node, const char * topic, int cases, Fill fill, Change change)
 {
@@ -50,9 +91,10 @@ void exercise(rclcpp::Node & node, const char * topic, int cases, Fill fill, Cha
       std::this_thread::sleep_for(1ms);
     }
     const bool shared = reinterpret_cast<uintptr_t>(received) == address;
-    const bool equal = *static_cast<const Message *>(received) == expected;
+    const auto & value = *static_cast<const Message *>(received);
+    const bool valid = shared_fields(value) && value == expected;
     const auto rc = rcl_return_loaned_message_from_subscription(handle.get(), received);
-    if (!equal || shared != (i % 2 == 0) || rc != RCL_RET_OK) {
+    if (!valid || (i % 2 == 0 && !shared) || rc != RCL_RET_OK) {
       throw std::runtime_error(std::string(topic) + " failed at sample " + std::to_string(i));
     }
   }

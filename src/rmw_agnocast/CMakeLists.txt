@@ -9,6 +9,7 @@ find_package(rcpputils REQUIRED)
 find_package(rcutils REQUIRED)
 find_package(rmw REQUIRED)
 find_package(rosidl_runtime_c REQUIRED)
+find_package(rosidl_storage_cpp REQUIRED)
 find_package(rosidl_typesupport_fastrtps_cpp REQUIRED)
 find_package(rosidl_typesupport_introspection_cpp REQUIRED)
 
@@ -48,6 +49,7 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
   rcutils::rcutils
   rmw::rmw
   rosidl_runtime_c::rosidl_runtime_c
+  rosidl_storage_cpp::storage
   rosidl_typesupport_fastrtps_cpp::rosidl_typesupport_fastrtps_cpp
   rosidl_typesupport_introspection_cpp::rosidl_typesupport_introspection_cpp)
 register_rmw_implementation("cpp:rosidl_typesupport_introspection_cpp")
