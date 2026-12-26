@@ -36,6 +36,29 @@ The lifetime rules below emerged later through failures involving retained
 loans, endpoint destruction and shutdown. They are the current contracts to
 preserve. The mechanisms that implement them are open to redesign.
 
+### Application contract for zero-copy delivery
+
+An ordinary ROS application can use the middleware without opting into
+shared Buffer views. For performance-sensitive paths, use the ROS loan
+and Buffer interfaces where the application can honor these rules.
+
+- Request the Agnocast backend for read-only byte fields. Keep the owner
+  returned by [`try_share`](TUTORIAL.md#optional-read-only-access-to-shared-buffer-fields)
+  through the last read. If the view is unavailable, process the CPU
+  representation with the same semantics.
+- Write into storage you own. If a conversion already creates a private
+  result, transform it in place once the original values are no longer
+  needed. Never modify a borrowed read-only view.
+- Keep [publisher loans](TUTORIAL.md#hand-a-publisher-loan-to-another-thread)
+  short. Unrelated allocations on the borrowing thread can enter the
+  shared pool while a routed dynamic loan is open. Allocate scratch space
+  outside that interval. Fixed-layout loans and byte Buffer reservations
+  do not route all application allocations into the pool.
+
+A successful loan or publish does not guarantee copy-free delivery.
+Applications must tolerate a copy. Performance tests should check which
+storage the consumer actually received.
+
 ## Component boundaries
 
 ```text

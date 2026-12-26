@@ -375,7 +375,9 @@ fallback. The reader can choose its delivery mode independently.
 
 ### Optional read-only access to shared Buffer fields
 
-Keep default subscription options if you need ordinary vector access.
+Use the [zero-copy application contract](ARCHITECTURE.md#application-contract-for-zero-copy-delivery)
+when choosing where to share data. Keep default subscription options
+if you need ordinary vector access.
 For read-only processing of a large byte field, add `agnocast_buffer`
 to your application's package.xml and CMakeLists.txt.
 
