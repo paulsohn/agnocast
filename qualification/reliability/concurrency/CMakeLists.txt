@@ -1,0 +1,11 @@
+cmake_minimum_required(VERSION 3.16)
+project(client_cache_checks CXX)
+find_package(agnocastlib REQUIRED)
+find_package(rclcpp REQUIRED)
+find_package(std_msgs REQUIRED)
+find_package(type_description_interfaces REQUIRED)
+add_executable(cache_checks checks.cpp)
+target_compile_features(cache_checks PRIVATE cxx_std_20)
+target_link_libraries(cache_checks PRIVATE rclcpp::rclcpp ${agnocastlib_TARGETS}
+  std_msgs::std_msgs type_description_interfaces::type_description_interfaces)
+install(TARGETS cache_checks DESTINATION bin)

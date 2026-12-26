@@ -54,7 +54,7 @@ Optional topic gateway
 
 | Component | Responsibility |
 |---|---|
-| [rcl](src/rcl) and [rclcpp](src/rclcpp) | Protect type registration, preserve publisher loan returns across shutdown, support retained C++ subscription loans and unregister arrival notifications before callback storage expires. |
+| [rcl](src/rcl) and [rclcpp](src/rclcpp) | The C layer accepts outstanding publisher loan returns after shutdown. The C++ layer coordinates per-node type-cache access, retains subscription loans through final release and clears notification callbacks before destruction. |
 | [rmw_agnocast](src/rmw_agnocast/src) | Own ROS handles, graph, QoS matching, message conversion, wait sets, services and events. |
 | [agnocast_transport](src/agnocast_transport) | Register endpoints, map publisher pools, acquire loans and report readiness. |
 | [agnocastlib](src/agnocastlib) | Provide the native C++ API, executors and bridge independently of the RMW. |

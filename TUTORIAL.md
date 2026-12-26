@@ -25,7 +25,7 @@ Save the commit ID alongside your project's dependencies. Install the build tool
 ```bash
 sudo apt install clang-21 g++-15 curl python3-colcon-common-extensions python3-rosdep ros-lyrical-rmw-cyclonedds-cpp ros-lyrical-rmw-zenoh-cpp ros-lyrical-ros2bag ros-lyrical-rosbag2-storage-mcap ros-lyrical-rosbag2-storage-default-plugins
 rosdep update --rosdistro lyrical
-rosdep install --rosdistro lyrical --ignore-src -t build -t buildtool -t build_export -t buildtool_export -t exec --from-paths src/rcl src/rclcpp src/agnocast_transport src/agnocast_buffer src/rmw_agnocast src/rmw_agnocast_gateway src/rmw_agnocast_discovery_msgs examples
+rosdep install --rosdistro lyrical --ignore-src -t build -t buildtool -t build_export -t buildtool_export -t exec --from-paths src/rcl src/rclcpp src/rclcpp_action src/rclcpp_lifecycle src/rclcpp_components src/agnocast_transport src/agnocast_buffer src/rmw_agnocast src/rmw_agnocast_gateway src/rmw_agnocast_discovery_msgs examples
 ```
 
 Stage the two ROS package schemas locally so message generation can resolve them during the build. The catalog maps the schema URI used in package.xml to these files.
@@ -50,7 +50,7 @@ export CMAKE_BUILD_PARALLEL_LEVEL=1
 export MAKEFLAGS=-j1
 export PYTHON_CPU_COUNT=1
 colcon build --base-paths src examples --executor sequential \
-  --packages-up-to rcl rclcpp rmw_agnocast rmw_agnocast_gateway examples_rclcpp_minimal_publisher examples_rclcpp_minimal_subscriber \
+  --packages-up-to rcl rclcpp rclcpp_action rclcpp_lifecycle rclcpp_components rmw_agnocast rmw_agnocast_gateway examples_rclcpp_minimal_publisher examples_rclcpp_minimal_subscriber \
   --cmake-args -DRMW_IMPLEMENTATION=rmw_cyclonedds_cpp -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release \
                -DCMAKE_CXX_FLAGS=--gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/15 \
                -DCMAKE_POLICY_VERSION_MINIMUM=3.5
@@ -63,9 +63,11 @@ ros2 pkg prefix agnocast_buffer
 ldd "$(ros2 pkg prefix rmw_agnocast)/lib/librmw_agnocast.so"
 ```
 
-Expect nine packages finished and all five prefixes under your checkout’s install directory. Check ldd for missing libraries. The native RMW and transport libraries should load without `librclcpp`, `librcl`, `librmw_cyclonedds_cpp` or `libddsc`.
+Expect twelve packages finished and all five prefixes under your checkout’s install directory. Check ldd for missing libraries. The native RMW and transport libraries should load without `librclcpp`, `librcl`, `librmw_cyclonedds_cpp` or `libddsc`.
 
-Keep both client libraries in the overlay. The patched `rcl` protects the node’s type cache when endpoints register and unregister concurrently. This does not make every operation on the node thread-safe. The patched `rclcpp` handles C++ message ownership. It keeps subscription loans alive until the last shared reference is released. The gateway also uses `rclcpp` for its C++ export worker.
+Keep the whole client overlay in your build. The patched `rcl` permits returning a publisher loan after shutdown. The C++ packages coordinate access to each node’s type cache and keep subscription loans alive until the last shared reference is released. Build your C++ components and application against these headers. Client and service templates contain part of the synchronization, so changing only the runtime library can leave older callers unprotected.
+
+The cache guard covers C++ endpoint creation, destruction, introspection changes and type-description queries. If you call `rcl` directly on the same node, coordinate access with the C++ owner. The guard does not cover independent C or Python clients.
 
 Use a fresh prefix. The heap hook loads `libagnocast.so` from
 `agnocast_transport`. Keep upstream installations with that library name
