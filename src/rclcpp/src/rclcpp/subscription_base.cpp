@@ -57,8 +57,7 @@ SubscriptionBase::SubscriptionBase(
   delivered_message_kind_(delivered_message_kind)
 {
   auto custom_deletor =
-    [node_handle = this->node_handle_, context = node_base_->get_context()](
-    rcl_subscription_t * rcl_subs) mutable
+    [node_handle = this->node_handle_](rcl_subscription_t * rcl_subs) mutable
     {
       rcl_ret_t ret;
       {
@@ -73,10 +72,8 @@ SubscriptionBase::SubscriptionBase(
         rcl_reset_error();
       }
       delete rcl_subs;
-      // A retained subscription loan may outlive the C++ node and executor.
-      // Finalize the node handle before releasing its context.
+      // Weak subscription handles can keep the deleter alive after finalization.
       node_handle.reset();
-      context.reset();
     };
 
   subscription_handle_ = std::shared_ptr<rcl_subscription_t>(

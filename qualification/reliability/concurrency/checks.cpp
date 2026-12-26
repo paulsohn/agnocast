@@ -126,9 +126,16 @@ void check_copy()
   require(hits && hits < 300, "did not observe both states");
 }
 
-void check_release()
+void check_release(bool shutdown, bool observe)
 {
-  auto node = make_node("retained");
+  // A global context would hide premature destruction of the receiver context.
+  auto context = std::make_shared<rclcpp::Context>();
+  context->init(0, nullptr, rclcpp::InitOptions().auto_initialize_logging(false));
+  std::weak_ptr<rclcpp::Context> weak_context = context;
+  std::weak_ptr<rcl_subscription_t> observer;
+  auto node = std::make_shared<rclcpp::Node>(
+    "retained", rclcpp::NodeOptions().context(context).enable_rosout(false)
+    .start_parameter_services(false).start_parameter_event_publisher(false).use_clock_thread(false));
   auto handle = node->get_node_base_interface()->get_shared_rcl_node_handle();
   auto mutex = rclcpp::detail::get_rcl_node_mutex(handle);
   auto other = make_node("another");
@@ -139,13 +146,18 @@ void check_release()
   {
     auto sub = node->create_subscription<Message>(
       "sample", 1, [&](Message::ConstSharedPtr value) {held = std::move(value);});
+    if (observe) {
+      observer = sub->get_subscription_handle();
+    }
     auto pub = node->create_publisher<Message>("sample", 1);
     require(sub->can_loan_messages() && pub->can_loan_messages(), "loans unavailable");
     auto loan = pub->borrow_loaned_message();
     loan.get().data.assign(32768, 's');
     const auto * original = &loan.get();
     pub->publish(std::move(loan));
-    rclcpp::executors::SingleThreadedExecutor executor;
+    rclcpp::ExecutorOptions options;
+    options.context = context;
+    rclcpp::executors::SingleThreadedExecutor executor(options);
     executor.add_node(node);
     auto end = std::chrono::steady_clock::now() + 3s;
     while (!held && std::chrono::steady_clock::now() < end) {
@@ -155,6 +167,11 @@ void check_release()
   }
   node.reset();
   handle.reset();
+  if (shutdown) {
+    require(context->shutdown("before final release"), "shutdown failed");
+  }
+  context.reset();
+  require(!weak_context.expired(), "lost the context before final release");
   require(!weak.expired() && held->data == std::string(32768, 's'), "early release");
   std::promise<void> releasing;
   std::unique_lock guard(*mutex);
@@ -166,15 +183,27 @@ void check_release()
   bool blocked = finalizer.wait_for(20ms) == std::future_status::timeout;
   guard.unlock();
   finalizer.get();
-  require(blocked && weak.expired(), "finalizer bypassed node lock or leaked handle");
+  require(blocked, "finalizer bypassed node lock");
+  require(observer.expired(), "subscription handle still owned");
+  require(weak.expired(), "node handle retained after subscription finalization");
+  require(weak_context.expired(), "context retained after subscription finalization");
 }
 
 int main(int argc, char ** argv)
 {
   rclcpp::init(argc, argv);
   try {
-    if (argc == 2 && std::string(argv[1]) == "release") {
-      check_release();
+    if (argc == 2) {
+      const std::string mode = argv[1];
+      if (mode == "release") {
+        check_release(false, false);
+      } else if (mode == "shutdown") {
+        check_release(true, false);
+      } else if (mode == "observe") {
+        check_release(false, true);
+      } else {
+        throw std::runtime_error("unknown test mode");
+      }
     } else {
       check_registrations();
       check_copy();
