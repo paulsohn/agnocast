@@ -3,6 +3,7 @@
 #include "agnocast/agnocast_ioctl.hpp"
 #include "agnocast/agnocast_version.hpp"
 #include "agnocast/bridge/agnocast_bridge_manager.hpp"
+#include "loan_pool.hpp"
 
 #include <ament_index_cpp/get_package_prefix.hpp>
 
@@ -134,9 +135,24 @@ void * map_area(
   return ret;
 }
 
+namespace detail
+{
+// Set during heap initialization, including when the bridge gets its own pool.
+static LoanPool pool;
+
+LoanPool local_loan_pool()
+{
+  return pool;
+}
+}  // namespace detail
+
 void * map_writable_area(const pid_t pid, const uint64_t shm_addr, const uint64_t shm_size)
 {
-  return map_area(pid, shm_addr, shm_size, true);
+  void * area = map_area(pid, shm_addr, shm_size, true);
+  if (area) {
+    detail::pool = {reinterpret_cast<uintptr_t>(area), shm_size};
+  }
+  return area;
 }
 
 void map_read_only_area(const pid_t pid, const uint64_t shm_addr, const uint64_t shm_size)
