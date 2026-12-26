@@ -194,6 +194,15 @@ rmw_ret_t rmw_wait(
               return RMW_RET_ERROR;
             }
           if (descriptors.back().revents & POLLIN) {
+            // If only the eventfd fired, there is no readable route
+            // to acquire. A successful wait can leave this token for
+            // the next blocking registration to clear before polling.
+            if (competing && n == 1) {
+              lock.lock();
+              awake = active();
+              if (awake) break;
+              lock.unlock();
+            }
             eventfd_t count;
             while (eventfd_read(fd, &count) < 0 && errno == EINTR) {
             }
