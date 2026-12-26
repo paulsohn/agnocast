@@ -80,6 +80,28 @@ std::shared_ptr<rcpputils::SharedLibrary> cpp_dispatcher(const std::string & pat
   return libraries.try_emplace(path, candidate).first->second;
 }
 
+/// Optional companions have the same lifetime as cached C++ type support.
+/// Missing packages, symbols or mismatched schemas retain the Pilot 5 path.
+const rosidl_storage::Ops * storage_ops(
+  const std::string & type, const rosidl_message_type_support_t * ts, size_t size) noexcept
+{
+  try {
+    const auto slash = type.find('/');
+    if (slash == std::string::npos || type.compare(slash, 5, "/msg/") != 0 ||
+        !ts->get_type_hash_func) return nullptr;
+    const auto path = rcpputils::find_library_path(type.substr(0, slash) + "__rosidl_storage_cpp");
+    if (path.empty()) return nullptr;
+    auto lib = cpp_dispatcher(path);
+    const auto symbol = "rosidl_storage_v3__" + type.substr(slash + 5);
+    if (!lib->has_symbol(symbol)) return nullptr;
+    auto get = reinterpret_cast<rosidl_storage::Resolve>(lib->get_symbol(symbol));
+    const auto * ops = get(ts->get_type_hash_func(ts), size);
+    return ops && ops->inspect && ops->relocate ? ops : nullptr;
+  } catch (...) {
+    return nullptr;
+  }
+}
+
 /// Resolve the generated C++ layout for C clients. The endpoint must keep the library
 /// loaded while it uses the returned handle and its introspection callbacks.
 const rosidl_message_type_support_t * load_cpp_support(
@@ -528,7 +550,10 @@ Writer::Writer(
   }
   if (!library && typed_wire()) {
     fixed_loan = has_inline_storage(*members);
-    if (!fixed_loan) layout = SharedLayout::make(*members);
+    if (!fixed_loan) {
+      layout = SharedLayout::make(*members);
+      if (layout) layout->storage = storage_ops(type, ts, members->size_of_);
+    }
   }
   handle = {id, this, topic.c_str(), options, !library && (typed_wire() || buffer_offset)};
 }

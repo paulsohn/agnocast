@@ -128,7 +128,7 @@ struct Writer : Endpoint
 private:
   std::mutex loan_mutex;
   bool fixed_loan{};
-  std::unique_ptr<const SharedLayout> layout;
+  std::unique_ptr<SharedLayout> layout;
   struct SharedLoan
   {
     // Acquire the scope before moving the message. If allocation fails, the

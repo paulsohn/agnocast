@@ -176,13 +176,25 @@ enter the pool during this interval. See the
 [application guidance](TUTORIAL.md#hand-a-publisher-loan-to-another-thread).
 
 The writer [plans the storage checks](src/rmw_agnocast/src/shared_layout.hpp)
-once from the generated C++ type. At publish time it walks the live strings
-and contiguous sequences, including nested fields. Their enclosing address
-range must fit in the local publisher pool. An empty sequence can hide
-private reserved storage, so it always triggers a copy. If any check fails,
-the writer copies into a fresh shared message while it still owns the source.
-The caller must provide a valid message and stop modifying it at handoff.
-An address check cannot establish exclusive ownership.
+once from C++ introspection. On supported dynamic layouts it also looks for
+a [generated visitor](src/rosidl_storage_cpp/README.md) matching the message
+type hash and size. Without one it checks the enclosing range of live fields.
+An empty sequence can hide private capacity, so this path copies the message
+if a sequence is empty or a field lies outside the pool.
+
+A generated visitor can inspect capacity. After the writer takes exclusive
+ownership, it obtains the [local pool range](src/agnocast_transport/include/agnocast/ipc_utils.hpp)
+for this operation. A shared message passes directly. Otherwise the writer
+enables shared allocation for the repair, replaces private storage and
+inspects the resulting value again. Failed repair or revalidation falls
+back to a fresh shared copy while the source is still alive. The caller
+must stop using the loan at handoff. A range check cannot prove ownership
+or allocation lifetime.
+
+The transport supplies the range without knowing message types. The
+generator accepts a predicate without depending on Agnocast. The RMW
+chooses how to recover. The split native client uses the same transport
+and retains its own publication behavior.
 
 ### When a reader destroys itself
 

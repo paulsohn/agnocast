@@ -14,7 +14,7 @@ endfunction()
 
 contract(admission std_msgs::std_msgs__rosidl_typesupport_cpp)
 contract(churn std_msgs::std_msgs__rosidl_typesupport_cpp)
-contract(layout std_msgs::std_msgs__rosidl_typesupport_cpp sensor_msgs::sensor_msgs__rosidl_typesupport_cpp
+contract(layout agnocast_transport::agnocast_transport std_msgs::std_msgs__rosidl_typesupport_cpp sensor_msgs::sensor_msgs__rosidl_typesupport_cpp
   rcl_interfaces::rcl_interfaces__rosidl_typesupport_cpp)
 contract(api std_msgs::std_msgs__rosidl_typesupport_cpp)
 contract(buffer agnocast_buffer::agnocast_buffer sensor_msgs::sensor_msgs__rosidl_typesupport_cpp)

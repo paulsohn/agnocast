@@ -286,6 +286,9 @@ message such as String or Path, borrow and fill on the same thread when
 possible. Publishing on another thread can still transfer that storage.
 Filling on another thread or moving an existing vector into a loan may
 require a copy. The middleware checks the storage when you publish.
+For supported types built with the [storage generator](src/rosidl_storage_cpp/README.md),
+it can replace individual private allocations. Existing message packages
+still work without the generator and may require a whole-message copy.
 Byte Buffers follow the [separate transfer path](#fill-a-byte-buffer-through-a-publisher-loan).
 
 **Keep the loan interval short.** While a routed loan is open, other
