@@ -2,7 +2,7 @@
 
 **Keep the explicit Buffer subscriptions.** Pilot 5 beat Zenoh SHM on
 steady three-LiDAR delivery with separate processes and with just the
-processing nodes combined. In both layouts it still trailed the native
+processing nodes combined. In both layouts it still trailed the Agnocast
 client on median latency. Composing every endpoint changed the ranking.
 The original road replay favored Zenoh SHM at p95 when startup counted,
 and Pilot 5 after warm-up.
@@ -10,8 +10,8 @@ and Pilot 5 after warm-up.
 These are laptop measurements at `06d80e6` with the hybrid storage visitors.
 All stacks used the same extended 3.0.0 kernel module
 `EC5AE9753A89A370697274E` and frozen Lyrical rcl and rclcpp libraries.
-The coupled control used the AWF 3.0.0 client. The split control used
-the extracted client. Neither control tested the stock DKMS driver.
+The Original (coupled) Agnocast client used the AWF 3.0.0 implementation.
+The Split Agnocast client used the extracted transport. Neither control tested the stock DKMS driver.
 The measured builds used colcon, Clang 21 and Release optimization.
 The [binary hashes](composition/binaries.csv) identify the main artifacts.
 
@@ -45,8 +45,8 @@ TF and the Zenoh router stay external.
 
 | Stack | Separate | Crop + sync | All endpoints |
 | --- | ---: | ---: | ---: |
-| Coupled native | 1.34 / 2.04 | 1.36 / 1.84 | 1.13 / 2.28 |
-| Split native | 1.32 / 2.01 | 1.36 / 1.80 | 1.13 / 2.30 |
+| Original Agnocast client | 1.34 / 2.04 | 1.36 / 1.84 | 1.13 / 2.28 |
+| Split Agnocast client | 1.32 / 2.01 | 1.36 / 1.80 | 1.13 / 2.30 |
 | Pilot 5 views | 1.78 / 2.27 | 1.83 / 2.22 | 1.70 / 2.42 |
 | Cyclone DDS | 3.08 / 3.30 | 2.68 / 2.84 | 2.50 / 2.68 |
 | Zenoh | 2.87 / 3.16 | 2.58 / 2.81 | 1.81 / 2.01 |
@@ -61,7 +61,7 @@ rotations with middleware delivery. With every node together, Zenoh used
 a local session even with ROS IPC off. With ROS IPC on, all four ROS
 configurations recorded zero cloud publications through rcl. The difference
 in this last column cannot be attributed to interprocess SHM throughput.
-Native composition keeps the Agnocast transport and has no ROS IPC variant.
+Agnocast client composition keeps the Agnocast transport and has no ROS IPC variant.
 
 ## Coverage and failures
 

@@ -10,55 +10,6 @@ explains the current design, where it came from and what to challenge before
 adopting it. It describes a research implementation. It makes no claim of
 production readiness or real-time guarantees.
 
-## What guided the design
-
-The project began with a loan experiment that delegated discovery and waits
-to Cyclone DDS. That was useful for isolating costs, but it made the choice
-of transport depend on which topic an application used. The standalone
-design removed that dependency. These principles guide further work.
-
-- **Keep the ROS application interface.** Build against the overlay, select
-  the RMW at launch and use ordinary ROS endpoints. No application topic
-  list is required. Unsupported operations should fail explicitly.
-- **Zero-copy whenever possible.** Let eligible local readers use the same
-  storage the publisher filled. Share only when ownership, lifetime and
-  layout are compatible. Preserve ROS semantics and minimize the time
-  allocations are routed to shared memory. When a reader needs a private
-  copy or a different representation, isolate that work to its delivery
-  path so other readers can still share the sample.
-- **Separate delivery from scheduling.** The middleware acquires samples
-  and reports readiness. The executor decides when to run subscription
-  callbacks. A callback-isolated executor is optional.
-- **Make networking explicit.** A local process can operate without a
-  network RMW. An optional gateway owns communication across islands.
-
-The lifetime rules below emerged later through failures involving retained
-loans, endpoint destruction and shutdown. They are the current contracts to
-preserve. The mechanisms that implement them are open to redesign.
-
-### Application contract for zero-copy delivery
-
-An ordinary ROS application can use the middleware without opting into
-shared Buffer views. For performance-sensitive paths, use the ROS loan
-and Buffer interfaces where the application can honor these rules.
-
-- Request the Agnocast backend for read-only byte fields. Keep the owner
-  returned by [`try_share`](TUTORIAL.md#optional-read-only-access-to-shared-buffer-fields)
-  through the last read. If the view is unavailable, process the CPU
-  representation with the same semantics.
-- Write into storage you own. If a conversion already creates a private
-  result, transform it in place once the original values are no longer
-  needed. Never modify a borrowed read-only view.
-- Keep [publisher loans](TUTORIAL.md#hand-a-publisher-loan-to-another-thread)
-  short. Unrelated allocations on the borrowing thread can enter the
-  shared pool while a routed dynamic loan is open. Allocate scratch space
-  outside that interval. Fixed-layout loans and byte Buffer reservations
-  do not route all application allocations into the pool.
-
-A successful loan or publish does not guarantee copy-free delivery.
-Applications must tolerate a copy. Performance tests should check which
-storage the consumer actually received.
-
 ## Component boundaries
 
 ```text
@@ -67,7 +18,7 @@ ROS application or tool
     rcl
     rmw_agnocast ── graph records and wait sets
         │         └─ optional read-only agnocast_buffer views
-        agnocast_transport ← native client (agnocastlib)
+        agnocast_transport ← Agnocast client (agnocastlib)
         shared pools, heap hook and /dev/agnocast
 
 Optional topic gateway
@@ -80,17 +31,23 @@ Optional topic gateway
 | [rcl](src/rcl) and [rclcpp](src/rclcpp) | The C layer accepts outstanding publisher loan returns after shutdown. The C++ layer coordinates per-node type-cache access, retains subscription loans through final release and clears notification callbacks before destruction. |
 | [rmw_agnocast](src/rmw_agnocast/src) | Own ROS handles, graph, QoS matching, message conversion, wait sets, services and events. |
 | [agnocast_transport](src/agnocast_transport) | Register endpoints, map publisher pools, acquire loans and report readiness. |
-| [agnocastlib](src/agnocastlib) | Provide the native C++ API, executors and bridge independently of the RMW. |
+| [agnocastlib](src/agnocastlib) | Provide the Agnocast C++ API, executors and bridge independently of the RMW. |
 | [Heap hook](agnocast_heaphook) and [driver](agnocast_kmod) | Direct allocations into shared pools during transport operations and track cross-process references and history. |
 | [Gateway](src/rmw_agnocast_gateway) | Supervise separate local and network processes, translate serialized topics and optionally discover routes. |
 
-A local island shares a device, IPC namespace, effective user and accessible
+A local **island** is a group of processes sharing a device, IPC namespace, effective user and accessible
 `/dev/shm`. Use compatible builds and message layouts throughout it.
 [Context initialization](src/rmw_agnocast/src/context.cpp) checks the
 preloaded hook and the process's registered ROS domain. A context requesting
 a different domain must run in another process. The driver capability check
 reports deferred history support. Both drivers report 3.0.0. Check the
 [loaded module against the local build](TUTORIAL.md#build-and-load-the-pilot-driver).
+
+**Can an Agnocast client subscribe directly to an RMW topic?** The two
+clients share a transport library but use different endpoint conventions.
+The RMW constructs versioned routes from the domain, name, type, layout
+and QoS. Matching the ROS topic name alone cannot connect the two APIs.
+The optional gateway connects the RMW graph to Cyclone DDS or Zenoh.
 
 ## Follow a sample
 
@@ -148,7 +105,60 @@ queue signal. Both paths use the same admission logic. The experimental
 `AGNOCAST_RMW_POLL_TOPIC` path instead starts a selected reader without its
 usual worker. Registering an arrival notification can still start one.
 
+## What guided the design
+
+The project began with a loan experiment that delegated discovery and waits
+to Cyclone DDS. That was useful for isolating costs, but it made the choice
+of transport depend on which topic an application used. The standalone
+design removed that dependency. These principles guide further work.
+
+- **Keep the ROS application interface.** Build against the overlay, select
+  the RMW at launch and use ordinary ROS endpoints. No application topic
+  list is required. Unsupported operations should fail explicitly.
+- **Zero-copy whenever possible.** Let eligible local readers use the same
+  storage the publisher filled. Share only when ownership, lifetime and
+  layout are compatible. Preserve ROS semantics and minimize the time
+  allocations are routed to shared memory. When a reader needs a private
+  copy or a different representation, isolate that work to its delivery
+  path so other readers can still share the sample.
+- **Separate delivery from scheduling.** The middleware acquires samples
+  and reports readiness. The executor decides when to run subscription
+  callbacks. A callback-isolated executor is optional.
+- **Make networking explicit.** A local process can operate without a
+  network RMW. An optional gateway owns communication across islands.
+
+The lifetime rules below emerged later through failures involving retained
+loans, endpoint destruction and shutdown. They are the current contracts to
+preserve. The mechanisms that implement them are open to redesign.
+
+### Application contract for zero-copy delivery
+
+An ordinary ROS application can use the middleware without opting into
+shared Buffer views. For performance-sensitive paths, use the ROS loan
+and Buffer interfaces where the application can honor these rules.
+
+- Request the Agnocast backend for read-only byte fields. Keep the owner
+  returned by [`try_share`](TUTORIAL.md#optional-read-only-access-to-shared-buffer-fields)
+  through the last read. If the view is unavailable, process the CPU
+  representation with the same semantics.
+- Write into storage you own. If a conversion already creates a private
+  result, transform it in place once the original values are no longer
+  needed. Never modify a borrowed read-only view.
+- Keep [publisher loans](TUTORIAL.md#hand-a-publisher-loan-to-another-thread)
+  short. Unrelated allocations on the borrowing thread can enter the
+  shared pool while a routed dynamic loan is open. Allocate scratch space
+  outside that interval. Fixed-layout loans and byte Buffer reservations
+  do not route all application allocations into the pool.
+
+A successful loan or publish does not guarantee copy-free delivery.
+Applications must tolerate a copy. Performance tests should check which
+storage the consumer actually received.
+
 ## Ownership and shutdown
+
+For background, see the Agnocast authors’ [ipc_shared_ptr paper](https://arxiv.org/abs/2605.04226)
+on tracking ownership across processes. The following sections describe
+the pilot’s handling of ROS loans and endpoint teardown.
 
 Three lifetimes can end at different times. A ROS handle can disappear
 while a worker is inside a notification. A reader can retain a sample after
@@ -196,7 +206,7 @@ or allocation lifetime.
 
 The transport supplies the range without knowing message types. The
 generator accepts a predicate without depending on Agnocast. The RMW
-chooses how to recover. The split native client uses the same transport
+chooses how to recover. The split Agnocast client uses the same transport
 and retains its own publication behavior.
 
 ### When a reader destroys itself

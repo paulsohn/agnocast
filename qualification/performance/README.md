@@ -8,7 +8,7 @@ python3 qualification/performance/analysis/check.py
 
 It verifies each row in the [final comparison](results/comparison-32fea6e.csv)
 against the [individual pairs](results/pairs-32fea6e.csv), then regenerates
-the three ratios per control in the [evaluation](../../EVALUATION.md).
+the five Image delivery medians and three ratios per control in the [evaluation](../../EVALUATION.md).
 Each comparison matches the same round before taking the median. A ratio
 below one favors Pilot 5.
 

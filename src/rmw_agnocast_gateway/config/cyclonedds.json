@@ -1,7 +1,7 @@
 {
   "dynamic_discovery": false,
   "network_rmw": "rmw_cyclonedds_cpp",
-  "heaphook": "/opt/ros/jazzy/lib/libagnocast_heaphook.so",
+  "heaphook": "/absolute/path/to/libagnocast_heaphook.so",
   "exports": [
     {
       "topic": "/topic",

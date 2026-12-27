@@ -1,6 +1,8 @@
 # Pilot 5 evaluation and review guide
 
-The [tutorial](TUTORIAL.md) is the entry point for this 3.0.0 branch.
+To try the middleware, start with the [tutorial](TUTORIAL.md).
+To check the results without ROS or a driver, run the [offline analysis](qualification/performance/README.md).
+Full performance replay requires external Autoware builds and sensor data.
 The performance and endurance checks ended at `32fea6e1ed4035b0188917877916ed7f7680f1b6`.
 The public branch reorganizes tests and documentation. See the
 [source mapping](qualification/performance/README.md#provenance) for the corresponding commits.
@@ -70,33 +72,59 @@ install -m 0755 build/hook/opt/ros/jazzy/lib/libagnocast_heaphook.so build/libag
   572,435 of 572,435 messages on its continuous test stream. It completed
   480 loopback gateway rounds, 960 forced peer exits and 270,495 churn
   iterations. Intermittent recording windows yielded 70,607 samples on
-  readback. Native Agnocast examples also ran in the guest. No physical
+  readback. Agnocast client examples also ran in the guest. No physical
   second host participated.
 
 The [endurance guide](qualification/endurance/README.md) describes the
 rehearsal and long run. The full suite requires the qualification build
-with tests and the native client. The tutorial uses a smaller overlay.
+with tests and the Agnocast client. The tutorial uses a smaller overlay.
 
 ## Where performance varied
 
 The [broad comparison](qualification/performance/results/rounds-06d80e6.csv) predates the
 last two rclcpp lifetime fixes. It used six rounds on one laptop. The
-following ratios are medians of paired run ratios. Smaller favors the RMW.
-Both Agnocast clients used the pilot driver. The coupled reference uses
-the original client implementation and the split reference uses the
-extracted native client.
+**Original (coupled) Agnocast client** uses the upstream 3.0.0 client
+implementation. The **Split Agnocast client** uses the extracted transport.
+Both used the extended pilot driver. These measurements cannot isolate the
+effect of replacing the stock driver.
 
-| Pilot 5 time divided by the comparison time | Coupled Agnocast | Split Agnocast | Cyclone DDS | Zenoh | Zenoh SHM |
+### What does the shared Image view change?
+
+For a 4 MiB Image at 50 Hz, the following times are the median of six
+per-run delivery medians, from just before publication to readable data.
+Producer preparation and any later copy into private storage are excluded.
+
+| Configuration | Delivery p50 |
+|---|---:|
+| Original Agnocast client | 79 µs |
+| Split Agnocast client | 80 µs |
+| Pilot 5 with an explicit shared view | 108 µs |
+| Pilot 5 without the shared view | 268 µs |
+| Zenoh SHM | 986 µs |
+
+The two Pilot 5 runs used the standalone Callback Isolated Executor (CIE).
+The faster path requires the subscriber to [request and check the shared view](TUTORIAL.md#optional-read-only-access-to-shared-buffer-fields).
+The other path is a benchmark control. Neither time predicts the performance
+of the tutorial’s String example or an arbitrary unmodified graph.
+
+### How do the same-round comparisons differ?
+
+Each value below is the median of six ratios computed **within each round**.
+Values below one favor Pilot 5. Dividing the rounded times above gives a
+different statistic.
+
+| Pilot 5 time divided by the comparison time | Original Agnocast client | Split Agnocast client | Cyclone DDS | Zenoh | Zenoh SHM |
 |---|---:|---:|---:|---:|---:|
 | 4 MiB Image, shared view, 50 Hz delivery p50 | 1.35 | 1.37 | 0.041 | 0.051 | 0.112 |
 | Path, 512 poses, 50 Hz delivery p50 | 1.09 | 1.41 | 0.216 | 0.280 | 0.290 |
 | Fine-grid road replay, tracker p95 | 0.983 | 0.987 | 0.868 | 0.980 | 0.999 |
 
-For payloads compare `route` against the same payload and rate in each
-reference. Pair `imageView` with `image`. Delivery excludes producer
-preparation. The Image case ends with readable shared data. If a consumer
-needs a private copy, measure the copy too. The road result includes
-downstream computation. The one-hop gains did not predict the tracker tail.
+See the [payload definitions](qualification/performance/payload/README.md)
+for the matching rows. The road result includes downstream computation.
+The one-hop gains did not predict the tracker tail. The pilot and Zenoh SHM
+were essentially tied at the end of that pipeline.
+
+### What changed in the final build?
 
 The [final paired check](qualification/performance/results/comparison-32fea6e.csv) compares
 the earlier and final Pilot 5 builds. It does not repeat the entire matrix.
@@ -107,7 +135,7 @@ A [separate Path-only run](qualification/performance/results/path-only.csv)
 found the new median slower in four of twelve pairs. Keep this separate
 from the mixed workload. In the [composition study](qualification/performance/pipeline/README.md),
 putting all endpoints in one process changed the ranking.
-We cannot claim consistent parity with native Agnocast or real-time bounds.
+We cannot claim consistent parity with the Agnocast clients or real-time bounds.
 
 ## Questions for reviewers
 
@@ -118,9 +146,9 @@ We cannot claim consistent parity with native Agnocast or real-time bounds.
    [writer retirement](src/rmw_agnocast/src/endpoints.cpp). Try destroying
    the publisher or subscription first. Check that retained bytes remain
    intact and that resources return after the final owner releases them.
-3. **Transport boundary.** Can the native client and RMW share this
-   transport cleanly? Review the extended driver and released heap hook independently
-   of the ROS client patches. See the [design tradeoffs](ARCHITECTURE.md).
+3. **Transport boundary.** Can the Agnocast client and RMW share this
+   transport cleanly? [Compare the sources with upstream](qualification/upstream/README.md)
+   to review the driver and transport independently of the ROS client patches. See the [design tradeoffs](ARCHITECTURE.md).
 4. **Independent measurements.** Try an application with different
    allocation patterns, fanout or CPU placement. Report missed deliveries
    and tails alongside medians. For gateway testing, start with one explicit

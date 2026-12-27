@@ -50,6 +50,17 @@ def compare():
         measurements[key][number] = float(row["value"])
 
     controls = ("coupled", "native", "cyclone", "zenoh", "zenoh_shm")
+    print("4 MiB Image at 50 Hz, median of run p50s (microseconds)")
+    for arm, variant in (
+        ("coupled", "image"), ("native", "image"), ("route", "imageView"),
+        ("route", "image"), ("zenoh_shm", "image"),
+    ):
+        case = f"{variant}-4194304-50"
+        runs = measurements["payload", case, "delivery", "p50", arm]
+        if sorted(runs) != list(range(1, 7)):
+            raise ValueError(f"Incomplete Image series for {case} and {arm}")
+        print(arm, variant, f"{median(runs.values()):.2f}")
+
     print("Pilot time / control time", *controls)
     for section, case, metric, statistic, arm in (
         ("payload", "imageView-4194304-50", "delivery", "p50", "route"),
