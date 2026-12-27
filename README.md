@@ -66,6 +66,8 @@ first readable access from completion of a private copy.
 
 ## Source layout and provenance
 
+[Review the upstream differences](qualification/upstream/README.md) to generate the patches, see why each change exists and check what would happen without it.
+
 | Location | Contents and source |
 |---|---|
 | `src/rcl` | [Lyrical 10.4.7](https://github.com/ros2/rcl/tree/ca4e21909c8898e73d529dad04145e7736ffbe90/rcl) with the publisher loan return fix for shutdown. |

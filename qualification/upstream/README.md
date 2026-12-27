@@ -1,0 +1,128 @@
+# Reviewing the upstream differences
+
+Start with the **net diff**. The branch history includes earlier ROS releases,
+backports that Lyrical now supplies and changes that were later withdrawn.
+Counting commits overstates what a downstream team needs to maintain.
+
+## Generate the patches
+
+From the root of this checkout, point [compare.bash](compare.bash) at local
+Git clones of [Agnocast](https://github.com/autowarefoundation/agnocast),
+[rcl](https://github.com/ros2/rcl) and [rclcpp](https://github.com/ros2/rclcpp),
+in that order. Each clone must contain the commit in the
+[provenance table](../../README.md#source-layout-and-provenance).
+The script reads committed HEAD and the three pinned Git objects. It leaves
+all four checkouts on their current branches and ignores local edits.
+
+```bash
+bash qualification/upstream/compare.bash ../agnocast ../rcl ../rclcpp
+cd "build/upstream/$(git rev-parse HEAD)"
+less runtime.patch
+less transport.patch
+less rcl.patch
+less rclcpp.patch
+```
+
+The files show upstream on the left and the pilot on the right. Use them for
+review. They omit the native client, new RMW packages and transport packaging.
+They cannot reconstruct the whole workspace.
+
+- `runtime.patch` covers the complete driver, heap hook and ioctl wrapper.
+  The 3.0.0 heap hook has no changes.
+- `transport.patch` aligns the five implementation files and eight source
+  headers from `agnocastlib` with `agnocast_transport`. It renames the publisher,
+  subscription and utils headers to `ipc_*` for comparison only. Two additional
+  headers contain daemon and ioctl helpers. Mixed upstream files still show
+  client code moving out of the transport. No source lines are filtered.
+- `rcl.patch` covers the bundled `rcl` package. `rclcpp.patch` covers all four
+  bundled C++ packages. Each C++ package carries a copy of the repository
+  license. That is the only difference in `rclcpp_components`.
+
+For a smaller second pass, run these commands from the checkout root with
+branch history available. The first shows changes since the 3.0.0 port.
+The second shows how the port adapted the existing transport. The third shows the verification fixture.
+
+```bash
+git diff 969de0c HEAD -- src/agnocast_transport
+git show 969de0c -- src/agnocast_transport
+git show HEAD:src/agnocast_transport/test/ipc.cpp
+```
+
+## How to read the patch list
+
+Read **Pilot dependency** and **Upstream scope** independently. A fix can
+be essential to the pilot and still belong in upstream ROS. For example,
+returning a loan after shutdown matters to any middleware that lends messages.
+
+- **Independent fix** addresses a failure in the pinned upstream implementation.
+  It can be reviewed without adopting this RMW. Related fixes may need to land together.
+- **Design proposal** needs agreement on an interface, ownership rule or
+  synchronization strategy. The underlying problem can still exist upstream.
+- **Pilot only** addresses behavior introduced by this implementation.
+  There is no corresponding standalone fix to apply to the pinned source.
+- **Cleanup** and **Optimization** have independent value without a correctness claim.
+
+These are review recommendations. They imply no maintainer decision.
+The last column distinguishes observed failures from consequences inferred
+from the code. We tested the stack together and did not revert every change
+in isolation. Commit IDs point to design history and may combine several changes.
+
+## Agnocast 3.0.0
+
+### Driver and ioctl wrapper
+
+Review `c14b0cd` alongside the [ABI header](../../src/agnocast_ioctl_wrapper/include/agnocast_ioctl_wrapper/agnocast_ioctl_abi.h).
+The slot fix can stand alone. The history changes require agreement between
+the driver and userspace on who owns each payload.
+
+| Change | Pilot dependency | Upstream scope | What happens without it? |
+| --- | --- | --- | --- |
+| Reuse subscriber reference slots | Reader churn | Independent fix | A live reader gets a bitmap slot independent of its external ID. On stock 3.0.0, registration 15,936 failed with `ENOSPC` while one publisher kept the topic alive. The revised driver completed 16,000 registrations. This fixes cumulative exhaustion, leaving the simultaneous reader limit in place. |
+| Return unreferenced history in batches, ioctl 38 | Native client only | Design proposal | Stock removal discards entries without reporting payload addresses for destruction. Repeated publisher recreation grew pool usage even after readers released their samples. The native client uses this operation. It cannot by itself reclaim a sample still held by a reader. |
+| Retire a publisher, ioctl 39 | Loans held past publisher teardown | Design proposal | Keep outstanding entries until the last reader releases them, then let userspace recover their addresses. Freeing everything at publisher teardown would invalidate held loans. Leaving everything allocated loses pool capacity. Both clients can use deferred retirement. |
+| Probe deferred history, ioctl 40 | Detect retirement support | Design proposal | Stock and extended drivers both report 3.0.0. The probe lets the RMW reserve cleanup capacity and `check_runtime --require-deferred-history` reject an unsuitable driver. A successful basic exchange alone cannot establish this guarantee. |
+| Drop the wrapper's rclcpp dependency, `72551b9` | Optional build cleanup | Cleanup | The ioctl declarations need no C++ client library. Restoring the dependency pulls that layer into the transport build without adding runtime behavior. |
+
+See the [native publisher tests](../../src/agnocastlib/test/integration/test_agnocast_publisher_counts.cpp)
+for the two removal protocols and the [transport test](../../src/agnocast_transport/test/ipc.cpp)
+for the shared path.
+
+### Shared transport
+
+The [transport sources](../../src/agnocast_transport/src) serve two consumers.
+Use `transport.patch` for the first four rows. The last three changes can
+be reviewed separately with `git show`.
+
+| Change | Pilot dependency | Upstream scope | What happens without it? |
+| --- | --- | --- | --- |
+| IPC initialization and endpoints | Required by the RMW | Design proposal | The RMW needs pool setup, an unlink worker, type-erased endpoints and eventfd notifications without starting native discovery or constructing a native node. A late subscriber must also check retained history if the publisher stays idle. The coupled library lacks this standalone entry path. |
+| Close pool descriptors after mapping | Descriptor limits under churn | Independent fix | The mapping outlives the descriptor. Keeping one open per mapped pool can exhaust the descriptor limit as peers restart. In a stock 3.0.0 test, descriptor counts rose from four to five to six as two views were mapped. Closing after mapping kept the count at four and both views usable. |
+| Isolate failed mappings | Continue after mapping errors | Pilot only | Upstream already serializes receive through mapping and exits on a failed map. The pilot keeps that lock and records unavailable ranges so unrelated readers can continue. The driver reports a mapping once per process. Simply returning an error could expose an unmapped address later. If a record may have been lost, stop further receives until restart. |
+| Distinguish rejected publication from uncertain completion | Recover publication errors safely | Pilot only | In this driver `ENOMEM` rejects before delivery. Copying the result back can fail after delivery. Treating both as rejection could free a live payload or duplicate it on retry. Recheck this assumption when changing the driver. |
+| Receive `ENOMEM`, `7981ecb` | Keep unrelated readers running | Pilot only | The pilot introduced a process-wide stop for uncertain receive errors. A receive scratch allocation failure precedes cursor advancement and mapping grants. Without this exception, one such failure disables unrelated readers for the process lifetime. Other ambiguous failures still stop reception. |
+| Thread allocation scope, `12967bf` | Current loan implementation | Design proposal | `PublisherAllocationScope` routes allocations on the borrowing thread and supports release elsewhere. A process-wide borrow count can redirect unrelated workers' allocations. Private children can still enter a message, so allocation routing alone cannot establish provenance. |
+| Pool range, `40c2c79` | Replaceable fast path | Design proposal | `local_pool_range()` lets [storage inspection](../../src/rmw_agnocast/src/shared_layout.hpp) reuse one range per traversal. Removing the API requires adapting its caller. Repeated checks or a conservative deep copy preserve correctness. Skipping validation could expose a private child to another process. |
+
+## ROS 2 Lyrical
+
+The registry lifetime fix depends on the pilot’s cache design. The other
+client changes can be evaluated independently of Agnocast.
+A basic talker and listener can miss all the shutdown and concurrency cases.
+The following PR links identify related proposals, without assuming their
+merge status or exact equivalence to the bundled code.
+
+| Change | Pilot dependency | Upstream scope | What happens without it? |
+| --- | --- | --- | --- |
+| `rcl` publisher return, `efd20e4` · [#1394](https://github.com/ros2/rcl/pull/1394) | Return loans after shutdown | Independent fix | The only runtime delta allows returning a loan after context shutdown while the publisher is still valid. The original check rejects cleanup before it reaches the RMW. See [test_publisher.cpp](../../src/rcl/test/rcl/test_publisher.cpp). |
+| C++ publisher ownership, `2fa67c3` · [#3551](https://github.com/ros2/rclcpp/pull/3551) | Return loans to the right owner | Independent fix | Remember the allocator or middleware origin through moves. Querying loan support again after shutdown can select the wrong deallocator. A publish rejected by rcl at shutdown also needs an explicit return before ownership is lost. This path needs the rcl fix above. See [test_loaned_message.cpp](../../src/rclcpp/test/rclcpp/test_loaned_message.cpp). |
+| Destructor diagnostics, `ade6990` | Loan cleanup under allocation pressure | Independent fix | Constructing a logger before returning the loan adds a potentially throwing allocation to cleanup. Only log on failure. Allocation pressure reproduced termination in the upstream destructor with the pilot allocator. See the [isolated fix](https://github.com/paulsohn/rclcpp/commit/31d4d1ec). |
+| Node type cache, `1a95ff7` | Concurrent use of a node | Design proposal | Concurrent endpoint creation, finalization and description queries can race upstream. The per-node registry and ticket queue are one proposed solution. Guard all participants, including generic endpoints, action, lifecycle and the native service bridge. Removing the guard also requires adapting that bridge. Direct C callers remain responsible for synchronization. The pilot adds no mutex in rcl. |
+| Registry lifetime, `0d6691d` | Static teardown with this registry | Pilot only | A static TF provider released its subscription after registry teardown and aborted. Keep the registry and fallback lock alive for process lifetime. This refinement is specific to the chosen locking design. See [proposal, tradeoffs and tests](../reliability/concurrency/README.md). |
+| Subscription deleter, `15ee60f` | Timely release of the node | Independent fix | Release the captured node after guarded finalization. Weak handles can otherwise prolong node ownership through the deleter. Unmodified Lyrical reproduced delayed release three times on Cyclone DDS without loans. The isolated reset passed on Cyclone DDS and Zenoh. No separate context pin is required. |
+| EventsCBGExecutor shutdown, `11c3f2d` · [#3550](https://github.com/ros2/rclcpp/pull/3550) | EventsCBGExecutor only | Independent fix | Unregister the shutdown callback before destroying timer resources. Concurrent shutdown could otherwise access released state. See the [shutdown test](../../src/rclcpp/test/rclcpp/executors/test_events_cbg_executor_shutdown.cpp). |
+| Sequential wait, `60be0c7` | Optional wait optimization | Optimization | Pass callables directly and avoid redundant retry bookkeeping. Restoring the original wait path costs extra work on this path. No loan guarantee depends on it. Check [wait-set tests](../../src/rclcpp/test/rclcpp/test_wait_set.cpp) for timeout behavior. |
+
+Lyrical at the pinned revision already includes shared subscription loan
+return and notification cleanup. Reviewers do not need to carry the earlier
+subscription backports. The extra `type_description_interfaces` dependency
+is test-only.
