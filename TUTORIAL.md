@@ -1,7 +1,8 @@
 # Move a same-host ROS 2 project from Cyclone DDS to rmw_agnocast
 
-> [Pilot 4](PILOT4.md) requires the matching **2.4.1+rmw.2** driver.
-> Stock 2.4.1 and Pilot 3 drivers are incompatible despite the common protocol number.
+> **Pilot 5 evaluation.** Use the 3.0.0 hook and the extended driver built
+> from this branch. Use a disposable VM. Stock 3.0.0 lacks the pilot's
+> deferred history support.
 
 Start with an ordinary ROS 2 Lyrical project that you normally run with Cyclone DDS. Build your application once against the middleware overlay, then select the RMW when you launch it. On this revision, every supported topic in that process uses native shared memory by default. Your node code, topic names, remappings, executor and launch descriptions can stay as they are.
 
@@ -13,7 +14,7 @@ Default subscriptions still receive independent CPU data.
 
 ## 1. Get the middleware sources and build tools
 
-Start in the root of this repository in a fresh Bash shell. The examples for subsequent terminals assume the checkout is at `$HOME/rmw_agnocast`. Substitute your checkout path there. The pilot.2 installation was tested on a clean Ubuntu 26.04.1 amd64 VM with ROS 2 Lyrical, Clang 21 and GCC 15’s standard library. Run each command separately.
+Start in the root of this repository in a fresh Bash shell. The examples for subsequent terminals assume the checkout is at `$HOME/rmw_agnocast`. Substitute your checkout path there. The rehearsal used an existing Ubuntu 26.04 amd64 Lyrical build environment with Clang 21 and GCC 15’s standard library. Run each command separately.
 
 ```bash
 source /opt/ros/lyrical/setup.bash
@@ -25,7 +26,7 @@ Save the commit ID alongside your project's dependencies. Install the build tool
 ```bash
 sudo apt install clang-21 g++-15 curl python3-colcon-common-extensions python3-rosdep ros-lyrical-rmw-cyclonedds-cpp ros-lyrical-rmw-zenoh-cpp ros-lyrical-ros2bag ros-lyrical-rosbag2-storage-mcap ros-lyrical-rosbag2-storage-default-plugins
 rosdep update --rosdistro lyrical
-rosdep install --rosdistro lyrical --ignore-src -t build -t buildtool -t build_export -t buildtool_export -t exec --from-paths src/rcl src/rclcpp src/rclcpp_action src/rclcpp_lifecycle src/rclcpp_components src/agnocast_transport src/agnocast_buffer src/rmw_agnocast src/rmw_agnocast_gateway src/rmw_agnocast_discovery_msgs examples
+rosdep install --rosdistro lyrical --ignore-src -t build -t buildtool -t build_export -t buildtool_export -t exec --from-paths src/rcl src/rclcpp src/rclcpp_action src/rclcpp_lifecycle src/rclcpp_components src/agnocast_ioctl_wrapper src/agnocast_transport src/agnocast_buffer src/rosidl_storage_cpp src/rmw_agnocast src/rmw_agnocast_gateway src/rmw_agnocast_discovery_msgs examples
 ```
 
 Stage the two ROS package schemas locally so message generation can resolve them during the build. The catalog maps the schema URI used in package.xml to these files.
@@ -63,7 +64,7 @@ ros2 pkg prefix agnocast_buffer
 ldd "$(ros2 pkg prefix rmw_agnocast)/lib/librmw_agnocast.so"
 ```
 
-Expect twelve packages finished and all five prefixes under your checkout’s install directory. Check ldd for missing libraries. The native RMW and transport libraries should load without `librclcpp`, `librcl`, `librmw_cyclonedds_cpp` or `libddsc`.
+Expect fourteen packages finished and all five prefixes under your checkout’s install directory. Check ldd for missing libraries. The native RMW and transport libraries should load without `librclcpp`, `librcl`, `librmw_cyclonedds_cpp` or `libddsc`.
 
 Keep the whole client overlay in your build. The patched `rcl` permits returning a publisher loan after shutdown. The C++ packages coordinate access to each node’s type cache and keep subscription loans alive until the last shared reference is released. Build your C++ components and application against these headers. Client and service templates contain part of the synchronization, so changing only the runtime library can leave older callers unprotected.
 
@@ -72,120 +73,67 @@ The cache guard covers C++ endpoint creation, destruction, introspection changes
 Use a fresh prefix. The heap hook loads `libagnocast.so` from
 `agnocast_transport`. Keep upstream installations with that library name
 out of the search path. Ordinary ROS nodes need neither `agnocastlib`
-nor CIE. See [native applications](PILOT4.md#build-a-native-application)
+nor CIE. See [the split build](qualification/v3/README.md#shared-transport)
 for the other client of this transport.
 
-## 3. Install the host runtime
+## 3. Prepare the runtime inside a disposable VM
 
-Use the released **2.4.1 heap hook** and the **patched driver** for
-publisher history reclamation. Build the driver and middleware from
-the same checkout. The driver is shared by every container on the host.
-Colcon builds only the ROS overlay.
+Use a dedicated x86-64 Linux VM with matching headers and permission to
+load custom kernel modules. A container shares the host kernel. Run these
+commands inside the VM from the checkout root. This procedure leaves
+the VM's boot configuration unchanged. If Agnocast is already loaded,
+use a fresh guest. Follow the guest's module signing policy.
 
-Only `2.4.1+rmw.2` from this checkout is supported. Stock and Pilot 3
-drivers report the same protocol number but use a different pool interface.
-With the wrong module, preload can exit before any ROS diagnostic appears.
-Compare the loaded source fingerprint with the module you built.
+### Extract the 3.0.0 heap hook
 
-### Install the heap hook
-
-Choose one method for your host. Keep sourcing Lyrical. The hook's
-installation directory is selected when the Debian package is built.
-The Jammy package installs under `/opt/ros/humble/lib` and the Noble
-package under `/opt/ros/jazzy/lib`. Neither requires installing that ROS
-distribution. See the [packaging rule](https://github.com/autowarefoundation/agnocast/blob/a6034b52ef9ce798a668fbafba9ce15e46436846/agnocast_heaphook/debian/rules#L15-L22).
-
-On Ubuntu 24.04 with the Agnocast PPA configured, use apt.
+The rehearsal used the amd64 Noble package from the Agnocast PPA with
+Lyrical userspace. Extract only the hook locally. The package includes
+`jazzy` in the path. You do not need to install or source Jazzy.
+Stop if either checksum differs.
 
 ```bash
-apt-cache policy agnocast-heaphook-v2.4.1 agnocast-kmod-v2.4.1
-sudo apt install agnocast-heaphook-v2.4.1
+curl -fL https://ppa.launchpadcontent.net/t4-system-software/agnocast/ubuntu/pool/main/a/agnocast-heaphook-v3.0.0/agnocast-heaphook-v3.0.0_3.0.0-1~bpo24.04.1~ppa1_amd64.deb -o build/hook.deb
+echo 'cc563b2096295ad47cbba0af1e911ca69563475d6ab3a0801ea6ee51b64020c2  build/hook.deb' | sha256sum -c
+dpkg-deb -x build/hook.deb build/hook
+echo '2f3238e076266a3e498373fbf8ad1fcea10fd03c49fb31c27d20c3a32bc343e8  build/hook/opt/ros/jazzy/lib/libagnocast_heaphook.so' | sha256sum -c
 ```
 
-On Ubuntu 26.04 amd64, the [PPA](https://ppa.launchpadcontent.net/t4-system-software/agnocast/ubuntu/dists/)
-had no Resolute package on 2026-12-17. For this pilot we tested the
-Noble hook on a clean Resolute VM. Download just that package. Leave
-your system's apt sources on Resolute. Stop if checksum verification fails.
+### Build and load the pilot driver
+
+Use an empty `build/module` directory destination. Copying with `-L`
+includes the ioctl ABI header shared with the transport. Stop on any
+build error. The qualification used kernel `7.0.0-44-generic`.
 
 ```bash
-curl -fL https://ppa.launchpadcontent.net/t4-system-software/agnocast/ubuntu/pool/main/a/agnocast-heaphook-v2.4.1/agnocast-heaphook-v2.4.1_2.4.1-1_amd64.deb -o agnocast-hook.deb
-echo '962cfb7e74c9921a11bae88e54153d1cf9b70da73a5a67888e0bd38b6210cd77  agnocast-hook.deb' | sha256sum -c
-sudo apt install ./agnocast-hook.deb
-```
-
-### Build and install the patched driver
-
-Use headers for your running kernel. On Secure Boot hosts, arrange DKMS
-module signing and key enrollment according to your host's policy.
-
-From the checkout root, run each command separately.
-
-```bash
-sudo apt install build-essential debhelper dh-dkms dkms "linux-headers-$(uname -r)"
-git rev-parse HEAD
-cd agnocast_kmod
-dpkg-buildpackage -us -uc -b -j1
-cd ..
-sha256sum rmw-agnocast-kmod_2.4.1+rmw.2-1_all.deb
-```
-
-Keep the commit ID, package hash and previous working package. Schedule
-a maintenance window and stop every Agnocast process, including recorders,
-containers and gateways. Review apt's proposed replacement of the stock
-driver. The two packages provide the same module and cannot coexist.
-
-```bash
-sudo apt install ./rmw-agnocast-kmod_2.4.1+rmw.2-1_all.deb
-dkms status -m agnocast
-modinfo -F version agnocast
-```
-
-Confirm DKMS reports the expected module installed for the running kernel.
-If compilation failed, reinstall the saved working package and verify it
-before unloading the active driver or rebooting. A working module in memory
-does not guarantee that a working module is installed on disk.
-
-### Activate and verify
-
-If a driver is already loaded, unload it after stopping all users.
-
-```bash
-sudo modprobe -r agnocast
-```
-
-Stop if the device is busy. Never force removal. For a fresh installation
-or after successful removal, load the installed driver.
-
-```bash
-sudo modprobe agnocast
+sudo apt install build-essential kmod "linux-headers-$(uname -r)"
+test ! -e build/module
+cp -aL agnocast_kmod build/module
+make -j1 -C "/lib/modules/$(uname -r)/build" M="$PWD/build/module" modules
+modinfo -F version build/module/agnocast.ko
+modinfo -F srcversion build/module/agnocast.ko
+test ! -d /sys/module/agnocast
+sudo insmod "$PWD/build/module/agnocast.ko"
 sudo udevadm settle
 cat /sys/module/agnocast/version
-modinfo -F srcversion agnocast
 cat /sys/module/agnocast/srcversion
+test "$(cat /sys/module/agnocast/srcversion)" = "$(modinfo -F srcversion build/module/agnocast.ko)"
 ls -l /dev/agnocast
 test -r /dev/agnocast
 test -w /dev/agnocast
 ```
 
-Check for `2.4.1+rmw.2` and matching source fingerprints before starting
-a client. Repeat this check after reboot or a kernel upgrade. Successful
-guest installation does not establish automatic loading on the host.
-
-For rollback, stop both clients and their gateways. Restore the previous
-driver package and matching userspace together. Verify the loaded module
-again before restarting any applications.
+Both stock and pilot drivers report `3.0.0`. Compare the loaded fingerprint
+with the file you built, then check deferred history support below.
+A reboot clears this temporary installation.
 
 ### Check the ROS process
-
-Use the absolute hook path from the package listing below. In a container
-with a mounted or copied hook, use its path inside the container instead.
 
 In a sourced Lyrical terminal with the overlay from step 2, run the
 diagnostic with the same environment as the application.
 
 ```bash
 export RMW_IMPLEMENTATION=rmw_agnocast
-export AGNOCAST_HOOK="$(dpkg-query -L agnocast-heaphook-v2.4.1 | grep '/libagnocast_heaphook[.]so$')"
+export AGNOCAST_HOOK="$HOME/rmw_agnocast/build/hook/opt/ros/jazzy/lib/libagnocast_heaphook.so"
 test -f "$AGNOCAST_HOOK"
 LD_PRELOAD="$AGNOCAST_HOOK" ros2 run rmw_agnocast check_runtime
 LD_PRELOAD="$AGNOCAST_HOOK" ros2 run rmw_agnocast check_runtime --json --require-deferred-history
@@ -220,7 +168,7 @@ In **each terminal**, source the overlay before setting the hook. For your own p
 source /opt/ros/lyrical/setup.bash
 source "$HOME/rmw_agnocast/install/local_setup.bash"
 export RMW_IMPLEMENTATION=rmw_agnocast
-AGNOCAST_HOOK="$(dpkg-query -L agnocast-heaphook-v2.4.1 | grep '/libagnocast_heaphook[.]so$')"
+AGNOCAST_HOOK="$HOME/rmw_agnocast/build/hook/opt/ros/jazzy/lib/libagnocast_heaphook.so"
 test -f "$AGNOCAST_HOOK"
 export LD_PRELOAD="$AGNOCAST_HOOK"
 ```
@@ -269,7 +217,7 @@ test -r /dev/agnocast
 test -w /dev/agnocast
 ```
 
-If the host device is missing, follow step 3 to install the matching module and run `sudo modprobe agnocast` on the host. If only the container lacks the device, recreate it with `--device=/dev/agnocast` for Docker. For `Permission denied`, check read and write access as the account running the node.
+If the host device is missing, repeat the load and verification steps in section 3 inside the VM. If only the container lacks the device, recreate it with `--device=/dev/agnocast` for Docker. For `Permission denied`, check read and write access as the account running the node.
 
 If both prerequisites are missing, fix the hook first. The device error appears on the next launch.
 
@@ -467,7 +415,7 @@ source /opt/ros/lyrical/setup.bash
 source "$HOME/rmw_agnocast/install/local_setup.bash"
 cd "$HOME/rmw_agnocast"
 unset LD_PRELOAD
-AGNOCAST_HOOK="$(dpkg-query -L agnocast-heaphook-v2.4.1 | grep '/libagnocast_heaphook[.]so$')"
+AGNOCAST_HOOK="$HOME/rmw_agnocast/build/hook/opt/ros/jazzy/lib/libagnocast_heaphook.so"
 test -f "$AGNOCAST_HOOK"
 ros2 run rmw_agnocast_gateway topic_gateway export std_msgs/msg/String /topic /from_robot/topic --network-rmw rmw_cyclonedds_cpp --heaphook "$AGNOCAST_HOOK"
 ```
@@ -642,17 +590,13 @@ export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
 
 Launch the listener and talker from step 5 again and check that their sequence advances. Use the same installed executables for the native run and the Cyclone rollback.
 
-If this was a fresh installation on a dedicated test host, you can also
-remove the pilot runtime. Stop all users of the driver and hook first,
-including containers and recorders. In a fresh terminal run these commands
-only if no other applications need either package. Stop if unloading fails.
+After stopping every pilot process, including gateways and recorders,
+unload the temporary driver in the VM. If the device is busy, stop and
+identify the remaining users. Never force removal.
 
 ```bash
-sudo modprobe -r agnocast
-sudo apt purge rmw-agnocast-kmod agnocast-heaphook-v2.4.1
-dkms status
+sudo rmmod agnocast
 test ! -e /dev/agnocast
 ```
 
-Expect no Agnocast entry in the DKMS listing. Repeat the Cyclone example
-to verify that the same application binaries work without the pilot runtime.
+The hook was extracted under the checkout. No system package needs removal.

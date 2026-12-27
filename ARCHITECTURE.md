@@ -10,6 +10,10 @@ explains the current design, where it came from and what to challenge before
 adopting it. It describes a research implementation. It makes no claim of
 production readiness or real-time guarantees.
 
+The [ROSIDL research roadmap](ROSIDL_ROADMAP.md) explores how new message
+types could support borrowed CPU and GPU storage, formal lifetime checks
+and versioned replay. Those experiments are separate from the pilot.
+
 ## What guided the design
 
 The project began with a loan experiment that delegated discovery and waits
@@ -89,8 +93,8 @@ A local island shares a device, IPC namespace, effective user and accessible
 [Context initialization](src/rmw_agnocast/src/context.cpp) checks the
 preloaded hook and the process's registered ROS domain. A context requesting
 a different domain must run in another process. The driver capability check
-reports deferred history support. It cannot establish memfd compatibility
-by itself. Use the [matching Pilot 4 guest build](PILOT4.md).
+reports deferred history support. Both drivers report 3.0.0. Check the
+[loaded module against the local build](TUTORIAL.md#build-and-load-the-pilot-driver).
 
 ## Follow a sample
 
@@ -274,7 +278,7 @@ must preserve the behavior that motivated the workaround.
 | Thread-local allocation counter managed partly by the RMW | A loan can move to another thread while heap interception is thread-local. | A transport-owned allocation scope restores the previous state on success, cancellation and exceptions, including cross-thread handoff. |
 | Reader join chain and library retention | The last owner can disappear inside a notification. | Independent worker state survives callback teardown, external finalization still waits, and no worker executes unloaded code. |
 | Periodic publisher reclamation | The writer can close before the last remote loan returns. | A transport completion signal permits exactly-once destruction after release or peer death without polling. |
-| [Failed pool tracking](src/agnocast_transport/src/agnocast_subscription.cpp) | The first read transfers a pool descriptor only once. | On descriptor exhaustion the Pilot 4 driver rolls back reservations. A later call can retry. Mapping failure rejects affected batches. Uncertain mapping state can stop new receives process-wide until restart. |
+| [Failed pool tracking](src/agnocast_transport/src/agnocast_subscription.cpp) | The driver reports a named pool mapping once per process. | Mapping failure rejects affected batches. Uncertain mapping state can stop new receives process-wide until restart. |
 | Fatal transport count queries | Some inherited ioctl failure paths terminate the process. | Propagate an explicit unknown result without confusing a failed query with zero peers or a ready service. |
 | Separate graph records and driver registrations | ROS needs richer metadata than the transport exposes. | Define and test how observations converge after creation, teardown, descriptor exhaustion and process death. |
 | Experimental direct polling by topic | A wait set can sometimes avoid a worker handoff. | Preserve acquisition under slow callbacks, multiple waiters and notification registration before considering a different default. |

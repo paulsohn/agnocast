@@ -1,72 +1,61 @@
-# rmw_agnocast
+# rmw_agnocast · Pilot 5
 
-> **Pilot 5 development on Agnocast 3.0.0.** Follow the [isolated build and guest checks](qualification/v3/README.md#shared-transport) for this branch. See the [3.0.0 journal](qualification/v3/JOURNAL.md) for results. The evaluation instructions below describe the tagged Pilot 4 reference.
+Can ordinary ROS 2 nodes share dynamically sized messages across processes
+without adopting a new client API? This branch implements a local RMW over
+Agnocast 3.0.0 for ROS 2 Lyrical. It keeps ROS publishers, subscriptions,
+executors and tools. The native Agnocast client and the RMW both use the
+extracted transport. Neither client depends on the other.
 
-> [Pilot 4](PILOT4.md) requires the matching **2.4.1+rmw.2** driver.
-> Stock 2.4.1 and Pilot 3 drivers are incompatible despite the common protocol number.
+**This is an independent, AI-authored research pilot for evaluation in a
+disposable Linux VM.** It has not undergone a full human design review or
+safety qualification. It is unaffiliated with the upstream ROS and Autoware
+projects. This branch has a separate history from the upstream Agnocast tree.
 
-Run ordinary ROS 2 Lyrical nodes in separate processes on one Linux host
-using Agnocast shared memory. Select `RMW_IMPLEMENTATION=rmw_agnocast`
-after installing the host runtime and building against the overlay. Local
-topics use shared memory by default. The middleware has no DDS fallback.
-
-**Pilot 4 is an independent, AI-assisted research implementation for
-evaluation on a test machine.** It has not had a production design review
-or safety qualification. It is unaffiliated with the upstream ROS and
-Autoware projects.
-
-## Try Pilot 4
-
-Use a disposable Linux guest. The tag contains only the standalone workspace.
+## Try it
 
 ```bash
-git clone --depth 1 --branch v0.1.0-pilot.4 https://github.com/paulsohn/autoware.git "$HOME/rmw_agnocast"
+git clone --single-branch --branch rmw https://github.com/paulsohn/agnocast.git "$HOME/rmw_agnocast"
 cd "$HOME/rmw_agnocast"
-git describe --tags --exact-match
+git rev-parse HEAD
 ```
 
-Start with a pair of C++ nodes that already communicate over Cyclone DDS.
-The [tutorial](TUTORIAL.md) walks through the included talker and listener,
-a service call, recording and rollback. You need an amd64 Linux test host
-with administrative access for a kernel module. A container shares that
-module with its host.
+Follow the [migration tutorial](TUTORIAL.md) to run the included C++
+talker, listener and service call. Start with a disposable x86-64 Linux
+VM where you can load a kernel module. A container shares its host kernel.
 
-1. Build the patched `rcl`, `rclcpp` and middleware with colcon. Build your
-   project against that overlay. Keep your existing ROS publishers,
-   subscriptions and executor. No Agnocast wrapper or CIE is required.
-2. Install the matching patched driver and the released 2.4.1 heap hook.
-   The driver reclaims publisher history after outstanding references drain.
-   Load the hook with `LD_PRELOAD` in each local ROS process.
-3. Run the [strict runtime check](TUTORIAL.md#check-the-ros-process) before
-   starting both ends with the same build, user, domain and IPC namespace.
-   Use a separate overlay for applications using the upstream Agnocast API.
+1. Build the patched Lyrical overlay with colcon. Build your application
+   against its headers. No Agnocast wrapper, CIE or Autoware checkout is required.
+2. Use the released 3.0.0 heap hook and build this branch's extended
+   3.0.0 driver. Stock 3.0.0 lacks deferred history reclamation.
+3. Select `RMW_IMPLEMENTATION=rmw_agnocast` and preload the hook in each
+   local process. Run the [strict check](TUTORIAL.md#check-the-ros-process)
+   before starting the graph.
 
-For the smallest possible graph, also try ROS intra-process communication
-if the nodes can share a process. For graphs that need process isolation,
-compare the same workload with the pilot. Shared transport alone does not
-eliminate application copies. The [ownership guide](ARCHITECTURE.md) explains
-when a loan or an optional read-only Buffer view can avoid one.
+Local topics use shared memory by default. Data may still be copied during
+publication or take. Read the [ownership guide](ARCHITECTURE.md) before
+opting into [subscription loans](TUTORIAL.md#treat-loaned-messages-as-read-only-in-callbacks)
+or [shared Buffer views](TUTORIAL.md#optional-read-only-access-to-shared-buffer-fields).
+Treat borrowed data as read-only.
 
-## Evaluation and limits
+Nodes must share the device, IPC namespace, effective user, domain and
+compatible message layouts. There is no implicit DDS fallback. An optional
+[topic gateway](TUTORIAL.md#7-record-the-native-talker-from-a-cyclone-peer)
+connects selected topics to Cyclone DDS or Zenoh. Services and actions
+remain local. See the [API and QoS limits](TUTORIAL.md#8-decide-which-processes-to-migrate-together).
 
-The [Pilot 4 qualification record](PILOT4.md) covers both clients, their
-shared driver, the eight-hour guest run and the limits of the native timing
-comparison. The [experiment archive](https://github.com/paulsohn/autoware/tree/experiment/rosidl-buffer-clean/experiments/rmw-agnocast/pilot4) contains the timing scripts and compact results.
+## Help evaluate the pilot
 
-- [Pilot 3 evidence and limitations](PILOT.md) covers deployment assumptions,
-  latency tradeoffs, failed runs and the scope of testing.
-- [RMW tests](src/rmw_agnocast/test/README.md) and the
-  [standalone rehearsal](qualification/README.md) exercise a local install
-  without Autoware. [Pilot 3 lifecycle tests](DEPLOYMENT_TESTS.md) covered
-  packaging and recovery in a guest.
-- [Topic gateway](TUTORIAL.md#7-record-the-native-talker-from-a-cyclone-peer)
-  connects selected topics to Cyclone DDS or Zenoh. A network peer cannot
-  directly subscribe to the local shared-memory graph.
+The [evaluation record](EVALUATION.md) separates the eight-hour guest
+run from comparative measurements and lists open review questions.
+Start by comparing the same application under its usual RMW and this
+overlay. Include intra-process communication if your components can
+share a process. We especially welcome independent reproduction on
+other machines, review of loan ownership and examples of unexpected copies.
 
-For feedback, include the commit, ROS distribution, kernel and driver
-versions, strict diagnostic output, endpoint QoS, process layout and a
-minimal reproducer. For timing comparisons, include payload size, rate,
-executor, warmup, missing messages and what each timestamp measures.
+Please include the commit, kernel, strict diagnostic output, process layout,
+executor, QoS, payload size and a minimal reproducer. For timings, report
+the rate, warmup, missing samples and timestamp boundaries. Distinguish
+first readable access from completion of a private copy.
 
 ## Source layout and provenance
 
