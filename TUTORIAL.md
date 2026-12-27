@@ -1,33 +1,110 @@
 # Move a same-host ROS 2 project from Cyclone DDS to rmw_agnocast
 
-> **Pilot 5 evaluation.** Use the 3.0.0 hook and the extended driver built
-> from this branch. Use a disposable VM. Stock 3.0.0 lacks the pilot's
-> deferred history support.
+**Use ROS 2 Lyrical on Ubuntu 26.04 LTS (amd64).** Choose a disposable VM
+or a single Docker container on a Linux test host. Both paths need the
+extended Agnocast 3.0.0 driver. Stock 3.0.0 lacks deferred history support.
 
-Start with an ordinary ROS 2 Lyrical project that you normally run with Cyclone DDS. Build your application once against the middleware overlay, then select the RMW when you launch it. On this revision, every supported topic in that process uses native shared memory by default. Your node code, topic names, remappings, executor and launch descriptions can stay as they are.
+Build the example once, then switch between `rmw_agnocast` and Cyclone
+DDS at launch. The talker and listener use ordinary rclcpp. You will
+check a service call, record the shared-memory topic and forward it to
+a stock Cyclone DDS recorder.
 
-Choose two processes on the same Linux host, running as the same user with the same ROS domain, IPC namespace, accessible /dev/agnocast and shared /dev/shm. Use matching builds on both ends. The worked example exchanges std_msgs/msg/String with ordinary rclcpp and then records it locally. Step 7 exports the same topic to a stock Cyclone recorder.
+Run the local processes as the same user in the same ROS domain and IPC
+namespace, with access to the same `/dev/agnocast` and `/dev/shm`. Use
+matching message definitions and builds. Shared memory is the default for
+supported local topics. Default subscriptions still receive independent
+CPU data.
 
-Upgrade all processes on a topic together, including recorders and gateways.
-The shared-memory layout for messages containing Buffer fields has changed.
-Default subscriptions still receive independent CPU data.
+## 1. Choose where to run the example
 
-## 1. Get the middleware sources and build tools
+Choose one setup. The [installation record](EVALUATION.md#fresh-installation-rehearsal) lists the tested kernels and results.
 
-Start in the root of this repository in a fresh Bash shell. The examples for subsequent terminals assume the checkout is at `$HOME/rmw_agnocast`. Substitute your checkout path there. The rehearsal used an existing Ubuntu 26.04 amd64 Lyrical build environment with Clang 21 and GCC 15’s standard library. Run each command separately.
+| Setup | Where to build and load the driver | Where to build the overlay and hook |
+|---|---|---|
+| Native VM | Inside the VM, against its running kernel | In the same VM |
+| Docker Engine on Linux | On the Docker host, against the host kernel | Inside one Ubuntu 26.04 container |
+
+### Native VM
+
+Start with a disposable Ubuntu 26.04 VM where you can install matching
+kernel headers and load a custom module. Keep your normal user account
+for building and running nodes. Continue with [Lyrical setup](#lyrical-setup).
+
+### Docker Engine on Linux
+
+A container shares the host kernel. Use a test host where loading the
+pilot driver is acceptable. If the matching extended driver is already running,
+keep it loaded. Otherwise follow
+[the driver procedure](#build-and-load-the-pilot-driver) on the **host**
+before creating the container. The host needs kernel build tools and Git.
+The rehearsal used an Ubuntu 24.04 host. ROS 2 Lyrical runs inside the container.
+
+On the host, verify that the device exists and create one container.
 
 ```bash
+ls -l /dev/agnocast
+docker run -d --name pilot5 --device=/dev/agnocast --shm-size=512m ubuntu:26.04 sleep infinity
+docker exec -it pilot5 bash
+```
+
+The last command opens the container's root shell for package installation.
+Run all local nodes in this same container. Separate containers can have
+different IPC namespaces and /dev/shm mounts even when both see the device.
+No privileged container or host IPC sharing is needed for this example.
+
+### Lyrical setup
+
+Use a root shell for this subsection only. In the VM, open one with
+`sudo -i`. In Docker, use the shell opened above. On an existing Lyrical
+installation with the ROS apt repository already configured, skip the
+repository setup.
+
+```bash
+apt-get update
+apt-get install ca-certificates curl git build-essential
+curl -fL https://github.com/ros-infrastructure/ros-apt-source/releases/download/1.3.0/ros2-apt-source_1.3.0.resolute_all.deb -o /tmp/ros2-apt-source.deb
+apt-get install /tmp/ros2-apt-source.deb
+apt-get update
+apt-get install ros-lyrical-ros-base
+```
+
+Install the build tools and the middleware and recording packages used
+below. Skip the Rust packages if your build user already has `rustc` and
+`cargo`, or if you plan to use the prebuilt hook. Run `rosdep init` only
+on a system where it has not already been initialized.
+
+```bash
+apt-get install clang-21 g++-15 python3-colcon-common-extensions python3-rosdep
+apt-get install ros-lyrical-rmw-cyclonedds-cpp ros-lyrical-rmw-zenoh-cpp ros-lyrical-ros2bag ros-lyrical-rosbag2-storage-mcap ros-lyrical-rosbag2-storage-default-plugins
+apt-get install rustc cargo
+rosdep init
+exit
+```
+
+For Docker, open a regular user shell from the host. Repeat this command
+for each additional terminal in the tutorial.
+
+```bash
+docker exec -it --user ubuntu pilot5 bash
+```
+
+### Get the source and check dependencies
+
+In the VM or container, switch to your regular user for the build. Skip the clone if you already have the checkout from the README in
+this environment. If you built the driver on the Docker host, compare the commit IDs
+from both checkouts before proceeding.
+
+```bash
+git clone --single-branch --branch rmw https://github.com/paulsohn/agnocast.git "$HOME/rmw_agnocast"
+cd "$HOME/rmw_agnocast"
+git rev-parse HEAD
 source /opt/ros/lyrical/setup.bash
-git rev-parse --short HEAD
-```
-
-Save the commit ID alongside your project's dependencies. Install the build tools on the development host if missing. These instructions assume your existing ROS apt repository and rosdep initialization.
-
-```bash
-sudo apt install clang-21 g++-15 curl python3-colcon-common-extensions python3-rosdep ros-lyrical-rmw-cyclonedds-cpp ros-lyrical-rmw-zenoh-cpp ros-lyrical-ros2bag ros-lyrical-rosbag2-storage-mcap ros-lyrical-rosbag2-storage-default-plugins
 rosdep update --rosdistro lyrical
-rosdep install --rosdistro lyrical --ignore-src -t build -t buildtool -t build_export -t buildtool_export -t exec --from-paths src/rcl src/rclcpp src/rclcpp_action src/rclcpp_lifecycle src/rclcpp_components src/agnocast_ioctl_wrapper src/agnocast_transport src/agnocast_buffer src/rosidl_storage_cpp src/rmw_agnocast src/rmw_agnocast_gateway src/rmw_agnocast_discovery_msgs examples
+rosdep check --rosdistro lyrical --ignore-src -t build -t buildtool -t build_export -t buildtool_export -t exec --from-paths src/rcl src/rclcpp src/rclcpp_action src/rclcpp_lifecycle src/rclcpp_components src/agnocast_ioctl_wrapper src/agnocast_transport src/agnocast_buffer src/rosidl_storage_cpp src/rmw_agnocast src/rmw_agnocast_gateway src/rmw_agnocast_discovery_msgs examples
 ```
+
+Expect `All system dependencies have been satisfied`. If any are missing,
+install them in the environment where you will run colcon.
 
 Stage the two ROS package schemas locally so message generation can resolve them during the build. The catalog maps the schema URI used in package.xml to these files.
 
@@ -73,19 +150,18 @@ out of the search path. Ordinary ROS nodes need neither `agnocastlib`
 nor CIE. See [the split build](qualification/README.md#shared-transport)
 for the other client of this transport.
 
-## 3. Prepare the runtime inside a disposable VM
+## 3. Prepare the runtime
 
-Use a dedicated x86-64 Linux VM with matching headers and permission to
-load custom kernel modules. A container shares the host kernel. Run these
-commands inside the VM from the checkout root. This procedure leaves
-the VM's boot configuration unchanged. If Agnocast is already loaded,
-use a fresh guest. Follow the guest's module signing policy.
+Build the hook in the same environment as the ROS application. For Docker,
+keep using the regular user shell inside the container. Start in the checkout
+root with the overlay sourced.
 
 ### Prepare the 3.0.0 heap hook
 
-Choose **one** method. Both put the hook at
+Choose **option A** to build from source or **option B** for the prebuilt
+Ubuntu 26.04 package. Both make the hook available at
 `build/libagnocast_heaphook.so` so the remaining commands are identical.
-Build the extended kernel driver separately in the next section.
+For Docker, skip the driver build if it was already completed on the host.
 
 #### Option A — Build from the bundled source
 
@@ -96,9 +172,6 @@ lets Cargo resolve the Rust dependencies normally. The first build needs
 access to crates.io unless the dependencies are already cached.
 
 ```bash
-sudo apt install build-essential
-# Skip this line if your toolchain already provides rustc and cargo.
-sudo apt install rustc cargo
 cargo build --release --manifest-path agnocast_heaphook/Cargo.toml --target-dir build/heaphook
 install -m 0755 build/heaphook/release/libagnocast_heaphook.so build/libagnocast_heaphook.so
 ```
@@ -108,26 +181,54 @@ Only copy the heap hook. The build generates a link-time stub named
 from `agnocast_transport`. Keep the Cargo build directories out of
 `LD_LIBRARY_PATH`.
 
-#### Option B — Extract the pinned Ubuntu 24.04 package
+#### Option B — Use the Ubuntu 26.04 package
 
-The benchmark and eight-hour run used this amd64 package from the
-t4-system-software Agnocast PPA. The [packaging rules](agnocast_heaphook/debian/rules)
-choose the library directory by the package's Ubuntu target. Noble
-(24.04) uses `/opt/ros/jazzy/lib` and Resolute (26.04) uses
-`/opt/ros/lyrical/lib`. Extracting the Noble package on another OS
-still produces the Jazzy path. You do not need to install or source Jazzy.
-
-The checksums below apply only to this exact package and its library.
-Stop on a mismatch. For a local build on another Ubuntu release, use
-option A and skip these checks.
+Download the amd64 Resolute heap hook from the t4-system-software Agnocast
+PPA. Run these commands from the checkout root inside the VM or container.
+Stop if either checksum fails. Only the heap hook comes from the PPA.
+Keep the extended kernel driver from this branch.
 
 ```bash
-curl -fL https://ppa.launchpadcontent.net/t4-system-software/agnocast/ubuntu/pool/main/a/agnocast-heaphook-v3.0.0/agnocast-heaphook-v3.0.0_3.0.0-1~bpo24.04.1~ppa1_amd64.deb -o build/hook.deb
-echo 'cc563b2096295ad47cbba0af1e911ca69563475d6ab3a0801ea6ee51b64020c2  build/hook.deb' | sha256sum -c
-dpkg-deb -x build/hook.deb build/hook
-echo '2f3238e076266a3e498373fbf8ad1fcea10fd03c49fb31c27d20c3a32bc343e8  build/hook/opt/ros/jazzy/lib/libagnocast_heaphook.so' | sha256sum -c
-install -m 0755 build/hook/opt/ros/jazzy/lib/libagnocast_heaphook.so build/libagnocast_heaphook.so
+curl -fL https://ppa.launchpadcontent.net/t4-system-software/agnocast/ubuntu/pool/main/a/agnocast-heaphook-v3.0.0/agnocast-heaphook-v3.0.0_3.0.0-1_amd64.deb -o build/hook-resolute.deb
+echo '04d2cd8d1a5ab0ab8c8d98c604cec7f7233abb65488aa30141767c7ebb445287  build/hook-resolute.deb' | sha256sum -c
 ```
+
+For this tutorial, extract the library locally. This needs no root access
+and leaves the system ROS installation untouched.
+
+```bash
+dpkg-deb -x build/hook-resolute.deb build/hook-resolute
+echo '134ed243a60ccd3fb6571da5a8423f89764ea0f0b4bd2c63615d5a6e51937c1b  build/hook-resolute/opt/ros/lyrical/lib/libagnocast_heaphook.so' | sha256sum -c
+install -m 0755 build/hook-resolute/opt/ros/lyrical/lib/libagnocast_heaphook.so build/libagnocast_heaphook.so
+```
+
+<details>
+<summary>Alternative: install the verified package system-wide</summary>
+
+Instead of extracting it, install the downloaded package in the ROS
+environment. In the VM, run the following from the checkout root.
+
+```bash
+sudo apt-get install ./build/hook-resolute.deb
+```
+
+For Docker, run this on the host for the container created in step 1.
+
+```bash
+docker exec -it pilot5 apt-get install /home/ubuntu/rmw_agnocast/build/hook-resolute.deb
+```
+
+In either case, return to the regular user's checkout and link the
+installed library to the path used in the remaining steps.
+
+```bash
+echo '134ed243a60ccd3fb6571da5a8423f89764ea0f0b4bd2c63615d5a6e51937c1b  /opt/ros/lyrical/lib/libagnocast_heaphook.so' | sha256sum -c
+ln -s /opt/ros/lyrical/lib/libagnocast_heaphook.so build/libagnocast_heaphook.so
+```
+
+</details>
+
+#### Check the selected hook
 
 Record the fingerprint of the hook you chose for your test report.
 
@@ -137,11 +238,26 @@ sha256sum build/libagnocast_heaphook.so
 
 ### Build and load the pilot driver
 
-Use an empty `build/module` directory destination. Copying with `-L`
-includes the ioctl ABI header shared with the transport. Stop on any
-build error. The qualification used kernel `7.0.0-44-generic`.
+Run these commands inside the **native VM** or, for **Docker**, on the
+Linux host before creating the container. Skip this section if
+the matching pilot driver is already loaded. If a different module is in
+use, choose a fresh test machine. Follow the kernel's module signing policy.
+
+Use the same revision as the ROS build. On a Docker host without
+a checkout, install Git and clone the branch first.
 
 ```bash
+sudo apt install git
+git clone --single-branch --branch rmw https://github.com/paulsohn/agnocast.git "$HOME/rmw_agnocast"
+```
+
+Use a fresh output directory. The copy with `-L` includes the shared
+ioctl header. Stop on a build error.
+
+```bash
+cd "$HOME/rmw_agnocast"
+git rev-parse HEAD
+mkdir -p build
 sudo apt install build-essential kmod "linux-headers-$(uname -r)"
 test ! -e build/module
 cp -aL agnocast_kmod build/module
@@ -161,7 +277,10 @@ test -w /dev/agnocast
 
 Both stock and pilot drivers report `3.0.0`. Compare the loaded fingerprint
 with the file you built, then check deferred history support below.
-A reboot clears this temporary installation.
+This procedure does not change the boot configuration. After reboot,
+check the driver again. If you came here from the Docker instructions, return to
+[container setup](#docker-engine-on-linux). Run the ROS checks below
+inside the container after building the overlay and hook.
 
 ### Check the ROS process
 
@@ -251,7 +370,7 @@ test -r /dev/agnocast
 test -w /dev/agnocast
 ```
 
-If the host device is missing, repeat the load and verification steps in section 3 inside the VM. If only the container lacks the device, recreate it with `--device=/dev/agnocast` for Docker. For `Permission denied`, check read and write access as the account running the node.
+If the device is missing, repeat the [driver checks](#build-and-load-the-pilot-driver) in the VM or on the Docker host. If only the container lacks the device, recreate it with `--device=/dev/agnocast` for Docker. For `Permission denied`, check read and write access as the account running the node.
 
 If both prerequisites are missing, fix the hook first. The device error appears on the next launch.
 
@@ -427,6 +546,7 @@ Buffer plugin or backend registration is required.
 Leave the talker running. Open terminal C with the step 5 environment. The stock recorder joins the native graph through the same device and hook and writes serialized CDR to disk. Choose a fresh bag directory.
 
 ```bash
+cd "$HOME"
 ros2 bag record -o migration-topic-bag --topics /topic
 ```
 
@@ -442,7 +562,7 @@ A stock `ros2 bag record` process subscribes through the RMW selected in its own
 
 ## 7. Record the native talker from a Cyclone peer
 
-Keep the talker from step 5 running. On the host with the Agnocast device, open a fresh gateway terminal. Use the same ROS domain as the talker and your usual working Cyclone network configuration for the peer. Install the message package on both sides. The gateway loads the installed type by name.
+Keep the talker from step 5 running. Open a fresh gateway terminal in the same VM or container as the talker. Use the same ROS domain as the talker and your usual working Cyclone network configuration for the peer. Install the message package on both sides. The gateway loads the installed type by name.
 
 ```bash
 source /opt/ros/lyrical/setup.bash
@@ -456,12 +576,13 @@ ros2 run rmw_agnocast_gateway topic_gateway export std_msgs/msg/String /topic /f
 
 Use the absolute hook path from step 3. The command starts a native reader and a Cyclone writer in separate processes. The gateway advertises the DDS topic immediately. Watch for both endpoint readiness lines. The native subscription arms when a compatible DDS reader appears.
 
-On the peer, open a stock Lyrical terminal with your working Cyclone discovery configuration and matching domain. The peer needs only Cyclone, rosbag2 and the message package.
+For a local check, open another shell in the same VM or container and source only stock Lyrical. For a network test, open a stock Lyrical terminal on the peer with your working Cyclone discovery configuration and matching domain. The peer needs only Cyclone, rosbag2 and the message package.
 
 ```bash
 source /opt/ros/lyrical/setup.bash
 unset LD_PRELOAD
 export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+cd "$HOME"
 ros2 bag record --topics /from_robot/topic -o robot-topic-bag
 ```
 
@@ -473,17 +594,32 @@ ros2 bag info robot-topic-bag
 
 Expect a positive count on /from_robot/topic. The gateway releases its native subscription after the last match disappears. Recording begins after discovery and activation. Stopping the gateway creates a gap in a volatile stream. Local subscribers continue receiving.
 
-For the reverse direction, set `AGNOCAST_HOOK` as above in another gateway terminal with the project overlay sourced. This example imports a distinct peer topic into the local graph.
+For the reverse direction, stop the export with Ctrl+C and reuse the gateway shell with the same `AGNOCAST_HOOK`. This example imports a distinct peer topic into the local graph.
 
 ```bash
 ros2 run rmw_agnocast_gateway topic_gateway import std_msgs/msg/String /from_peer/topic /local/peer_topic --network-rmw rmw_cyclonedds_cpp --heaphook "$AGNOCAST_HOOK"
 ```
 
-Run a listener on /local/peer_topic with the native setup from step 5. Publish on /from_peer/topic from the Cyclone peer. An import subscribes immediately. Each positional command above owns one route until Ctrl+C. Both routes use volatile history, depth 10, best-effort input and reliable output. Use `--input-reliability reliable` for a reliable source when the bridge must request retransmission, or set `--output-reliability best_effort` for compatible readers. Use `--depth` for queue depth. Each serialized sample must fit within 64 MiB.
+With the step 5 environment in a new terminal, start a listener on the
+imported topic.
+
+```bash
+ros2 run examples_rclcpp_minimal_subscriber subscriber_member_function --ros-args -r /topic:=/local/peer_topic
+```
+
+In the stock Cyclone terminal used for the remote recorder, publish five
+samples. The publisher exits by itself.
+
+```bash
+ros2 topic pub --times 5 -r 3 /from_peer/topic std_msgs/msg/String '{data: from_peer}'
+```
+
+Check for `I heard: 'from_peer'` in the listener. Stop the listener and
+gateway with Ctrl+C. An import subscribes immediately. Each positional command above owns one route until Ctrl+C. Both routes use volatile history, depth 10, best-effort input and reliable output. Use `--input-reliability reliable` for a reliable source when the bridge must request retransmission, or set `--output-reliability best_effort` for compatible readers. Use `--depth` for queue depth. Each serialized sample must fit within 64 MiB.
 
 For an explicitly typed export, install the message package with its generated Python bindings and C++ type support. The gateway loads them at runtime. Custom interfaces use the same configuration as standard messages. An export with the type omitted discovers it at runtime and uses the Python destination.
 
-The source tries one nonblocking write per sample when the channel is free. A worker finishes a partial write. When the network destination stalls, an export keeps the sample being sent plus the newest waiting sample. New arrivals replace older waiting samples. On shutdown, the native worker reports the number replaced as `export overwritten`. A reliable DDS output covers samples the gateway publishes. For a complete archive through a peer outage, record on the native host as well. This release has laptop-to-isolated-container evidence in both directions. Two physical hosts still need qualification.
+The source tries one nonblocking write per sample when the channel is free. A worker finishes a partial write. When the network destination stalls, an export keeps the sample being sent plus the newest waiting sample. New arrivals replace older waiting samples. On shutdown, the native worker reports the number replaced as `export overwritten`. A reliable DDS output covers samples the gateway publishes. For a complete archive through a peer outage, record on the native host as well. The installation checks cover both directions on loopback. Two physical hosts still need qualification.
 
 For a JSON configuration, use the same format for one or more topics. Put the native-to-network topic names under `exports` and the network-to-native names under `imports` in one JSON file. Start with the installed example and edit the heap hook path for your host. Keep its required `"dynamic_discovery": false` for configured routes only. Set it to `true` on both native islands for additional matching topics. An ordinary network subscriber can trigger a route without installing Agnocast. Keep a configured export for topics a remote stock recorder should discover, including with `ros2 bag record -a`. An optional `discovery_namespace` limits the discovery scope. Use matching discovery namespaces on the participating gateways.
 
@@ -622,15 +758,25 @@ unset RMW_AGNOCAST_GATEWAY_CONFIG
 export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
 ```
 
-Launch the listener and talker from step 5 again and check that their sequence advances. Use the same installed executables for the native run and the Cyclone rollback.
+Launch the listener and talker from step 5 again and check that their sequence advances. Use the same installed executables for both runs.
 
-After stopping every pilot process, including gateways and recorders,
-unload the temporary driver in the VM. If the device is busy, stop and
-identify the remaining users. Never force removal.
+Stop all nodes, gateways and recorders. For Docker only, exit the container
+shells and stop the container from the host. This preserves your checkout
+and bags inside the container.
+
+```bash
+docker stop pilot5
+```
+
+Only unload the driver if you loaded it for this exercise. Run the following
+on the kernel owner (the VM or Docker host). If the device is busy, identify
+the remaining users. Never force removal.
 
 ```bash
 sudo rmmod agnocast
 test ! -e /dev/agnocast
 ```
 
-The hook was extracted under the checkout. No system package needs removal.
+The source build and local extraction leave the hook under the checkout.
+If you chose the system-wide installation, switching back to Cyclone DDS
+only requires leaving the hook out of `LD_PRELOAD`.

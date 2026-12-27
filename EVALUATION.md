@@ -1,17 +1,67 @@
 # Pilot 5 evaluation and review guide
 
 The [tutorial](TUTORIAL.md) is the entry point for this 3.0.0 branch.
-The current runtime was tested at `32fea6e1ed4035b0188917877916ed7f7680f1b6`.
+The performance and endurance checks ended at `32fea6e1ed4035b0188917877916ed7f7680f1b6`.
 The public branch reorganizes tests and documentation. See the
 [source mapping](qualification/performance/README.md#provenance) for the corresponding commits.
 
 ## What passed on one laptop
 
-- A clean Release export built 14 colcon packages with Clang 21. Two
-  disposable guests ran the strict driver check, delivered a String
-  between separate processes and answered the listener parameter request.
-  The rehearsal used cached Lyrical dependencies. A fresh dependency
-  installation and other kernels still need independent verification.
+### Fresh installation rehearsal
+
+Both setups cloned [f1fddc3](https://github.com/paulsohn/agnocast/commit/f1fddc32989aa371e344e711045ab23a838a6d6d)
+from GitHub. Each installed ROS 2 Lyrical from apt on Ubuntu 26.04.1
+amd64, passed `rosdep check`, built the 14-package Release overlay with
+Clang 21 and built the hook with Rust 1.93.1. The two hook binaries
+matched byte for byte. Neither build mounted an existing ROS installation.
+
+| Setup | Kernel and driver | Result |
+|---|---|---|
+| QEMU/KVM with a fresh Ubuntu cloud image | Guest `7.0.0-48-generic`. Built and loaded the pilot module inside the guest. | Passed, including unload and Cyclone DDS delivery after reboot with the driver absent. |
+| Docker Engine with `ubuntu:26.04` | Ubuntu 24.04 host, `7.0.0-44-generic`. Used the already loaded pilot module via `--device=/dev/agnocast`. | Passed with one container, a private IPC namespace and 512 MiB of shared memory. |
+
+Both drivers reported `EC5AE9753A89A370697274E` and passed the strict
+deferred-history check. In each setup, the unprivileged listener received
+messages and answered the parameter request. MCAP readback decoded nine
+consecutive local messages and eight from the Cyclone DDS export. These
+counts depend on the recording windows. The import delivered five of five
+messages. The same two example binaries then exchanged messages with
+Cyclone DDS selected and the hook unset.
+
+The peer used stock Lyrical in the same VM or container. These checks
+cover installation and loopback functionality. They do not measure
+performance, test separate containers or qualify a physical network.
+
+### Prebuilt heap hooks
+
+The [tutorial](TUTORIAL.md#option-b--use-the-ubuntu-2604-package) uses
+the Resolute amd64 package `agnocast-heaphook-v3.0.0` version `3.0.0-1`.
+We verified the package against the signed PPA index and installed it in
+a clean Ubuntu 26.04 container. The extracted library matched the installed
+one and passed the strict runtime check, String delivery and a parameter
+request in a Lyrical guest.
+
+<details>
+<summary>Reproduce the original benchmark and eight-hour run with the Noble hook</summary>
+
+The original measurements used the Ubuntu 24.04 package. Its internal
+`jazzy` directory comes from the [packaging rules](agnocast_heaphook/debian/rules).
+The ROS environment remained Lyrical. No Jazzy installation is needed.
+Use this block in place of the tutorial's hook selection in a fresh
+checkout after building the overlay. Stop if either checksum fails.
+
+```bash
+curl -fL https://ppa.launchpadcontent.net/t4-system-software/agnocast/ubuntu/pool/main/a/agnocast-heaphook-v3.0.0/agnocast-heaphook-v3.0.0_3.0.0-1~bpo24.04.1~ppa1_amd64.deb -o build/hook.deb
+echo 'cc563b2096295ad47cbba0af1e911ca69563475d6ab3a0801ea6ee51b64020c2  build/hook.deb' | sha256sum -c
+dpkg-deb -x build/hook.deb build/hook
+echo '2f3238e076266a3e498373fbf8ad1fcea10fd03c49fb31c27d20c3a32bc343e8  build/hook/opt/ros/jazzy/lib/libagnocast_heaphook.so' | sha256sum -c
+install -m 0755 build/hook/opt/ros/jazzy/lib/libagnocast_heaphook.so build/libagnocast_heaphook.so
+```
+
+</details>
+
+### Earlier qualification
+
 - The [reliability checks](qualification/reliability/README.md) cover
   endpoint churn, peer recovery, deferred release and gateway behavior.
   During client integration the selected Cyclone DDS and Zenoh suites

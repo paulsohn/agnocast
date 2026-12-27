@@ -13,6 +13,9 @@ projects. This branch has a separate history from the upstream Agnocast tree.
 
 ## Try it
 
+For a fresh installation, start with [environment setup](TUTORIAL.md#1-choose-where-to-run-the-example).
+To inspect the source first, clone the disclosure branch.
+
 ```bash
 git clone --single-branch --branch rmw https://github.com/paulsohn/agnocast.git "$HOME/rmw_agnocast"
 cd "$HOME/rmw_agnocast"
@@ -20,8 +23,11 @@ git rev-parse HEAD
 ```
 
 Follow the [migration tutorial](TUTORIAL.md) to run the included C++
-talker, listener and service call. Start with a disposable x86-64 Linux
-VM where you can load a kernel module. A container shares its host kernel.
+talker, listener and service call. Use ROS 2 Lyrical on Ubuntu 26.04 (amd64) in a
+[disposable VM](TUTORIAL.md#native-vm) or a
+[Docker container](TUTORIAL.md#docker-engine-on-linux). The extended driver
+runs in the VM kernel or on the Docker host. Build the heap hook and ROS
+overlay where the nodes run.
 
 1. Build the patched Lyrical overlay with colcon. Build your application
    against its headers. No Agnocast wrapper, CIE or Autoware checkout is required.
