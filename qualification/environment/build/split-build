@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Run inside the same Lyrical container as native-build, with a separate /ws.
+set -eo pipefail
+cd /ws
+source /opt/ros/lyrical/setup.bash
+export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp CC=clang-21 CXX=clang++-21
+export CMAKE_BUILD_PARALLEL_LEVEL=1 MAKEFLAGS=-j1 PYTHON_CPU_COUNT=1
+export XML_CATALOG_FILES=/ws/build/schema/catalog.xml
+flags=(-DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS=--gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/15 -DCMAKE_POLICY_VERSION_MINIMUM=3.5)
+# Build the ROS overlay once. The native client must be absent when we build the RMW.
+colcon build --paths src/rcl src/rclcpp src/rclcpp_action src/rclcpp_lifecycle src/rclcpp_components \
+  src/agnocast_buffer src/rosidl_storage_cpp src/rmw_agnocast_discovery_msgs \
+  --executor sequential --cmake-args "${flags[@]}" -DBUILD_TESTING=OFF
+source install/local_setup.bash
+colcon build --paths src/agnocast_ioctl_wrapper src/agnocast_transport src/rmw_agnocast \
+  --executor sequential --cmake-args "${flags[@]}" -DBUILD_TESTING=ON
+source install/local_setup.bash
+colcon build --paths src/agnocast_cie_config_msgs src/agnocast_cie_thread_configurator \
+  src/agnocast_sample_interfaces src/ros2agnocast_discovery_msgs src/ros2agnocast_discovery_agent \
+  src/agnocastlib src/agnocast_components src/agnocast_sample_application \
+  --executor sequential --cmake-args "${flags[@]}" -DBUILD_TESTING=ON
+source install/local_setup.bash
+colcon build --paths qualification/reliability/lifetime --executor sequential --cmake-args "${flags[@]}"
+bash qualification/environment/build/links.bash

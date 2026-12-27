@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# Boot a matching guest. Never insert a kernel module on the host.
+set -euo pipefail
+here=$(dirname "$(realpath "$0")")
+root=$(realpath -e "${LYRICAL_ROOT:?Lyrical root filesystem}")
+ws=$(realpath -e "${WS:?isolated colcon workspace}")
+kernel=$(realpath -e "${KERNEL:?guest vmlinuz}")
+hook=$(realpath -e "${HOOK:?3.0.0 heap hook}")
+modules=$(realpath -e "${MODULES:?directory with uncompressed guest modules}")
+out=$(realpath -m "${1:?new output directory}")
+case "${2:?guest test mode}" in smoke|rmw|reliability|gateway|soak|pressure) ;; *) exit 2;; esac
+test "$(modinfo -F version "$modules/agnocast.ko")" = 3.0.0
+test "$(modinfo -F srcversion "$modules/agnocast.ko")" = "${DRIVER_ID:?expected driver srcversion}"
+echo "${HOOK_SHA256:?expected heap hook checksum}  $hook" | sha256sum -c
+test "$(awk '/MemAvailable/{print $2}' /proc/meminfo)" -gt 7000000
+mkdir "$out"
+cd "$out"
+mkdir -p logs live/{bin,proc,sys,dev,tmp,run,etc,ws,usr,opt/ros/lyrical,root,var/tmp,logs}
+cp /usr/bin/busybox live/bin/
+cp "$root/etc/ld.so.cache" live/etc/
+cp -a "$root/etc/alternatives" live/etc/
+echo 'root:x:0:0:root:/root:/bin/bash' >live/etc/passwd
+echo 'root:x:0:' >live/etc/group
+echo '127.0.0.1 localhost agnoguest' >live/etc/hosts
+echo 'pilot:x:1000:1000:pilot:/tmp:/bin/bash' >>live/etc/passwd
+echo 'pilot:x:1000:' >>live/etc/group
+ln -s usr/lib live/lib
+ln -s usr/lib64 live/lib64
+install -m755 "$here/init" live/init
+cp "$here/$2.bash" live/run.sh
+cp "$hook" live/libagnocast_heaphook.so
+cp "$modules"/{agnocast,netfs,9pnet,9pnet_virtio,9p}.ko live/
+limit=600
+if [[ $2 == soak ]]; then
+  duration=${SOAK_SECONDS:-60}
+  [[ $duration == 60 || $duration == 28800 ]] || exit 2
+  if [[ $duration == 28800 ]]; then
+    rehearsal=$(realpath -e "${REHEARSAL:?absolute path to passed one-minute rehearsal}")
+    grep -qx passed "$rehearsal/status"
+    grep -qx 60 "$rehearsal/live/duration"
+  fi
+  echo "$duration" >live/duration
+  limit=$((duration + 600))
+fi
+echo "$DRIVER_ID" >live/driver.id
+libraries=("$ws/install/agnocast_transport/lib/libagnocast.so"
+  "$ws/install/rmw_agnocast/lib/librmw_agnocast.so"
+  "$ws/install/rcl/lib/librcl.so" "$ws/install/rclcpp/lib/librclcpp.so")
+case $2 in
+  smoke)
+    libraries+=("$ws/install/examples_rclcpp_minimal_publisher/lib/examples_rclcpp_minimal_publisher/publisher_member_function"
+      "$ws/install/examples_rclcpp_minimal_subscriber/lib/examples_rclcpp_minimal_subscriber/subscriber_member_function");;
+  rmw)
+    cp "$ws/qualification/reliability/contracts" live/contracts
+    libraries+=(live/contracts "$ws/build/agnocast_transport/test_ipc"
+      "$ws/build/rmw_agnocast/test/"*_check "$ws/build/rmw_agnocast/test/CTestTestfile.cmake");;
+  reliability)
+    libraries+=("$ws/install/v3_reliability/bin/reliability" "$ws/qualification/reliability/recovery/crash.py");;
+  pressure)
+    libraries+=("$ws/install/v3_reliability/bin/reliability" "$ws/install/agnocastlib/lib/libagnocast_client.so" "$ws/install/native_lifetime/bin/lifetime");;
+esac
+if [[ $2 == gateway || $2 == soak ]]; then
+  libraries+=("$ws/install/rmw_agnocast_gateway/lib/rmw_agnocast_gateway/"*py
+    "$ws/install/rmw_agnocast_gateway/lib/rmw_agnocast_gateway/"{topic_gateway,export_destination}
+    "$ws/qualification/endurance/"{endurance,traffic,review}.py)
+  libraries+=("$ws/install/examples_rclcpp_minimal_publisher/lib/examples_rclcpp_minimal_publisher/publisher_member_function"
+    "$ws/install/examples_rclcpp_minimal_subscriber/lib/examples_rclcpp_minimal_subscriber/subscriber_member_function"
+    "$ws/build/rmw_agnocast/test/"*_check)
+  libraries+=("$ws/install/rmw_agnocast/lib/rmw_agnocast/check_runtime"
+    "$ws/build/rmw_agnocast/test/CTestTestfile.cmake")
+  if [[ $2 == gateway ]]; then
+    libraries+=("$ws/qualification/reliability/gateway/"{gateway_lifecycle,discovery}.py)
+  fi
+  mkdir -p "$ws/build/rmw_agnocast/Testing"
+  touch live/ctest
+fi
+if [[ $2 == soak ]]; then
+  libraries+=("$ws/install/agnocastlib/lib/libagnocast_client.so" live/duration
+    "$ws/install/agnocast_sample_application/lib/agnocast_sample_application/"{talker,listener})
+fi
+sha256sum "$kernel" live/init live/run.sh live/*.ko live/*.so "${libraries[@]}" >inputs.sha256
+if [[ $2 == soak && $duration == 28800 ]]; then
+  diff -u <(grep -v '  live/duration$' "$rehearsal/inputs.sha256") <(grep -v '  live/duration$' inputs.sha256)
+fi
+(cd live; find . -print0 | cpio --null -o -H newc | gzip -1 >../live.gz)
+while :; do awk '/MemAvailable/{print systime(),$2}' /proc/meminfo; sleep 5; done >memory &
+monitor=$!
+trap 'kill "$monitor" || true' EXIT
+timeout "$limit" qemu-system-x86_64 -enable-kvm -cpu host -smp 4 -m 3072 -nodefaults \
+  -display none -no-reboot -serial stdio -kernel "$kernel" -initrd live.gz -nic none \
+  -append 'console=ttyS0 quiet loglevel=4 panic=1 rdinit=/init' \
+  -virtfs local,path="$root/usr",mount_tag=usr,security_model=none,readonly=on \
+  -virtfs local,path="$root/opt/ros/lyrical",mount_tag=ros,security_model=none,readonly=on \
+  -virtfs local,path="$ws",mount_tag=ws,security_model=none,readonly=on \
+  -virtfs local,path="$out/logs",mount_tag=logs,security_model=none | tr -d '\r' >console
+sha256sum --quiet -c inputs.sha256
+grep -qx VM_PASS console
+if grep -Eq 'BUG:|WARNING:|Oops:|general protection fault|segfault|hung task' console; then exit 1; fi
+echo passed >status

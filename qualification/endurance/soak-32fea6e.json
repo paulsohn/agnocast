@@ -1,0 +1,68 @@
+{
+  "revision": "32fea6e1ed4035b0188917877916ed7f7680f1b6",
+  "runtime": {
+    "event": "runtime",
+    "seconds": 0.03,
+    "driver": "3.0.0",
+    "srcversion": "EC5AE9753A89A370697274E",
+    "protocol": "3.0.0",
+    "device": true,
+    "hook_registered": true,
+    "rmw_selected": true,
+    "deferred_history": true,
+    "errno": 0,
+    "status": "ready"
+  },
+  "summary": {
+    "event": "summary",
+    "seconds": 28801.36,
+    "status": "passed",
+    "errors": [],
+    "sent": 572435,
+    "received": 572435,
+    "churn": 270495,
+    "recorded": 70607,
+    "rounds": 480,
+    "crashes": 960,
+    "routes": 480
+  },
+  "samples": 2863,
+  "peak_shm_bytes": 17649664,
+  "resources": {
+    "writer": {
+      "first_rss_kib": 58152,
+      "last_rss_kib": 58224,
+      "peak_rss_kib": 58224,
+      "peak_threads": 14,
+      "peak_fds": 41
+    },
+    "reader": {
+      "first_rss_kib": 58464,
+      "last_rss_kib": 58532,
+      "peak_rss_kib": 58532,
+      "peak_threads": 15,
+      "peak_fds": 45
+    },
+    "churn": {
+      "first_rss_kib": 58240,
+      "last_rss_kib": 58328,
+      "peak_rss_kib": 58332,
+      "peak_threads": 15,
+      "peak_fds": 44
+    }
+  },
+  "inputs": {
+    "agnocast.ko": "b0dad893fc4a0fd16e9e55339416a90db58dba885503069a12ad4ca3ed7f8965",
+    "libagnocast_heaphook.so": "2f3238e076266a3e498373fbf8ad1fcea10fd03c49fb31c27d20c3a32bc343e8",
+    "libagnocast.so": "a9fc6c78feb989a853b2d13bea53efda3677a5fa211117395ba1d156e4c7e5b8",
+    "librmw_agnocast.so": "93cd9ebd8b4496c8422ec4674b93926dcafb796d8ac071addeb52d808562e940",
+    "librcl.so": "c9b9fa5cb80d1736e6725bb0ed0bc6e982466259d365e96544a230b939d7d82c",
+    "librclcpp.so": "d1129d367ab683e6669ad24dbbc5cad6c3cbe1974f7c8affa674da9dca45c35f",
+    "libagnocast_client.so": "3312c231d7481f369cd9ddfa03e7bf576bf0c606d658ced7496e49717504e41e"
+  },
+  "evidence_sha256": {
+    "console": "55bf1a72b5b17db2fd81908a516f863cd487978d28730f0b32e6ceb12c1ebae4",
+    "logs/result/events.jsonl": "49a781d4c12daf90a4be1556b151f2b04e77bd0a1cb0714fdbe913bbcd416f5c",
+    "inputs.sha256": "e18fc85cc7da0afffde0d8c4d0205b4388732faca40c19920f73660b89a03b01"
+  }
+}

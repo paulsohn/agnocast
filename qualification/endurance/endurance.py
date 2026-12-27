@@ -243,7 +243,7 @@ class Run:
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--workspace", type=Path, default=HERE.parent)
+    parser.add_argument("--workspace", type=Path, default=HERE.parents[1])
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--seconds", type=int, default=900)
     args = parser.parse_args()
