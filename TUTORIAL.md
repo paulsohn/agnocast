@@ -335,6 +335,23 @@ have received the message. Avoid automatic retries unless consumers
 can tolerate duplicates. Repeated failures can strand shared storage.
 Stop the affected workload and investigate before restarting it.
 
+### Treat loaned messages as read-only in callbacks
+
+Before enabling subscription loans with `ROS_DISABLE_LOANED_MESSAGES=0`,
+check your callback signatures. On supported topics, rclcpp can pass the
+original loan even to a deprecated callback taking `Msg::SharedPtr`.
+Writing through that pointer can change what another reader sees in the
+same process or crash a subscriber that maps the publisher's pool read-only.
+
+Use `const Msg &` for immediate reads or `Msg::ConstSharedPtr` to keep the
+sample. With `const Msg::SharedPtr &`, only the pointer is const. The
+message is still mutable.
+
+If you need to edit the data, copy the field first. For the
+`std_msgs::msg::String` example, use `auto text = msg->data;` and edit
+`text`. For a [shared Buffer](#optional-read-only-access-to-shared-buffer-fields),
+copy the bytes into your own storage before modifying them.
+
 ### Keep a received sample after removing its subscription
 
 A retained typed subscription loan keeps its reader alive. Removing the
