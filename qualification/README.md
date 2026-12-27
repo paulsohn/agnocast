@@ -40,7 +40,7 @@ from the build and package records.
 | KERNEL | Guest vmlinuz with 9p, virtio, mqueue and module support |
 | MODULES | Uncompressed agnocast, netfs, 9pnet, 9pnet_virtio and 9p .ko files for that kernel |
 | DRIVER_ID | Expected srcversion of the extended 3.0.0 driver |
-| HOOK | Released 3.0.0 libagnocast_heaphook.so |
+| HOOK | [Source-built or packaged 3.0.0 heap hook](../TUTORIAL.md#prepare-the-300-heap-hook) |
 | HOOK_SHA256 | Expected SHA-256 of that file |
 
 Build the driver against the guest kernel headers using the

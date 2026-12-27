@@ -25,8 +25,8 @@ VM where you can load a kernel module. A container shares its host kernel.
 
 1. Build the patched Lyrical overlay with colcon. Build your application
    against its headers. No Agnocast wrapper, CIE or Autoware checkout is required.
-2. Use the released 3.0.0 heap hook and build this branch's extended
-   3.0.0 driver. Stock 3.0.0 lacks deferred history reclamation.
+2. [Build the 3.0.0 heap hook or extract the pinned package](TUTORIAL.md#prepare-the-300-heap-hook).
+   Build this branch's extended driver. Stock 3.0.0 lacks deferred history reclamation.
 3. Select `RMW_IMPLEMENTATION=rmw_agnocast` and preload the hook in each
    local process. Run the [strict check](TUTORIAL.md#check-the-ros-process)
    before starting the graph.

@@ -47,10 +47,7 @@ The overlay builds patched `rcl` and `rclcpp`, the middleware and its transport 
 export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
 export CC=/usr/bin/clang-21
 export CXX=/usr/bin/clang++-21
-export CMAKE_BUILD_PARALLEL_LEVEL=1
-export MAKEFLAGS=-j1
-export PYTHON_CPU_COUNT=1
-colcon build --base-paths src examples --executor sequential \
+colcon build --base-paths src examples \
   --packages-up-to rcl rclcpp rclcpp_action rclcpp_lifecycle rclcpp_components rmw_agnocast rmw_agnocast_gateway examples_rclcpp_minimal_publisher examples_rclcpp_minimal_subscriber \
   --cmake-args -DRMW_IMPLEMENTATION=rmw_cyclonedds_cpp -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release \
                -DCMAKE_CXX_FLAGS=--gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/15 \
@@ -84,18 +81,58 @@ commands inside the VM from the checkout root. This procedure leaves
 the VM's boot configuration unchanged. If Agnocast is already loaded,
 use a fresh guest. Follow the guest's module signing policy.
 
-### Extract the 3.0.0 heap hook
+### Prepare the 3.0.0 heap hook
 
-The rehearsal used the amd64 Noble package from the Agnocast PPA with
-Lyrical userspace. Extract only the hook locally. The package includes
-`jazzy` in the path. You do not need to install or source Jazzy.
-Stop if either checksum differs.
+Choose **one** method. Both put the hook at
+`build/libagnocast_heaphook.so` so the remaining commands are identical.
+Build the extended kernel driver separately in the next section.
+
+#### Option A — Build from the bundled source
+
+Run Cargo from the **checkout root**. The packaging configuration inside
+`agnocast_heaphook/.cargo` expects a vendored dependency directory that
+is absent from this checkout. Running from the root with `--manifest-path`
+lets Cargo resolve the Rust dependencies normally. The first build needs
+access to crates.io unless the dependencies are already cached.
+
+```bash
+sudo apt install build-essential
+# Skip this line if your toolchain already provides rustc and cargo.
+sudo apt install rustc cargo
+cargo build --release --manifest-path agnocast_heaphook/Cargo.toml --target-dir build/heaphook
+install -m 0755 build/heaphook/release/libagnocast_heaphook.so build/libagnocast_heaphook.so
+```
+
+Only copy the heap hook. The build generates a link-time stub named
+`libagnocast.so`. At runtime the sourced overlay supplies the real library
+from `agnocast_transport`. Keep the Cargo build directories out of
+`LD_LIBRARY_PATH`.
+
+#### Option B — Extract the pinned Ubuntu 24.04 package
+
+The benchmark and eight-hour run used this amd64 package from the
+t4-system-software Agnocast PPA. The [packaging rules](agnocast_heaphook/debian/rules)
+choose the library directory by the package's Ubuntu target. Noble
+(24.04) uses `/opt/ros/jazzy/lib` and Resolute (26.04) uses
+`/opt/ros/lyrical/lib`. Extracting the Noble package on another OS
+still produces the Jazzy path. You do not need to install or source Jazzy.
+
+The checksums below apply only to this exact package and its library.
+Stop on a mismatch. For a local build on another Ubuntu release, use
+option A and skip these checks.
 
 ```bash
 curl -fL https://ppa.launchpadcontent.net/t4-system-software/agnocast/ubuntu/pool/main/a/agnocast-heaphook-v3.0.0/agnocast-heaphook-v3.0.0_3.0.0-1~bpo24.04.1~ppa1_amd64.deb -o build/hook.deb
 echo 'cc563b2096295ad47cbba0af1e911ca69563475d6ab3a0801ea6ee51b64020c2  build/hook.deb' | sha256sum -c
 dpkg-deb -x build/hook.deb build/hook
 echo '2f3238e076266a3e498373fbf8ad1fcea10fd03c49fb31c27d20c3a32bc343e8  build/hook/opt/ros/jazzy/lib/libagnocast_heaphook.so' | sha256sum -c
+install -m 0755 build/hook/opt/ros/jazzy/lib/libagnocast_heaphook.so build/libagnocast_heaphook.so
+```
+
+Record the fingerprint of the hook you chose for your test report.
+
+```bash
+sha256sum build/libagnocast_heaphook.so
 ```
 
 ### Build and load the pilot driver
@@ -108,7 +145,7 @@ build error. The qualification used kernel `7.0.0-44-generic`.
 sudo apt install build-essential kmod "linux-headers-$(uname -r)"
 test ! -e build/module
 cp -aL agnocast_kmod build/module
-make -j1 -C "/lib/modules/$(uname -r)/build" M="$PWD/build/module" modules
+make -C "/lib/modules/$(uname -r)/build" M="$PWD/build/module" modules
 modinfo -F version build/module/agnocast.ko
 modinfo -F srcversion build/module/agnocast.ko
 test ! -d /sys/module/agnocast
@@ -133,7 +170,7 @@ diagnostic with the same environment as the application.
 
 ```bash
 export RMW_IMPLEMENTATION=rmw_agnocast
-export AGNOCAST_HOOK="$HOME/rmw_agnocast/build/hook/opt/ros/jazzy/lib/libagnocast_heaphook.so"
+export AGNOCAST_HOOK="$HOME/rmw_agnocast/build/libagnocast_heaphook.so"
 test -f "$AGNOCAST_HOOK"
 LD_PRELOAD="$AGNOCAST_HOOK" ros2 run rmw_agnocast check_runtime
 LD_PRELOAD="$AGNOCAST_HOOK" ros2 run rmw_agnocast check_runtime --json --require-deferred-history
@@ -154,10 +191,7 @@ For the bundled talker and listener, proceed directly to step 5. For your own pr
 ```bash
 source /opt/ros/lyrical/setup.bash
 source "$HOME/rmw_agnocast/install/local_setup.bash"
-export CMAKE_BUILD_PARALLEL_LEVEL=1
-export MAKEFLAGS=-j1
-export PYTHON_CPU_COUNT=1
-colcon build --executor sequential
+colcon build
 ```
 
 ## 5. Run the same nodes with shared memory
@@ -168,7 +202,7 @@ In **each terminal**, source the overlay before setting the hook. For your own p
 source /opt/ros/lyrical/setup.bash
 source "$HOME/rmw_agnocast/install/local_setup.bash"
 export RMW_IMPLEMENTATION=rmw_agnocast
-AGNOCAST_HOOK="$HOME/rmw_agnocast/build/hook/opt/ros/jazzy/lib/libagnocast_heaphook.so"
+AGNOCAST_HOOK="$HOME/rmw_agnocast/build/libagnocast_heaphook.so"
 test -f "$AGNOCAST_HOOK"
 export LD_PRELOAD="$AGNOCAST_HOOK"
 ```
@@ -415,7 +449,7 @@ source /opt/ros/lyrical/setup.bash
 source "$HOME/rmw_agnocast/install/local_setup.bash"
 cd "$HOME/rmw_agnocast"
 unset LD_PRELOAD
-AGNOCAST_HOOK="$HOME/rmw_agnocast/build/hook/opt/ros/jazzy/lib/libagnocast_heaphook.so"
+AGNOCAST_HOOK="$HOME/rmw_agnocast/build/libagnocast_heaphook.so"
 test -f "$AGNOCAST_HOOK"
 ros2 run rmw_agnocast_gateway topic_gateway export std_msgs/msg/String /topic /from_robot/topic --network-rmw rmw_cyclonedds_cpp --heaphook "$AGNOCAST_HOOK"
 ```
