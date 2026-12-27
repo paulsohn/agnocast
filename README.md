@@ -47,6 +47,7 @@ remain local. See the [API and QoS limits](TUTORIAL.md#8-decide-which-processes-
 
 The [evaluation record](EVALUATION.md) separates the eight-hour guest
 run from comparative measurements and lists open review questions.
+The [qualification guide](qualification/README.md) explains how to repeat the guest checks.
 Start by comparing the same application under its usual RMW and this
 overlay. Include intra-process communication if your components can
 share a process. We especially welcome independent reproduction on
@@ -62,17 +63,40 @@ first readable access from completion of a private copy.
 | Location | Contents and source |
 |---|---|
 | `src/rcl` | [Lyrical 10.4.7](https://github.com/ros2/rcl/tree/ca4e21909c8898e73d529dad04145e7736ffbe90/rcl) with the publisher loan return fix for shutdown. |
-| `src/rclcpp`, `rclcpp_action`, `rclcpp_lifecycle`, `rclcpp_components` | [Lyrical 32.0.8 branch snapshot](https://github.com/ros2/rclcpp/tree/53681ba39c7c0bd2f889108bad85793c0ab39828) with [client-side cache synchronization](qualification/v3/client-cache/README.md), loan lifetime fixes and sequential wait changes. |
+| `src/rclcpp`, `rclcpp_action`, `rclcpp_lifecycle`, `rclcpp_components` | [Lyrical 32.0.8 branch snapshot](https://github.com/ros2/rclcpp/tree/53681ba39c7c0bd2f889108bad85793c0ab39828) with [client-side cache synchronization](qualification/reliability/concurrency/README.md), loan lifetime fixes and sequential wait changes. |
 | `agnocast_heaphook/`, `agnocast_kmod/` | Host runtime sources from [AWF Agnocast 3.0.0](https://github.com/autowarefoundation/agnocast/tree/cf62796f7b4953001584307b28033b1d982bccff). The pilot driver adds subscriber slot reuse and publisher history reclamation. Both host components sit outside the colcon overlay. |
 | `src/agnocast_transport` | Shared transport and heap hook entry point using 3.0.0 named pools and the ioctl header from agnocast_ioctl_wrapper. |
-| `src/agnocastlib` | Native C++ client, executors and bridge. Native discovery, CLI tools and components are sibling packages. |
-| `src/agnocast_buffer` | Optional read-only access to shared ROS Buffer payloads for C++ subscribers. |
+| `src/agnocast_ioctl_wrapper` | Shared ioctl definitions required by the transport. |
+| `src/rosidl_storage_cpp` | Build-time support for generated storage inspection and relocation. |
+| `src/agnocast_buffer` | Required by the RMW. C++ subscribers can opt into read-only shared Buffer views. |
 | `src/rmw_agnocast` | Native RMW implementation. |
-| `src/rmw_agnocast_gateway`, `src/rmw_agnocast_discovery_msgs` | Gateway, installed network configurations and discovery interfaces. |
+| `src/rmw_agnocast_gateway`, `src/rmw_agnocast_discovery_msgs` | Optional gateway, network configurations and discovery interfaces. |
 | `examples/` | Member-function talker and listener from [ros2/examples](https://github.com/ros2/examples/tree/cc721964a79192e46db0111c0ba9f6a831fc9395/rclcpp/topics). Each example builds one executable. |
 
 The original overlay history was extracted with `git filter-repo` from [the tested colcon revision](https://github.com/paulsohn/autoware/commit/1592a744da2d46b06ea10fa0a8b9646f4c9bf64b). History follows the selected packages and migration guide, with package directories moved to their current paths. Original commit IDs changed during filtering. The source experiment retains the benchmark fixtures and journal.
 
 The host runtime history was filtered separately before the 3.0.0 refresh. It includes the earlier paths `kmod/`, `src/agnocast_heaphook_rust/` and `src/agnocast_heaphook/`. To follow an individual file across renames, run `git log --follow -- agnocast_kmod/agnocast_main.c` or `git log --follow -- agnocast_heaphook/src/lib.rs`.
 
-Both clients depend on `agnocast_transport`. Applications using the ROS middleware can omit the native client and its tools. Local graph queries use the RMW graph registry. Cross-island route discovery uses the gateway and `rmw_agnocast_discovery_msgs`. Native observer tools do not receive endpoint annotations from the RMW.
+### Which packages can I omit?
+
+The [tutorial](TUTORIAL.md) builds ten local ROS 2 overlay
+packages from `src/`, two gateway packages and two examples.
+Keep the patched ROS client overlay, the transport and its ioctl definitions,
+`agnocast_buffer`, `rosidl_storage_cpp` and `rmw_agnocast`. The host still
+needs the heap hook and extended driver.
+
+You can omit all eleven packages below when building only the RMW and its
+optional gateway. They support the separate native client and its tests.
+
+| Purpose | Packages |
+|---|---|
+| Native client, executors, bridge and components | `agnocastlib`, `agnocast_components` |
+| Native CIE configuration | `agnocast_cie_config_msgs`, `agnocast_cie_thread_configurator` |
+| Native CLI and discovery | `ros2agnocast`, `ros2agnocast_discovery_agent`, `ros2agnocast_discovery_msgs` |
+| Native examples and tests | `agnocast_sample_application`, `agnocast_sample_interfaces`, `agnocast_e2e_test` |
+| Distribution metapackage | `agnocast` |
+
+Keep `agnocast_transport` even when omitting `agnocastlib`. The transport
+provides the `libagnocast.so` required by the heap hook. Local graph queries
+use the RMW registry. The gateway uses `rmw_agnocast_discovery_msgs` for
+cross-island discovery.

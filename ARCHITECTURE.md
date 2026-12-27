@@ -10,10 +10,6 @@ explains the current design, where it came from and what to challenge before
 adopting it. It describes a research implementation. It makes no claim of
 production readiness or real-time guarantees.
 
-The [ROSIDL research roadmap](ROSIDL_ROADMAP.md) explores how new message
-types could support borrowed CPU and GPU storage, formal lifetime checks
-and versioned replay. Those experiments are separate from the pilot.
-
 ## What guided the design
 
 The project began with a loan experiment that delegated discovery and waits
@@ -306,7 +302,7 @@ in the transport. A new executor policy should require changes to neither.
 Use the [RMW contract suite](src/rmw_agnocast/test/README.md) for loan
 handoff, reader retirement, history, QoS and failure paths. The
 [gateway tests](src/rmw_agnocast_gateway/test) cover configuration,
-matching, retries and framing. Use [deployment checks](DEPLOYMENT_TESTS.md)
+matching, retries and framing. Use [guest checks](qualification/README.md)
 for the installed stack. A passing local test does not qualify physical
 multi-host delivery.
 

@@ -73,7 +73,7 @@ The cache guard covers C++ endpoint creation, destruction, introspection changes
 Use a fresh prefix. The heap hook loads `libagnocast.so` from
 `agnocast_transport`. Keep upstream installations with that library name
 out of the search path. Ordinary ROS nodes need neither `agnocastlib`
-nor CIE. See [the split build](qualification/v3/README.md#shared-transport)
+nor CIE. See [the split build](qualification/README.md#shared-transport)
 for the other client of this transport.
 
 ## 3. Prepare the runtime inside a disposable VM
