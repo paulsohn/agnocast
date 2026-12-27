@@ -9,3 +9,6 @@ target_compile_features(cache_checks PRIVATE cxx_std_20)
 target_link_libraries(cache_checks PRIVATE rclcpp::rclcpp ${agnocastlib_TARGETS}
   std_msgs::std_msgs type_description_interfaces::type_description_interfaces)
 install(TARGETS cache_checks DESTINATION bin)
+add_executable(late_subscription late.cpp)
+target_link_libraries(late_subscription PRIVATE rclcpp::rclcpp std_msgs::std_msgs)
+install(TARGETS late_subscription DESTINATION bin)

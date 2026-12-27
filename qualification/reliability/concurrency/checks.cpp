@@ -126,6 +126,18 @@ void check_copy()
   require(hits && hits < 300, "did not observe both states");
 }
 
+// Test lock identity independently so a process-wide fallback cannot
+// conceal a failure to return a retained subscription loan.
+void check_identity()
+{
+  auto node = make_node("first");
+  auto handle = node->get_node_base_interface()->get_shared_rcl_node_handle();
+  auto mutex = rclcpp::detail::get_rcl_node_mutex(handle);
+  auto other = make_node("another");
+  require(mutex != rclcpp::detail::get_rcl_node_mutex(
+    other->get_node_base_interface()->get_shared_rcl_node_handle()), "shared global lock");
+}
+
 void check_release(bool shutdown, bool observe)
 {
   // A global context would hide premature destruction of the receiver context.
@@ -138,9 +150,6 @@ void check_release(bool shutdown, bool observe)
     .start_parameter_services(false).start_parameter_event_publisher(false).use_clock_thread(false));
   auto handle = node->get_node_base_interface()->get_shared_rcl_node_handle();
   auto mutex = rclcpp::detail::get_rcl_node_mutex(handle);
-  auto other = make_node("another");
-  require(mutex != rclcpp::detail::get_rcl_node_mutex(
-    other->get_node_base_interface()->get_shared_rcl_node_handle()), "shared global lock");
   std::weak_ptr<rcl_node_t> weak = handle;
   Message::ConstSharedPtr held;
   {
@@ -195,7 +204,9 @@ int main(int argc, char ** argv)
   try {
     if (argc == 2) {
       const std::string mode = argv[1];
-      if (mode == "release") {
+      if (mode == "identity") {
+        check_identity();
+      } else if (mode == "release") {
         check_release(false, false);
       } else if (mode == "shutdown") {
         check_release(true, false);
@@ -207,6 +218,7 @@ int main(int argc, char ** argv)
     } else {
       check_registrations();
       check_copy();
+      check_identity();
     }
     rclcpp::shutdown();
     std::cout << "PASS" << std::endl;

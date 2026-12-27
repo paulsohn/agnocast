@@ -46,13 +46,17 @@ namespace
 struct NodeMutexes
 {
   std::mutex guard;
+  std::shared_ptr<rclcpp::detail::RclNodeMutex> fallback;
   std::unordered_map<const rcl_node_t *, std::shared_ptr<rclcpp::detail::RclNodeMutex>> by_node;
 };
 
 NodeMutexes & node_mutexes()
 {
-  static NodeMutexes registry;
-  return registry;
+  // A static TF provider can outlive the first call to this function and
+  // finalize nodes during process teardown. Keep the registry available
+  // through the last node deleter. Individual entries are still erased.
+  static auto * const registry = new NodeMutexes;
+  return *registry;
 }
 
 }  // namespace
@@ -66,8 +70,10 @@ rclcpp::detail::get_rcl_node_mutex(const std::shared_ptr<const rcl_node_t> & nod
   if (it != registry.by_node.end()) {
     return it->second;
   }
-  static auto fallback = std::make_shared<rclcpp::detail::RclNodeMutex>();
-  return fallback;
+  if (!registry.fallback) {
+    registry.fallback = std::make_shared<rclcpp::detail::RclNodeMutex>();
+  }
+  return registry.fallback;
 }
 
 NodeBase::NodeBase(
