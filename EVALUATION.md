@@ -7,6 +7,55 @@ The performance and endurance checks ended at `32fea6e1ed4035b0188917877916ed7f7
 The public branch reorganizes tests and documentation. See the
 [source mapping](qualification/performance/README.md#provenance) for the corresponding commits.
 
+## Performance assessment
+
+**Pilot 5 is most promising when large messages cross process boundaries
+on one host.** In the [broad comparison](qualification/performance/LATENCY.md#payload-delivery),
+Pilot 5 with the standalone Callback Isolated Executor (CIE) had lower median
+and p95 delivery latency than Cyclone DDS, Zenoh and Zenoh SHM in all 16
+one-hop payload configurations. The result held when including producer
+preparation. These configurations include different rates and two Image
+view variants. They are not 16 independent applications.
+
+**We missed our engineering goal of staying within 1.20× the Original
+(coupled) Agnocast client on both percentiles.** Only one of 16 configurations
+met it for delivery. Three met it for total time including preparation.
+
+| Pilot 5 delivery time divided by | Median ratio | p95 ratio |
+|---|---:|---:|
+| Original Agnocast client | 1.35× | 1.32× |
+| Cyclone DDS | 0.32× | 0.36× |
+| Zenoh | 0.34× | 0.34× |
+| Zenoh SHM | 0.33× | 0.35× |
+
+For each percentile, we first took the median of six same-round ratios
+per configuration, then the median across the 16 configurations. Lower
+favors Pilot 5. Against the original client, individual delivery ratios
+ranged from 1.09× to 3.58× for the median and 1.10× to 3.62× for p95.
+The largest gaps came from the 4 MiB Image CPU path. The
+[shared view](#what-does-the-shared-image-view-change) reduced that cost.
+
+**Check the complete graph before choosing a deployment.**
+
+- In the [three-LiDAR composition study](qualification/performance/pipeline/README.md#complete-groups-first-readable-bytes),
+  Pilot 5 views beat all three network middleware configurations on steady
+  median and p95 with separate processes or just the processing nodes
+  composed. With all endpoints together, Zenoh using rclcpp intra-process
+  communication took 1.52 / 1.73 ms versus 1.70 / 2.42 ms for Pilot 5 views.
+  Try intra-process communication first if all components can share a process.
+- The [broader synchronization tests](qualification/performance/LATENCY.md#three-lidar-synchronization)
+  also show cases where Zenoh SHM was faster. In fine-grid road replay,
+  tracker p95 was essentially tied with Zenoh SHM. In a separate
+  [mixed cloud test](qualification/performance/LATENCY.md#cloud-with-cie),
+  the 10 Hz recorder's p95 time to readable data reached 8.22× the original
+  client's time, before the private copy or disk write.
+
+These results describe one laptop and the tested executors and ownership
+choices. The full comparison predates the [final client fixes](#what-changed-in-the-final-build).
+It cannot establish how much of the gap came from the Agnocast 3.0.0
+transition. It establishes no guarantee of fault isolation, real-time behavior
+or performance on other machines.
+
 ## What passed on one laptop
 
 ### Fresh installation rehearsal
@@ -81,6 +130,10 @@ with tests and the Agnocast client. The tutorial uses a smaller overlay.
 
 ## Where performance varied
 
+[Compare every stack against the Original Agnocast client](qualification/performance/LATENCY.md)
+for median and p95 latency by payload, pipeline and process layout.
+In those tables **1.20×** means the selected stack took 20% longer than the original client.
+
 The [broad comparison](qualification/performance/results/rounds-06d80e6.csv) predates the
 last two rclcpp lifetime fixes. It used six rounds on one laptop. The
 **Original (coupled) Agnocast client** uses the upstream 3.0.0 client
@@ -133,8 +186,9 @@ The new/old median paired ratio for three-LiDAR full readable p95 was
 1.122, ranging from 0.765 to 2.085. See the [individual pairs](qualification/performance/results/pairs-32fea6e.csv).
 A [separate Path-only run](qualification/performance/results/path-only.csv)
 found the new median slower in four of twelve pairs. Keep this separate
-from the mixed workload. In the [composition study](qualification/performance/pipeline/README.md),
-putting all endpoints in one process changed the ranking.
+from the mixed workload. The [three-LiDAR composition study](qualification/performance/pipeline/README.md#complete-groups-first-readable-bytes)
+compares process layouts with rclcpp intra-process communication enabled
+and disabled. Putting all endpoints in one process changed the ranking.
 We cannot claim consistent parity with the Agnocast clients or real-time bounds.
 
 ## Questions for reviewers

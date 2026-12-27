@@ -1,16 +1,25 @@
 # Reading the performance evidence
 
+[Compare all stacks against the Original Agnocast client](LATENCY.md)
+for median and p95 latency. In those tables a ratio below one favors the
+stack being measured. The [evaluation overview](../../EVALUATION.md#how-do-the-same-round-comparisons-differ)
+uses a different numerator and divides Pilot 5 time by each control.
+
 From the repository root, run this offline check with Python 3.
 
 ```bash
 python3 qualification/performance/analysis/check.py
 ```
 
-It verifies each row in the [final comparison](results/comparison-32fea6e.csv)
+It verifies the [latency tables](LATENCY.md) against the two archives and each row in the [final comparison](results/comparison-32fea6e.csv)
 against the [individual pairs](results/pairs-32fea6e.csv), then regenerates
-the five Image delivery medians and three ratios per control in the [evaluation](../../EVALUATION.md).
-Each comparison matches the same round before taking the median. A ratio
-below one favors Pilot 5.
+the [16-case assessment](../../EVALUATION.md#performance-assessment), five Image delivery medians and three ratios per control in the [evaluation](../../EVALUATION.md).
+Each comparison matches the same round before taking the median.
+To regenerate the latency tables after changing their source or presentation, run
+
+```bash
+python3 qualification/performance/analysis/relative.py > qualification/performance/LATENCY.md
+```
 
 ## Which runs answer which questions?
 

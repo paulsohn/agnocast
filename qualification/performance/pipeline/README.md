@@ -43,31 +43,44 @@ executor thread or the native CIE, respectively. The component fixture loads the
 node factories in a static container with fixed executor assignments.
 TF and the Zenoh router stay external.
 
-| Stack | Separate | Crop + sync | All endpoints |
-| --- | ---: | ---: | ---: |
-| Original Agnocast client | 1.34 / 2.04 | 1.36 / 1.84 | 1.13 / 2.28 |
-| Split Agnocast client | 1.32 / 2.01 | 1.36 / 1.80 | 1.13 / 2.30 |
-| Pilot 5 views | 1.78 / 2.27 | 1.83 / 2.22 | 1.70 / 2.42 |
-| Cyclone DDS | 3.08 / 3.30 | 2.68 / 2.84 | 2.50 / 2.68 |
-| Zenoh | 2.87 / 3.16 | 2.58 / 2.81 | 1.81 / 2.01 |
-| Zenoh with SHM enabled | 2.35 / 3.03 | 2.23 / 2.58 | 1.79 / 1.98 |
-| Pilot 5 with ROS IPC | — | 1.94 / 2.43 | 2.00 / 2.45 |
-| Cyclone DDS with ROS IPC | — | 2.60 / 2.85 | 1.58 / 1.78 |
-| Zenoh with ROS IPC | — | 2.54 / 2.77 | 1.52 / 1.73 |
-| Zenoh SHM configuration with ROS IPC | — | 2.21 / 3.26 | 1.54 / 1.72 |
+Composition determines which nodes share a process. The separate
+**ROS 2 intra-process communication** setting (`use_intra_process_comms`)
+lets rclcpp deliver eligible samples directly within that process.
+With it disabled, composed ROS nodes still use their selected middleware.
+The two Agnocast clients use the Agnocast transport in every layout.
+
+[Compare each time with the Original Agnocast client](../LATENCY.md#three-lidar-composition)
+in the same layout. The table below reports absolute times in milliseconds.
+
+| Stack | rclcpp intra-process | Separate | Crop + sync | All endpoints |
+| --- | --- | ---: | ---: | ---: |
+| Original Agnocast client | N/A | 1.34 / 2.04 | 1.36 / 1.84 | 1.13 / 2.28 |
+| Split Agnocast client | N/A | 1.32 / 2.01 | 1.36 / 1.80 | 1.13 / 2.30 |
+| Pilot 5 views | Disabled | 1.78 / 2.27 | 1.83 / 2.22 | 1.70 / 2.42 |
+| Pilot 5 | Enabled | — | 1.94 / 2.43 | 2.00 / 2.45 |
+| Cyclone DDS | Disabled | 3.08 / 3.30 | 2.68 / 2.84 | 2.50 / 2.68 |
+| Cyclone DDS | Enabled | — | 2.60 / 2.85 | 1.58 / 1.78 |
+| Zenoh | Disabled | 2.87 / 3.16 | 2.58 / 2.81 | 1.81 / 2.01 |
+| Zenoh | Enabled | — | 2.54 / 2.77 | 1.52 / 1.73 |
+| Zenoh SHM | Disabled | 2.35 / 3.03 | 2.23 / 2.58 | 1.79 / 1.98 |
+| Zenoh SHM | Enabled | — | 2.21 / 3.26 | 1.54 / 1.72 |
+
+In the CSV files, `mode=ipc` marks the three-LiDAR runs with rclcpp
+intra-process communication enabled. Road replay uses `layout=process_ipc`
+for the same setting. Here, `ipc` does not mean inter-process communication.
 
 Pilot 5 beat Zenoh SHM on steady p95 in 6/6 separate and 6/6 processing-only
 rotations with middleware delivery. With every node together, Zenoh used
-a local session even with ROS IPC off. With ROS IPC on, all four ROS
-configurations recorded zero cloud publications through rcl. The difference
-in this last column cannot be attributed to interprocess SHM throughput.
-Agnocast client composition keeps the Agnocast transport and has no ROS IPC variant.
+a local session even with intra-process communication disabled. When we
+enabled it with all endpoints together, all four ROS configurations recorded
+zero cloud publications through rcl. Those timings cannot measure the
+throughput of shared memory between processes.
 
 ## Coverage and failures
 
 The road replay completed 72/72 original, 58/60 composed and 42/42 typed
-launches after retries. Cyclone DDS missed a fine-grid round with ROS IPC
-on and another with IPC off. The [rejected attempts](composition/retries.csv)
+launches after retries. Cyclone DDS missed two fine-grid rounds, one with rclcpp
+intra-process communication enabled and one with it disabled. The [rejected attempts](composition/retries.csv)
 include 34 Cyclone DDS road runs, three split and three coupled. Report
 delivery failures separately from successful-run percentiles.
 

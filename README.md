@@ -14,11 +14,17 @@ This project makes Agnocast 3.0.0 available through ROS 2’s middleware interfa
 safety qualification. It is unaffiliated with the upstream ROS and Autoware
 projects. This branch has a separate history from the upstream Agnocast tree.
 
+**Pilot 5 is frozen at [`v0.1.0-pilot.5`](https://github.com/paulsohn/agnocast/tree/v0.1.0-pilot.5).**
+The [performance assessment](EVALUATION.md#performance-assessment) explains
+where separate processes benefited, when composition was faster and where
+the pilot missed its 1.20× latency goal against the Original Agnocast client.
+
 ## Where to start
 
 | Goal | First step |
 |---|---|
 | Understand how a message travels | [Follow a sample](ARCHITECTURE.md#follow-a-sample) from the publisher to the callback. |
+| Compare latency with the Original Agnocast client | [Median and p95 by workload, middleware and process layout](qualification/performance/LATENCY.md) |
 | Check the published results without installing ROS | [Run the offline Python check](qualification/performance/README.md) or read the [evaluation](EVALUATION.md). |
 | Try an existing ROS project | [Run two nodes and a service call](TUTORIAL.md) and [switch back to Cyclone DDS](TUTORIAL.md#9-check-your-migration-and-roll-back). |
 | Read shared image bytes | [Compare the Buffer view with CPU fallback](TUTORIAL.md#optional-read-only-access-to-shared-buffer-fields) in your application. |
@@ -66,8 +72,8 @@ The [evaluation record](EVALUATION.md) separates the eight-hour guest
 run from comparative measurements and lists open review questions.
 The [qualification guide](qualification/README.md) explains how to repeat the guest checks.
 Start by comparing the same application under its usual RMW and this
-overlay. Include intra-process communication if your components can
-share a process. We especially welcome independent reproduction on
+overlay. If your components can share a process, compare [composition with and without
+rclcpp intra-process communication](qualification/performance/pipeline/README.md#complete-groups-first-readable-bytes). We especially welcome independent reproduction on
 other machines, review of loan ownership and examples of unexpected copies.
 
 Please include the commit, kernel, strict diagnostic output, process layout,
