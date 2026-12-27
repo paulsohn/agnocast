@@ -1,0 +1,42 @@
+folder,reason,crop_count,sent,received,missing
+road/results/0-road-fine/cyclone-failed-1798333825548563011,AssertionError: edge-received.csv,358,120,119,0
+road/results/3-road-coarse/cyclone-failed-1798333846183028616,"AssertionError: (1798333177838291160, 'unexpected point payload')",359,120,120,
+road/results/3-road-coarse/cyclone-failed-1798333946147869175,AssertionError: edge-received.csv,358,120,119,0
+road/results/4-road-coarse/coupled-failed-1798333865929790393,"AssertionError: {'live': [], 'MCAP': [84]}",,120,120,
+road/results/5-road-coarse/coupled-failed-1798333885568097435,"AssertionError: {'live': [], 'MCAP': [42]}",,120,120,
+road/results/5-road-coarse/cyclone-failed-1798333905632807858,AssertionError: edge-received.csv,358,120,119,0
+road/results/5-road-fine/cyclone-failed-1798333926401401988,AssertionError: edge-received.csv,355,120,119,0
+road/results/5-road-fine/cyclone-failed-1798333966823638120,AssertionError: edge-received.csv,357,120,119,0
+composed/off/0-road-coarse/native-failed-1798337764504101326,"AssertionError: {'live': [70], 'MCAP': []}",,120,120,
+composed/off/0-road-fine/cyclone-failed-1798337745803027838,AssertionError: edge-received.csv,358,120,119,0
+composed/off/0-road-fine/cyclone-failed-1798338620339060273,AssertionError: edge-received.csv,357,120,118,0 85
+composed/off/0-road-fine/cyclone-failed-1798338832983713540,AssertionError: edge-received.csv,358,120,119,0
+composed/off/1-road-coarse/cyclone-failed-1798338660924957372,AssertionError: edge-received.csv,358,120,119,0
+composed/off/1-road-fine/cyclone-failed-1798338680527496815,AssertionError: edge-received.csv,358,120,119,0
+composed/off/1-road-fine/cyclone-failed-1798338852577124103,"AssertionError: (1798338682595020842, 'unexpected point payload')",357,120,120,
+composed/off/2-road-coarse/coupled-failed-1798338757097643717,"AssertionError: {'live': [], 'MCAP': [50]}",,120,120,
+composed/off/2-road-coarse/cyclone-failed-1798338795573164811,AssertionError: edge-received.csv,358,120,119,0
+composed/off/2-road-coarse/cyclone-failed-1798338909900321712,AssertionError: edge-received.csv,358,120,119,0
+composed/off/2-road-fine/cyclone,AssertionError: edge-received.csv,358,120,119,0
+composed/off/2-road-fine/cyclone-failed-1798338738403310242,AssertionError: edge-received.csv,358,120,119,0
+composed/off/2-road-fine/cyclone-failed-1798338872177755347,"AssertionError: (1798338740513844795, 'unexpected point payload')",357,120,120,
+composed/off/2-road-fine/cyclone-failed-1798338948202477865,AssertionError: edge-received.csv,358,120,119,0
+composed/off/2-road-fine/cyclone-failed-1798339004653516440,AssertionError: edge-received.csv,358,120,119,0
+composed/off/2-road-fine/native-failed-1798338699208370480,"AssertionError: {'live': [0], 'MCAP': []}",,120,120,
+composed/on/0-road-fine/cyclone,AssertionError: edge-received.csv,358,120,119,0
+composed/on/0-road-fine/cyclone-failed-1798337726948907295,"AssertionError: (1798337560570906274, 'unexpected point payload')",357,120,120,
+composed/on/0-road-fine/cyclone-failed-1798338601661671649,AssertionError: edge-received.csv,358,120,119,0
+composed/on/0-road-fine/cyclone-failed-1798338814290392875,AssertionError: edge-received.csv,358,120,119,0
+composed/on/0-road-fine/cyclone-failed-1798338929528240530,AssertionError: edge-received.csv,358,120,119,0
+composed/on/0-road-fine/cyclone-failed-1798338985789822155,"AssertionError: (1798338931653781046, 'unexpected point payload')",359,120,120,
+composed/on/1-road-coarse/cyclone-failed-1798338641054957053,AssertionError: edge-received.csv,358,120,119,0
+composed/on/2-road-coarse/cyclone-failed-1798338776895631808,AssertionError: edge-received.csv,358,120,119,0
+composed/on/2-road-coarse/cyclone-failed-1798338891019201899,AssertionError: edge-received.csv,358,120,119,0
+composed/on/2-road-coarse/cyclone-failed-1798338967062693942,AssertionError: edge-received.csv,358,120,119,0
+composed/on/2-road-coarse/cyclone-failed-1798339023519440164,AssertionError: edge-received.csv,358,120,119,0
+composed/on/2-road-fine/cyclone-failed-1798338718819795510,AssertionError: edge-received.csv,358,120,119,0
+projection/typed/0-road-coarse/cyclone-failed-1798339908654142842,AssertionError: edge-received.csv,358,120,119,0
+projection/typed/0-road-fine/native-failed-1798339889074569971,"AssertionError: {'live': [82], 'MCAP': [82]}",,120,120,
+projection/typed/1-road-fine/cyclone-failed-1798339929290287595,AssertionError: edge-received.csv,358,120,119,0
+projection/typed/2-road-coarse/cyclone-failed-1798339949915796981,AssertionError: edge-received.csv,358,120,119,0
+single/0-separate/zenoh_shm-single-failed-1798334747744003533,unverified SHM,,,,
