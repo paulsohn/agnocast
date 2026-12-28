@@ -1,7 +1,7 @@
 <package format="3">
   <name>agnocast_buffer</name>
   <version>0.1.0</version>
-  <description>Read-only host access to Agnocast-backed ROS buffers.</description>
+  <description>Publisher reservation and read-only host access for Agnocast-backed ROS buffers.</description>
   <maintainer email="paulsohn@users.noreply.github.com">Paul Sohn</maintainer>
   <license>Apache-2.0</license>
 

@@ -99,6 +99,9 @@ struct LocalPublisherLoan
 {
   explicit LocalPublisherLoan(const MessageMembers & members) : message(members) {}
   LocalMessage message;
+  /// Only the publisher knows the callback type. Dropping it revokes reservation.
+  std::shared_ptr<void> request;
+  bool hinted{};
   /// Try a bounded shared allocation without changing the generated field length.
   void reserve(rosidl::Buffer<uint8_t> & buffer, size_t requested, size_t available);
   /// Check that the original pool allocation survived resizing or backend replacement.
@@ -144,6 +147,10 @@ private:
   static constexpr size_t reservation_budget = 8 * 1024 * 1024;
   std::optional<size_t> buffer_offset;
   size_t next_capacity{};
+  size_t recent_sizes[4]{};
+  size_t recent_index{};
+  bool defer_reservation{};
+  size_t predict_capacity(size_t bytes) const;
   size_t reserved_bytes{};  // Includes extracted loans until publish or cancellation completes.
   std::map<void *, std::unique_ptr<LocalPublisherLoan>> local_loans;
   /// Locate the direct byte field selected by C++ introspection.

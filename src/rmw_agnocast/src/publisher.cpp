@@ -1,5 +1,6 @@
 #include "message_codec.hpp"
 #include "shared_layout.hpp"
+#include <agnocast_buffer/reserve.hpp>
 
 using namespace rmw_agnocast;
 using namespace rmw_agnocast::endpoints;
@@ -54,6 +55,27 @@ rmw_ret_t rmw_borrow_loaned_message(
   return w.borrow_for_application(msg);
 }
 
+// Predict from this sample and the last three completed sizes. The
+// caller holds loan_mutex. Update history only after successful publication.
+size_t Writer::predict_capacity(size_t bytes) const
+{
+  size_t peak = bytes;
+  for (size_t i = 0; i < std::size(recent_sizes); ++i)
+    if (i != recent_index) peak = std::max(peak, recent_sizes[i]);
+  if (peak < 4096) {
+    size_t step = 1;
+    while (step <= peak / 16) step *= 2;
+    return (peak + step - 1) / step * step;
+  }
+  if (peak <= next_capacity && next_capacity <= peak + peak / 8) return next_capacity;
+  constexpr size_t overhead = 40;  // Estimate for the x86-64 heaphook and TLSF headers.
+  const size_t target = peak + peak / 16;
+  size_t bin = 1;
+  while (bin <= target / 128) bin *= 2;
+  const size_t rounded = (target + overhead + bin - 1) / bin * bin;
+  return std::min(reservation_budget, rounded - overhead);
+}
+
 rmw_ret_t Writer::borrow_for_application(void ** msg)
 {
   std::lock_guard lock(loan_mutex);
@@ -62,8 +84,37 @@ rmw_ret_t Writer::borrow_for_application(void ** msg)
       auto loan = std::make_unique<LocalPublisherLoan>(*members);
       auto * ptr = loan->message.get();
       if (buffer_offset) {
-        loan->reserve(
-          loan_buffer(ptr), next_capacity, Writer::reservation_budget - reserved_bytes);
+        using agnocast_buffer::detail::Bytes;
+        using agnocast_buffer::detail::LoanBuffer;
+        using agnocast_buffer::detail::Request;
+        auto & field = loan_buffer(ptr);
+        auto request = std::make_shared<Request>([this, ptr](Bytes & data, size_t n) {
+          std::lock_guard guard(loan_mutex);
+          auto it = local_loans.find(ptr);
+          if (it == local_loans.end() || &loan_buffer(ptr) != &data ||
+              n > reservation_budget || !data.empty()) return false;
+          auto & owner = *it->second;
+          if (data.capacity()) {
+            if (owner.address != reinterpret_cast<uintptr_t>(data.data()) ||
+                owner.capacity != data.capacity() || n > owner.capacity ||
+                n < (owner.capacity + 1) / 2) return false;
+          } else {
+            if (owner.capacity) return false;  // Application replaced the vector.
+            const auto remaining = reservation_budget - reserved_bytes;
+            if (n > remaining) return false;
+            // Honor an explicit size without speculative headroom.
+            owner.reserve(data, n, remaining);
+            if (!owner.capacity) return false;
+            reserved_bytes += owner.capacity;
+          }
+          owner.hinted = true;
+          return true;
+        });
+        // Completing the loan revokes the weak capability even if the field escaped.
+        loan->request = request;
+        field = Bytes(std::make_unique<LoanBuffer>(request));
+        if (!defer_reservation)
+          loan->reserve(field, next_capacity, reservation_budget - reserved_bytes);
       }
       auto entry = local_loans.emplace(ptr, std::move(loan));
       reserved_bytes += entry.first->second->capacity;
@@ -108,6 +159,7 @@ rmw_ret_t Writer::finish_application_loan(void * msg, bool publish)
   if (!fixed_loan && !layout) {
     auto entry = local_loans.extract(msg);
     if (!entry) return RMW_RET_INVALID_ARGUMENT;
+    entry.mapped()->request.reset();
     lock.unlock();
     return finish_local(std::move(entry.mapped()), publish);
   }
@@ -148,6 +200,7 @@ rmw_ret_t Writer::finish_local(std::unique_ptr<LocalPublisherLoan> loan, bool pu
   // Backend conversion and destruction may reenter this writer. Keep the
   // reservation charged until destruction finishes, then update the budget.
   const auto capacity = loan->capacity;
+  const bool hinted = loan->hinted;
   size_t size{};
   rmw_ret_t ret = RMW_RET_OK;
   if (publish) {
@@ -169,8 +222,13 @@ rmw_ret_t Writer::finish_local(std::unique_ptr<LocalPublisherLoan> loan, bool pu
   loan.reset();
   std::lock_guard lock(loan_mutex);
   reserved_bytes -= capacity;
-  if (publish && ret == RMW_RET_OK)
-    next_capacity = size <= Writer::reservation_budget ? size : 0;
+  if (publish && ret == RMW_RET_OK) {
+    const auto bytes = size <= reservation_budget ? size : 0;
+    next_capacity = predict_capacity(bytes);
+    recent_sizes[recent_index] = bytes;
+    recent_index = (recent_index + 1) % std::size(recent_sizes);
+    defer_reservation = hinted;
+  }
   return ret;
 }
 

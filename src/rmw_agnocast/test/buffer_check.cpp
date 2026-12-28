@@ -1,4 +1,5 @@
 #include <agnocast_buffer/agnocast_buffer.hpp>
+#include <agnocast_buffer/reserve.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rmw/publisher_options.h>
 #include <sensor_msgs/msg/image.hpp>
@@ -330,6 +331,39 @@ bool relay_images(rclcpp::Node & node, const std::string & topic)
   return true;
 }
 
+/// Reserve explicitly, then replace the field to force ordinary publication.
+bool check_explicit_reservation(rclcpp::Node & node, const std::string & topic)
+{
+  using Cloud = sensor_msgs::msg::PointCloud2;
+  using agnocast_buffer::try_reserve;
+  rclcpp::SubscriptionOptions options;
+  options.acceptable_buffer_backends = agnocast_buffer::backend;
+  auto sub = node.create_subscription<Cloud>(topic, 4, [](const Cloud &) {}, options);
+  auto pub = node.create_publisher<Cloud>(topic, 4);
+  constexpr size_t n = 65536;
+  for (bool replace : {false, true}) {
+    auto loan = pub->borrow_loaned_message();
+    auto & data = loan.get().data;
+    if (replace) data = rosidl::Buffer<uint8_t>{};
+    if (!try_reserve(data, n) || data.capacity() < n || !data.empty()) return false;
+    data.resize(n, 42);
+    const auto address = reinterpret_cast<uintptr_t>(data.data());
+    std::thread sender([&] { pub->publish(std::move(loan)); });
+    sender.join();
+    Cloud received;
+    rclcpp::MessageInfo info;
+    const auto until = std::chrono::steady_clock::now() + 3s;
+    while (!sub->take(received, info)) {
+      if (std::chrono::steady_clock::now() >= until) return false;
+      std::this_thread::sleep_for(1ms);
+    }
+    auto view = agnocast_buffer::try_share(received.data);
+    if (!view || view->size() != n || view->front() != 42 || view->back() != 42) return false;
+    if ((reinterpret_cast<uintptr_t>(view->data()) == address) == replace) return false;
+  }
+  return true;
+}
+
 int main(int argc, char ** argv)
 {
   if (argc != 2 && argc != 3) return 1;
@@ -354,6 +388,7 @@ int main(int argc, char ** argv)
   if (!roundtrip(*node, std::string(argv[1]) + "/cloud", cloud)) return 2;
   if (!roundtrip(*node, std::string(argv[1]) + "/image", image)) return 3;
   if (!check_reuse(*node, std::string(argv[1]) + "/reuse")) return 7;
+  if (!check_explicit_reservation(*node, std::string(argv[1]) + "/reserve")) return 8;
   if (!check_buffer_loans(*node, std::string(argv[1]) + "/loans")) return 4;
   node.reset();
   rclcpp::shutdown();
