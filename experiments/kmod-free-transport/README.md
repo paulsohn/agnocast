@@ -1,0 +1,168 @@
+# Experiment: Agnocast transport without a custom kernel module
+
+Can the original Agnocast client and rmw_agnocast keep their application
+APIs, message layouts and loan lifetimes on a host without /dev/agnocast?
+The baseline is Pilot 6 at febdb4fcf. Keep the heap hook, TLSF, ROSIDL,
+rcl and rclcpp fixed. No privileged setup or mandatory daemon. This is a
+feasibility study. No release designation or performance result is implied.
+
+## Driver responsibilities
+
+The [driver ABI](../../agnocast_kmod/agnocast_ioctl_abi.h) defines 39
+commands. The table groups them by the behavior a replacement must preserve.
+Names omit AGNOCAST_ and _CMD. The last row covers asynchronous behavior.
+
+| Commands | Proposed userspace responsibility |
+| --- | --- |
+| GET_VERSION, HAS_DEFERRED_HISTORY | Validate protocol compatibility and retirement capability before accepting loans. |
+| ADD_PROCESS, GET_EXIT_PROCESS | Reserve a distinct pool range, advertise the backing object and retain old mappings across process replacement. |
+| ADD_PUBLISHER, ADD_SUBSCRIBER, REMOVE_SUBSCRIBER, REMOVE_PUBLISHER | Register unique port identities, establish connections and detach safely on closure. |
+| PUBLISH_MSG, RECEIVE_MSG, TAKE_MSG, RELEASE_SUB_REF | Track outstanding samples per connection, preserve ordering and overflow behavior, notify sleeping readers and collect final returns. |
+| REMOVE_PUBLISHER_AND_RELEASE, RETIRE_PUBLISHER | Retain borrowed samples across publisher teardown. Return reclaimable objects to their owning allocator exactly once. |
+| GET_SUBSCRIBER_NUM, GET_PUBLISHER_NUM, GET_SUBSCRIBER_QOS, GET_PUBLISHER_QOS | Derive match counts and QoS from consistent endpoint records. |
+| GET_TOPIC_LIST, GET_TOPIC_SUBSCRIBER_INFO, GET_TOPIC_PUBLISHER_INFO, GET_NODE_SUBSCRIBER_TOPICS, GET_NODE_PUBLISHER_TOPICS, GET_NODE_NAMES, GET_TOPIC_ENDPOINTS | Supply native graph queries with namespace and domain isolation. |
+| ADD_BRIDGE, REMOVE_BRIDGE, CHECK_AND_REQUEST_BRIDGE_SHUTDOWN, NOTIFY_BRIDGE_SHUTDOWN, SET_ROS2_SUBSCRIBER_NUM, SET_ROS2_PUBLISHER_NUM, SET_BRIDGE_ROUTE, SET_BRIDGE_QOS, SET_BRIDGE_WRITER_MATCHED | Coordinate native bridge ownership, lifecycle, direction, matching and QoS. |
+| ADD_DOMAIN_BRIDGE, ADD_DOMAIN_BRIDGE_PREFIX, DISCOVERY_AGENT_SHOULD_EXIT, ADD_DISCOVERY_AGENT, DISCOVERY_AGENT_EXISTS | Preserve explicit native domain rules and agent lifecycle when these features are used. |
+| Process exit and wakeups | Monitor process lifetime, retire dead connections and wake blocked peers. Ensure maintenance progresses even if no new data arrives. |
+
+The first prototype only needs process registration and local publication,
+receipt, return and cleanup. Native graph and bridge parity are separate
+integration gates. Do not claim a complete replacement based on pairwise
+delivery alone.
+
+## Integration boundaries
+
+- [Pool initialization](../../src/agnocast_transport/src/agnocast.cpp)
+  runs during heap-hook startup. Preserve the returned pool address and size.
+  Avoid recursive allocation while the hook initializes. Reserve mappings
+  without overwriting existing ones. A collision must fail cleanly.
+- [Endpoint registration](../../src/agnocast_transport/include/agnocast/ipc_endpoints.hpp),
+  [publication](../../src/agnocast_transport/src/agnocast_publisher.cpp),
+  [receipt](../../src/agnocast_transport/src/agnocast_subscription.cpp)
+  and [final release](../../src/agnocast_transport/src/agnocast_smart_pointer.cpp)
+  need a shared internal transport boundary. Keep blocking readiness and
+  independent acquisition when an executor stalls.
+- [RMW context](../../src/rmw_agnocast/src/context_lifecycle.cpp) and
+  [runtime checks](../../src/rmw_agnocast/src/check_runtime.cpp) inspect the
+  driver directly. Report the selected transport and its real capabilities.
+  The [gateway](../../src/rmw_agnocast_gateway/gateway.py) also uses the
+  device number in its control address. Define an equivalent island identity.
+  Audit native clients and the [ioctl wrapper](../../src/agnocast_ioctl_wrapper)
+  separately before enabling those integrations.
+
+## First design to test
+
+At iceoryx2 revision 600b2d80, [try_send](https://github.com/eclipse-iceoryx/iceoryx2/blob/600b2d80c2d44e3a7d938e15689a7e222ca6ac8d/iceoryx2-cal/src/zero_copy_connection/common.rs#L676)
+indexes a chunk by offset divided by sample size. Use a bounded array of
+fixed-size descriptors. Each slot identifies the publisher pool incarnation,
+publication and message location. Submit the descriptor slot offset with a
+constant stride. Leave variable-sized TLSF allocations in their existing
+pool. A relocatable descriptor alone cannot relocate embedded C++ pointers.
+
+Hold the slot and its payload while history or any connection needs them.
+A submission creates an obligation before the receiver takes the sample.
+Overflow cancels only the displaced queued claim. A return goes to the
+issuing connection. A slot may be recycled only after all claims end.
+Measure how this earlier acquisition changes memory use relative to the
+driver's receive-time pinning.
+
+[Connection retirement](https://github.com/eclipse-iceoryx/iceoryx2/blob/600b2d80c2d44e3a7d938e15689a7e222ca6ac8d/iceoryx2-cal/src/zero_copy_connection/mod.rs#L372)
+requires proof that the receiver no longer holds data and that further
+submissions are excluded. A stalled executor or a missing heartbeat cannot
+supply that proof. Test process monitoring and graceful closure separately.
+A surviving reader must keep the original mapping alive after a writer
+crash. Replacement writers must avoid that range while it remains in use.
+
+If the connection API cannot satisfy these rules with bounded resources,
+compare an independent userspace queue against the same contract.
+
+## Validation sequence
+
+1. Extend the [CPU ownership models](../../qualification/loans/README.md)
+   with connection ownership, history, delayed returns and mapping reuse.
+   Include negative controls for early reuse and a stale completion.
+2. Test pool registration and nested pointer readability in isolated Linux
+   processes without the device. Verify cleanup and address collisions.
+3. Send a single descriptor, then test fan-out, overflow, blocking wakeups,
+   delayed execution and outstanding samples across restart. Verify bounded
+   exhaustion behavior and idle reclamation.
+4. Attach each client independently. Check the public graph, shutdown and
+   gateway paths. Verify no fallback to the kernel driver.
+5. Compare median and p95 against matched Pilot 6 configurations. Aim for
+   parity with 1.05× as an engineering reference. Report CPU, memory,
+   drops and cold versus warm behavior. Repeat endurance before adoption.
+
+## Choosing the connection API
+
+**Continue with B for the experiment.** A descriptor names an allocation in
+a separate C++ pool. Its owner needs to learn when each reader has finished,
+including when publishing has stopped. Neither probe links ROS, opens the
+Agnocast device or changes either client API.
+
+### A. Public iceoryx2 C++ publisher
+
+The [publisher API](https://github.com/eclipse-iceoryx/iceoryx2/blob/600b2d80c2d44e3a7d938e15689a7e222ca6ac8d/iceoryx2-cxx/include/iox2/publisher.hpp)
+reports recipient counts. The [sender](https://github.com/eclipse-iceoryx/iceoryx2/blob/600b2d80c2d44e3a7d938e15689a7e222ca6ac8d/iceoryx2/src/port/details/sender.rs#L497)
+collects returned chunks internally. The C++ application has no corresponding
+per-slot completion callback or drain operation for external allocations.
+
+[reloan.cpp](reloan.cpp) compared publisher-local addresses of fresh loans
+without dereferencing old addresses. The held address never recurred in 64
+sends. In an initial single-release control it recurred on all 64 subsequent
+loans. In the retained two-release test, the first address recurred zero
+times and the second 64 times after both samples were released
+by the same subscriber. Even a busy publisher could retain an external
+allocation indefinitely if it relied on reborrowing that address.
+This says nothing adverse about reclamation of iceoryx2's own samples.
+An explicit acknowledgement protocol would still need to handle unread
+overflow, disconnects and death.
+
+### B. Thin private adapter to iceoryx2-cal
+
+[connection.rs](connection.rs) wraps one single-producer, single-consumer
+connection per reader. Four 16-byte slots keep the test small. Results are
+bit sets of slot numbers, with -1 indicating failure. C++ retains the pool
+and determines when every connection and any publisher history have let
+go. The adapter knows neither the C++ message layout nor its allocator.
+The Rust dependency is internal to iceoryx2 and must be requalified on update.
+
+[lifetime.cpp](lifetime.cpp) passed 32 controlled reader deaths. Each trial
+held one loan, displaced an unread slot at depth one, returned another and
+left a fourth queued. Half collected the normal return before retirement.
+The rest recovered it during retirement. Both paths accounted for each
+outstanding slot once. A second connection in the publisher process held
+the original slot across cleanup, then returned it without another send.
+The test also rejected duplicate sends, duplicate returns and reuse of
+a retired connection. A separate writer exited without cleanup while a
+reader held a readable descriptor and could still release it. The private
+container's /dev/shm was empty afterward.
+
+The test uses waitpid on a known child, fresh connection names and an
+inherited anonymous shared mapping. It does not solve independent startup,
+same-address mapping, generation checks on stale releases, peer monitoring,
+concurrent shutdown, crash during a queue operation or allocator cleanup.
+The probe aborts on invariant failure. Its tiny masks and raw handles are
+test fixtures. The next gate is independent processes retaining a real
+nested C++ allocation through writer replacement and address collisions.
+
+### Reproduce
+
+Use Linux with CMake, a C++20 compiler, Rust 1.89 or newer, libclang and
+the iceoryx2 checkout above. Set IOX_ROOT to its absolute path and
+IOX_PREFIX to its installed C++ SDK. Populate Cargo's registry cache before
+the offline build. Run from this directory in a private IPC namespace.
+
+```bash
+cmake -S . -B build-a -DPROBE_CPP=ON -DCMAKE_PREFIX_PATH="$IOX_PREFIX"
+cmake --build build-a
+ctest --test-dir build-a -V
+cmake -S . -B build-b -DIOX_ROOT="$IOX_ROOT"
+cmake --build build-b
+ctest --test-dir build-b -V
+```
+
+A used Clang 21 and the existing Lyrical SDK environment. B built on the
+host with GCC 13 and Rust 1.99. Its executable ran directly under a ten
+second timeout in a separate container because CTest recorded the host
+build path. Both containers had private IPC, no network, half a CPU and a
+1 GiB memory limit. No latency measurements were taken.

@@ -1,0 +1,17 @@
+[package]
+name = "connection_probe"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+path = "@CMAKE_CURRENT_SOURCE_DIR@/connection.rs"
+
+[dependencies]
+iceoryx2-cal = { path = "@IOX_ROOT@/iceoryx2-cal", features = ["std"] }
+iceoryx2-bb-loggers = { path = "@IOX_ROOT@/iceoryx2-bb/loggers", features = ["std", "console"] }
+
+[profile.dev]
+debug = 0
+panic = "abort"
