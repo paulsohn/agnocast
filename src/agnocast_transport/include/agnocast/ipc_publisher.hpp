@@ -87,7 +87,25 @@ public:
     message.reset();
   }
 
+  /// Drain unreferenced history. True means retry later with the same deleter
+  /// because readers still hold loans. Destruction abandons any pending return.
+  template <typename Deleter>
+  bool remove_and_release(Deleter && deleter)
+  {
+    while (id_ >= 0) {
+      ioctl_retire_publisher_args request{};
+      if (!remove_publisher_batch(request)) return false;
+      const auto & batch = request.batch;
+      for (uint32_t i = 0; i < batch.ret_released_num; ++i) {
+        deleter(reinterpret_cast<void *>(batch.ret_released_addrs[i]));
+      }
+      if (request.ret_pending) return true;
+    }
+    return false;
+  }
+
 private:
+  bool remove_publisher_batch(ioctl_retire_publisher_args & request);
   /// Submit a shared address and return the kernel reclamation list.
   ioctl_publish_msg_args publish_core(uint64_t msg_virtual_address);
   std::string topic_name_;

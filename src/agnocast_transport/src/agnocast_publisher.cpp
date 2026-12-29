@@ -56,6 +56,20 @@ IpcPublisher::IpcPublisher(
   id_ = args.ret_id;
 }
 
+bool IpcPublisher::remove_publisher_batch(ioctl_retire_publisher_args & request)
+{
+  auto & batch = request.batch;
+  batch.publisher.topic_name = {topic_name_.c_str(), topic_name_.size()};
+  batch.publisher.publisher_id = id_;
+  while (ioctl(agnocast_fd, AGNOCAST_RETIRE_PUBLISHER_CMD, &request) < 0) {
+    if (errno == EINTR) continue;
+    // Older drivers only support unregistering in the destructor.
+    return false;
+  }
+  if (!batch.ret_more && !request.ret_pending) id_ = -1;
+  return true;
+}
+
 IpcPublisher::~IpcPublisher()
 {
   if (id_ < 0) return;
