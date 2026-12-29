@@ -1,0 +1,11 @@
+<package format="3">
+  <name>storage_faults</name>
+  <version>0.1.0</version>
+  <description>Test-only storage visitors with deliberately interrupted repair or mismatched metadata.</description>
+  <maintainer email="paulsohn@users.noreply.github.com">Paul Sohn</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <build_depend>autoware_perception_msgs</build_depend>
+  <build_depend>rosidl_storage_cpp</build_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>
