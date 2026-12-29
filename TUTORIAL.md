@@ -1,8 +1,9 @@
 # Move a same-host ROS 2 project from Cyclone DDS to rmw_agnocast
 
 **Use ROS 2 Lyrical on Ubuntu 26.04 LTS (amd64).** Choose a disposable VM
-or a single Docker container on a Linux test host. Both paths need the
-extended Agnocast 3.0.0 driver. The driver tracks references across processes.
+or a single Docker container on a Linux test host. Both paths use the
+extended Agnocast 3.0.0 driver. For a trial with stock 3.0.0, see
+[compatibility mode](#compatibility-mode). The driver tracks references across processes.
 The pilot extension lets a publisher close while readers still hold its data
 and lets the process reclaim that storage after the last release. Stock 3.0.0
 lacks this retirement protocol. A preloaded library called the *heap hook*
@@ -46,7 +47,10 @@ pilot driver is acceptable. If the matching extended driver is already running,
 keep it loaded. Otherwise follow
 [the driver procedure](#build-and-load-the-pilot-driver) on the **host**
 before creating the container. The host needs kernel build tools and Git.
-The earlier Pilot 5 rehearsal used an Ubuntu 24.04 host. ROS 2 Lyrical runs inside the container.
+The Pilot 6 benchmark used an Ubuntu 24.04 host with ROS 2 Lyrical
+inside Docker. For benchmarking use the [benchmark container setup](qualification/benchmark/README.md#benchmark-container-on-a-linux-host)
+instead of the small tutorial container below. It supplies the replay
+dependencies, a larger shared-memory mount and a higher memlock limit.
 
 On the host, verify that the device exists and create one container.
 
@@ -174,21 +178,26 @@ For Docker, skip the driver build if it was already completed on the host.
 
 #### Option A — Build from the bundled source
 
-Run Cargo from the **checkout root**. The packaging configuration inside
-`agnocast_heaphook/.cargo` expects a vendored dependency directory that
-is absent from this checkout. Running from the root with `--manifest-path`
-lets Cargo resolve the Rust dependencies normally. The first build needs
-access to crates.io unless the dependencies are already cached.
+Use the hook from the same checkout as the transport. Run this command
+from the checkout root in the ROS application's environment, without
+`LD_PRELOAD`. You need a Rust toolchain (`cargo` and `rustc`) and a native
+linker. No Agnocast PPA package or administrator privileges are required.
 
 ```bash
-cargo build --release --manifest-path agnocast_heaphook/Cargo.toml --target-dir build/heaphook
-install -m 0755 build/heaphook/release/libagnocast_heaphook.so build/libagnocast_heaphook.so
+./qualification/benchmark/benchmark build-heaphook
 ```
 
-Only copy the heap hook. The build generates a link-time stub named
-`libagnocast.so`. At runtime the sourced overlay supplies the real library
-from `agnocast_transport`. Keep the Cargo build directories out of
-`LD_LIBRARY_PATH`.
+The helper stages the bundled source with a [Cargo lockfile](qualification/benchmark/tools/heaphook/Cargo.lock)
+and builds in release mode. This avoids the Debian packaging configuration
+that expects vendored crates. The first build needs access to the crate
+registry unless the dependencies are cached. Add `--offline` to require
+a fully cached build.
+
+The helper exports only `build/libagnocast_heaphook.so`. The temporary
+`libagnocast.so` is a link-time stub. At runtime the sourced overlay supplies
+the real library from `agnocast_transport`. A local build can have a different
+checksum from the prebuilt package below. Keep the fingerprint printed by
+the helper for your own run.
 
 #### Option B — Use the Ubuntu 26.04 package
 
@@ -260,28 +269,33 @@ sudo apt install git
 git clone --single-branch --branch rmw https://github.com/paulsohn/agnocast.git "$HOME/rmw_agnocast"
 ```
 
-Use a fresh output directory. The copy with `-L` includes the shared
-ioctl header. Run the checks first. **Stop if either command prints STOP**
-or if a build command fails. Leave an existing driver in place.
+Build the bundled module as your regular user. Only package installation
+and activation require administrator privileges. This step needs no ROS
+environment. Start in a shell without `LD_PRELOAD`.
 
 ```bash
 cd "$HOME/rmw_agnocast"
 git rev-parse HEAD
-mkdir -p build
-sudo apt install build-essential kmod "linux-headers-$(uname -r)"
-test ! -e build/module || echo "STOP: build/module already exists"
-test ! -d /sys/module/agnocast || echo "STOP: a driver is already loaded"
+sudo apt install python3 build-essential kmod "linux-headers-$(uname -r)"
+./qualification/benchmark/benchmark build-driver
 ```
 
-If both checks passed, build and load the driver.
+The helper checks the module version, kernel release and source fingerprint
+before saving `build/module/agnocast.ko`. It refuses to overwrite an existing
+file. **Stop if the build fails.** If a driver is already loaded, leave it
+in place. Skip activation for a matching fingerprint. If it differs, use
+a fresh test host for the extended driver.
+
+Only when no Agnocast module is loaded, activate the new build manually.
 
 ```bash
-cp -aL agnocast_kmod build/module
-make -C "/lib/modules/$(uname -r)/build" M="$PWD/build/module" modules
-modinfo -F version build/module/agnocast.ko
-modinfo -F srcversion build/module/agnocast.ko
 sudo insmod "$PWD/build/module/agnocast.ko"
 sudo udevadm settle
+```
+
+Verify the active driver against the file you built.
+
+```bash
 cat /sys/module/agnocast/version
 cat /sys/module/agnocast/srcversion
 built_id="$(modinfo -F srcversion build/module/agnocast.ko)"
@@ -320,6 +334,32 @@ selection returns an error. If the preload itself prevents startup,
 unset `LD_PRELOAD` and run the diagnostic to inspect the device alone.
 The tool reports the kernel source fingerprint and the actual hook
 registration in this process. Check all other processes separately.
+
+### Compatibility mode
+
+If the host already runs stock Agnocast 3.0.0, you can try ordinary
+publish and subscribe without replacing the driver. Keep the overlay
+and heap hook from this tutorial. Skip driver activation and run the
+[ROS process checks](#check-the-ros-process).
+
+The same `rmw_agnocast` binary probes the driver once per ROS context.
+Both drivers report version `3.0.0`. The probe checks whether the driver
+can return publisher history after outstanding readers release their loans.
+There is no build option or environment variable to select this mode.
+
+| Diagnostic status | What to expect |
+|---|---|
+| `ready` | Deferred reclamation is available. The strict check passes. |
+| `compatibility` | The driver lacks deferred reclamation. The ordinary check succeeds. The strict check with `--require-deferred-history` exits nonzero. |
+| `error` | Check the hook, device access, RMW selection and driver query before continuing. |
+
+In compatibility mode the RMW warns once per process. Eligible messages
+still use zero-copy shared memory. When a publisher closes, the stock
+driver unregisters it without returning all the storage needed for cleanup.
+Repeatedly creating and destroying publishers in a long-lived process can
+exhaust its shared pool. Use the extended driver for endurance tests and
+benchmark comparisons. See the [driver changes](qualification/upstream/README.md#driver-and-ioctl-wrapper)
+for details.
 
 ## 4. Build your ordinary ROS project once
 

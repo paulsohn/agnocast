@@ -1,0 +1,327 @@
+#!/usr/bin/env python3
+"""Prepare and exercise the Pilot 6 reference probes in an isolated workspace."""
+import argparse
+import hashlib
+import json
+import os
+import shlex
+import shutil
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+sys.dont_write_bytecode = True
+from tools import container, sources
+from tools.matrix import LAYERS, NATIVE, STACKS, VARIANTS, plan, select
+from tools.execute import DRIVER, execute
+from tools.report import report
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent.parent
+DEFAULT = ROOT / 'build/benchmark'
+HEADERS = Path('/lib/modules') / os.uname().release / 'build'
+CIE_REPO = 'https://github.com/autowarefoundation/callback_isolated_executor.git'
+CIE = '06713baf54be962afe041b2b256671310489fd32'
+CIE_TREE = '2aa03e7b98ff031a0bc08620ce545411d4c62ad8'
+PATCH = HERE / 'patches/standalone-cie-lyrical.patch'
+
+
+def run(*args, **kwargs):
+    subprocess.run(args, check=True, **kwargs)
+
+
+def build_heaphook(output, offline):
+    """Build the bundled hook with the benchmark lockfile and export only the preload library."""
+    source = ROOT / 'agnocast_heaphook'
+    hook = output / 'libagnocast_heaphook.so'
+    if hook.exists() or hook.is_symlink():
+        sys.exit(f'Refusing to overwrite {hook}. Choose another --output directory.')
+    output.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory() as tmp:
+        # The Debian packaging config expects a vendored registry. Stage only
+        # the crate inputs so Cargo uses the user's registry and cache instead.
+        stage = Path(tmp)
+        for name in ('Cargo.toml', 'build.rs'):
+            shutil.copyfile(source / name, stage / name)
+        for name in ('src', 'stub'):
+            shutil.copytree(source / name, stage / name)
+        shutil.copyfile(HERE / 'tools/heaphook/Cargo.lock', stage / 'Cargo.lock')
+        cmd = ['cargo', 'build', '--release', '--locked', '--target-dir', 'target']
+        if offline:
+            cmd.append('--offline')
+        run(*cmd, cwd=stage)
+        # build.rs also makes a link-time libagnocast.so stub. Never export it.
+        built = stage / 'target/release' / hook.name
+        with built.open('rb') as src, hook.open('xb') as dest:
+            shutil.copyfileobj(src, dest)
+        hook.chmod(0o755)
+    print(f'Built {hook}')
+    print(f'SHA-256 {hashlib.sha256(hook.read_bytes()).hexdigest()}')
+    print(f'For benchmark commands use --hook {shlex.quote(str(hook))}')
+
+
+def build_driver(output):
+    """Build against the running kernel without installing or changing any driver."""
+    release = os.uname().release
+    source = ROOT / 'agnocast_kmod'
+    module = output / 'agnocast.ko'
+    if not (HEADERS / 'Makefile').is_file():
+        sys.exit(f'Missing headers for {release}. Install linux-headers-{release} on the host.')
+    if module.exists() or module.is_symlink():
+        sys.exit(f'Refusing to overwrite {module}. Choose another --output directory.')
+    output.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory() as tmp:
+        stage = Path(tmp) / 'module'
+        stage.mkdir()
+        # Dereference the shared ioctl header. Exclude previous in-tree build products.
+        for path in [source / 'Makefile', source / 'version.txt', *source.glob('*.h'),
+                     *source.glob('agnocast_*.c')]:
+            if not path.name.endswith('.mod.c'):
+                shutil.copyfile(path, stage / path.name)
+        run('make', '-C', HEADERS, f'M={stage}', 'modules')
+        built = stage / module.name
+        def field(name):
+            return subprocess.check_output(['modinfo', '-F', name, built], text=True).strip()
+
+        version = field('version')
+        fingerprint = field('srcversion')
+        if (version != (source / 'version.txt').read_text().strip() or not fingerprint
+                or field('vermagic').split()[:1] != [release]):
+            sys.exit('Could not verify module version, srcversion and kernel release.')
+        with built.open('rb') as src, module.open('xb') as dest:
+            shutil.copyfileobj(src, dest)
+    print(f'Built {module} for {release} (version {version}, srcversion {fingerprint})')
+    print(f'For timed comparisons use --driver-id {fingerprint}')
+    if DRIVER.exists():
+        print('Agnocast is already loaded. Leave it in place.')
+        if (DRIVER / 'srcversion').is_file():
+            loaded = (DRIVER / 'srcversion').read_text().strip()
+            match = 'matches' if loaded == fingerprint else 'differs'
+            print(f'Loaded srcversion {loaded} ({match})')
+    else:
+        print('To activate manually on this host, follow the driver checks in TUTORIAL.md.')
+        print('sudo insmod ' + shlex.quote(str(module)))
+        print('sudo udevadm settle')
+
+
+def inputs():
+    files = [PATCH, HERE / 'materialize.py', HERE / 'prepare.py', HERE / 'provenance/sources.json',
+             HERE / 'tools/build.bash', HERE / 'tools/apps.bash', HERE / 'tools/downstream.bash', HERE / 'tools/sources.py',
+             HERE / 'tools/standard_payload/CMakeLists.txt', HERE / 'payload/controls.cpp',
+             HERE / 'payload/sample.cpp']
+    return {'cie': CIE, 'patched_tree': CIE_TREE, 'coupled': sources.COUPLED,
+            'autoware': sources.AUTOWARE,
+            'files': {str(p.relative_to(HERE)): sources.digest(p) for p in files}}
+
+
+def manifest(ws):
+    if not (ws / 'inputs.json').is_file():
+        sys.exit(f'No prepared benchmark at {ws}. Run prepare or choose a new workspace.')
+    data = json.loads((ws / 'inputs.json').read_text())
+    if data['sources'] != inputs():
+        sys.exit('Inputs changed. Prepare a new workspace.')
+    return data
+
+
+def tree_hashes(ws, config):
+    paths = []
+    if 'coupled' in config['arms']:
+        paths.append(ws / 'coupled')
+    if config['variants']:
+        paths.append(ws / 'aw')
+        paths.extend(ws / v for v in config['variants'])
+    return {str(path.relative_to(ws)): sources.digest(path)
+            for root in paths for path in sorted(root.rglob('*'))
+            if path.is_file() and path.relative_to(root).parts[0] not in ('overlay', 'producer')}
+
+
+def verify_source(ws):
+    info = manifest(ws)
+    if tree_hashes(ws, info) != info['trees']:
+        sys.exit('Staged sources changed. Prepare a new workspace.')
+    if info['layer'] == 'replay':
+        sources.verify_road(ws / 'build/road')
+    cie = ws / 'src/cie'
+    tree = subprocess.check_output(['git', 'write-tree'], cwd=cie, text=True).strip()
+    changes = subprocess.check_output(['git', 'ls-files', '--modified', '--others'], cwd=cie)
+    if tree != CIE_TREE or changes:
+        sys.exit('Prepared CIE differs from the pinned tree. Prepare a new workspace.')
+
+
+def prepare(ws, args):
+    repo = args.cie_repo.resolve() if args.cie_repo else CIE_REPO
+    variants = []
+    arms = list(NATIVE) if args.native else []
+    if args.layer != 'middleware':
+        variants = select(args.variants, VARIANTS)
+        if args.native:
+            variants += ['graph-native', 'native']
+        else:
+            arms = ['split']  # The crop fixture includes native publisher headers.
+    if args.logging_demo and not args.full_road:
+        sys.exit('--logging-demo requires --full-road')
+    if args.full_road and args.layer != 'replay':
+        sys.exit('--full-road requires --layer replay')
+    info = dict(logger_source=bool(args.logging_demo), full_road=args.full_road, layer=args.layer, arms=arms, variants=variants, sources=inputs())
+    if ws.exists():
+        verify_source(ws)
+        if any(manifest(ws)[key] != val for key, val in info.items()):
+            sys.exit('Different workspace configuration. Choose a new --workspace.')
+        print(f'Existing inputs verified in {ws}')
+        return
+    if variants and not (args.universe and args.autoware and args.point_wrapper):
+        sys.exit('Supply --universe, --autoware and --point-wrapper for this layer.')
+    if args.layer == 'replay' and not (args.recording or args.autoware_data):
+        sys.exit('Supply --recording or --autoware-data for replay.')
+    ws.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=ws.parent) as tmp:
+        stage = Path(tmp) / 'workspace'
+        cie = stage / 'src/cie'
+        cie.mkdir(parents=True)
+        (stage / 'COLCON_IGNORE').touch()
+        run('git', 'init', '-q', cwd=cie)
+        run('git', 'fetch', '--no-tags', '--depth=1', repo, CIE, cwd=cie)
+        run('git', 'checkout', '-q', '--detach', CIE, cwd=cie)
+        run('git', 'apply', '--index', PATCH, cwd=cie)
+        # Keep the staged patch for inspection. Neither the clone nor the
+        # user's existing CIE checkout needs a local commit.
+        if args.native:
+            sources.extract(ROOT, sources.COUPLED, [
+                'agnocastlib', 'agnocast_cie_config_msgs', 'agnocast_cie_thread_configurator',
+                'agnocast_ioctl_wrapper', 'ros2agnocast_discovery_msgs'], stage / 'coupled')
+        if variants:
+            args.variants = variants
+            sources.applications(stage, args)
+            if args.full_road:
+                sources.downstream(stage, args.autoware)
+                if args.logging_demo:
+                    sources.logger_interface(stage, args.logging_demo)
+        info['trees'] = tree_hashes(stage, info)
+        (stage / 'inputs.json').write_text(json.dumps(info, indent=2) + '\n')
+        verify_source(stage)
+        stage.rename(ws)
+    print(f'Prepared {ws}')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    actions = parser.add_subparsers(dest='action', required=True)
+    container.configure(actions.add_parser('container', help='Build, verify or open the Lyrical container.'))
+    descriptions = {
+        'check': 'Verify published data, archived runners and prepared inputs.',
+        'build-heaphook': 'Build the bundled release heap hook with Cargo.',
+        'build-driver': 'Build the bundled module for the running kernel without loading it.',
+        'prepare': 'Stage pinned sources in an isolated workspace.',
+        'build': 'Build everything selected during preparation.',
+        'smoke': 'Check delivery without retaining measurements.',
+        'run': 'Collect fresh measurements on a dedicated test system.',
+        'report': 'Summarize a complete local run or print the published CSV.',
+    }
+    for name, description in descriptions.items():
+        command = actions.add_parser(name, help=description)
+        if name == 'build-heaphook':
+            command.add_argument('--output', type=Path, default=ROOT / 'build',
+                                 help='directory for libagnocast_heaphook.so (default: build in the checkout)')
+            command.add_argument('--offline', action='store_true', help='use only cached crates')
+            continue
+        if name == 'build-driver':
+            command.add_argument('--output', type=Path, default=ROOT / 'build/module',
+                                 help='directory for agnocast.ko (default: build/module in the checkout)')
+            continue
+        if name == 'report':
+            command.add_argument('folder', type=Path, nargs='?')
+            continue
+        command.add_argument('--workspace', type=Path, default=DEFAULT)
+        if name in ('prepare', 'run', 'smoke'):
+            command.add_argument('--layer', choices=LAYERS, default='middleware')
+            command.add_argument('--full-road', action='store_true',
+                                 help='include perception, localization and MCAP in replay')
+            command.add_argument('--variants', default='B', help='comma-separated U,P,L,B')
+        if name in ('run', 'smoke'):
+            command.add_argument('--middleware', default='rmw_agnocast',
+                                 help='comma-separated ' + ','.join(STACKS))
+            command.add_argument('--cases', help='comma-separated workload names')
+            command.add_argument('--hook', type=Path, default=ROOT / 'build/libagnocast_heaphook.so')
+            command.add_argument('--dry-run', action='store_true', help='print the plan offline')
+    prep = actions.choices['prepare']
+    prep.add_argument('--native', action='store_true', help='include original and split clients')
+    for name in ('cie-repo', 'autoware', 'universe', 'point-wrapper', 'logging-demo'):
+        prep.add_argument('--' + name, type=Path)
+    data = prep.add_mutually_exclusive_group()
+    data.add_argument('--recording', type=Path)
+    data.add_argument('--autoware-data', type=Path)
+    timing = actions.choices['run']
+    timing.add_argument('--driver-id', default='EC5AE9753A89A370697274E',
+                        help='expected srcversion from the verified local Pilot 6 module')
+    timing.add_argument('--rounds', type=int, default=3)
+    timing.add_argument('--output', type=Path)
+    args = parser.parse_args()
+    if args.action == 'container':
+        return container.run(args, ROOT)
+    if args.action == 'report':
+        return report(args.folder, HERE.parent / 'performance/combined.csv')
+    if args.action in ('build-driver', 'build-heaphook'):
+        if os.environ.get('LD_PRELOAD'):
+            sys.exit('Start in a shell without LD_PRELOAD.')
+        if args.action == 'build-heaphook':
+            return build_heaphook(args.output.resolve(), args.offline)
+        return build_driver(args.output.resolve())
+    ws = args.workspace.resolve()
+    if args.action in ('run', 'smoke'):
+        schedule = plan(args)
+        if args.dry_run:
+            print(json.dumps(schedule, indent=2))
+            return
+    if os.environ.get('LD_PRELOAD'):
+        sys.exit('Start in a shell without LD_PRELOAD.')
+    if args.action == 'prepare':
+        return prepare(ws, args)
+    if args.action == 'check':
+        run(sys.executable, HERE / 'runner/restore.py')
+        run(sys.executable, HERE.parent / 'performance/check.py')
+        if ws.exists():
+            verify_source(ws)
+        return
+    if os.environ.get('ROS_DISTRO') != 'lyrical':
+        sys.exit('Source ROS 2 Lyrical and the Pilot 6 overlay first.')
+    info = manifest(ws)
+    if args.action == 'build':
+        verify_source(ws)
+        if info['full_road'] and not info['logger_source']:
+            run('ros2', 'pkg', 'prefix', 'logging_demo',
+                env=dict(os.environ, RMW_IMPLEMENTATION='rmw_cyclonedds_cpp'))
+        run('bash', HERE / 'tools/build.bash', ws, *info['arms'])
+        if info['variants']:
+            layer = 'full-road' if info['full_road'] else info['layer']
+            run('bash', HERE / 'tools/apps.bash', ws, layer, *info['variants'])
+        if info['full_road']:
+            run('bash', HERE / 'tools/downstream.bash', ws)
+        return
+    if args.full_road and not info['full_road']:
+        sys.exit('Prepare with --full-road first.')
+    if LAYERS.index(args.layer) > LAYERS.index(info['layer']):
+        sys.exit('Prepare a workspace including this layer first.')
+    if args.action == 'run' and not args.output:
+        parser.error('run requires --output NEW_DIRECTORY')
+    for job in schedule['jobs']:
+        if job['middleware'] in NATIVE and job['middleware'] not in info['arms']:
+            sys.exit('Prepare with --native first.')
+        if args.layer != 'middleware' and job['variant'] not in info['variants']:
+            sys.exit(f"Missing prepared variant {job['variant']}")
+    if args.action == 'run':
+        verify_source(ws)
+        schedule['expected_driver'] = args.driver_id
+        schedule['checkout'] = subprocess.check_output(
+            ['git', '-C', ROOT, 'rev-parse', 'HEAD'], text=True).strip()
+        runners = [HERE / 'benchmark', *sorted((HERE / 'tools').glob('*.py')),
+                   *sorted((HERE / 'runner/application').rglob('*.py'))]
+        schedule['runners'] = {str(p.relative_to(HERE)): sources.digest(p) for p in runners}
+    execute(schedule, ws, args.hook.resolve(), getattr(args, 'output', None))
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        sys.exit(str(exc))
