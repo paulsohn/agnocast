@@ -117,7 +117,7 @@ pub extern "C" fn probe_collect(h: &mut Handle) -> i32 {
 }
 
 /// # Safety
-/// Caller has reaped the sole receiver and excludes any reconnect under this name.
+/// Caller has confirmed exit of the sole receiver and excludes any reconnect under this name.
 #[no_mangle]
 pub unsafe extern "C" fn probe_reap(h: &mut Handle) -> i32 {
     if !matches!(h.port, Port::Writer(..)) {

@@ -222,3 +222,39 @@ readers, delayed returns, and death during setup or handoff. Production
 discovery, generation rollover, ROS client integration and latency remain
 open. Dropping a dead writer's memfd reclaims storage without running C++
 destructors. Types that own external resources need a separate policy.
+
+### Repeated publication with two independent readers
+
+Continue with iceoryx2-cal. Defer the Zenoh provider comparison. This test
+reuses the heap-hook fixture and build-b commands above. It additionally
+requires Linux SO_PEERPIDFD to bind exit monitoring to the accepted peer.
+
+[stream.py](stream.py) launches a writer and two readers independently.
+[stream.cpp](stream.cpp) assigns one connection per reader. A writer-local
+ledger holds the message until both connections have returned, displaced
+or retired their references. Only the writer destroys C++ objects. Each
+trial uses four reusable slots, a depth-one queue per connection and 288
+publications. The fast reader acknowledges each sample. The second reader
+participates for at most 256 publications. The final 32 check progress
+after disconnect.
+
+- A delayed reader retains the first loan, misses 254 queued samples and
+  takes the last. The writer verifies both remaining references before
+  destroying their messages.
+- A concurrent reader retains the first loan while draining newer samples
+  at its own pace. It verifies increasing sequence numbers and every nested
+  value. Its receive count plus displaced slots must equal 256.
+- Five separate SIGKILL cases stop the second reader after mapping, after
+  opening its connection before acknowledgement, with a queued sample,
+  while holding a loan, or after returning one sample with another held.
+  The writer waits for pidfd readiness before retiring the connection.
+  The first two death points deliberately give the writer the same missing
+  acknowledgement. Neither has published data on that connection.
+
+All three tests passed three successive times in the isolated container.
+The stream test covered 21 trials, 15 forced reader exits and 6,048 nested
+publications delivered to the fast reader. All 6,048 objects were destroyed
+and the container's /dev/shm was empty afterward. No throughput inference
+is possible from the socket acknowledgements. Death points are between
+operations. Mid-operation failure, detection without scripted handshakes,
+reconnection during publication and blocking readiness remain open.

@@ -42,3 +42,13 @@ if(IOX_ROOT AND HEAPHOOK)
     "${CMAKE_CURRENT_SOURCE_DIR}/replacement.py" "$<TARGET_FILE:replacement>" "${HEAPHOOK}")
   set_tests_properties(replacement PROPERTIES TIMEOUT 30)
 endif()
+
+if(IOX_ROOT AND HEAPHOOK)
+  add_executable(stream stream.cpp)
+  add_dependencies(stream adapter)
+  target_compile_features(stream PRIVATE cxx_std_20)
+  target_link_libraries(stream PRIVATE test_pool "${CMAKE_CURRENT_BINARY_DIR}/target/debug/libconnection_probe.a" dl pthread m)
+  add_test(NAME stream COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/stream.py" "$<TARGET_FILE:stream>" "${HEAPHOOK}")
+  set_tests_properties(stream PROPERTIES TIMEOUT 30)
+endif()
