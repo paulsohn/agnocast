@@ -96,8 +96,7 @@ rmw_ret_t Writer::borrow_for_application(void ** msg)
           auto & owner = *it->second;
           if (data.capacity()) {
             if (owner.address != reinterpret_cast<uintptr_t>(data.data()) ||
-                owner.capacity != data.capacity() || n > owner.capacity ||
-                n < (owner.capacity + 1) / 2) return false;
+                owner.capacity != data.capacity() || n > owner.capacity) return false;
           } else {
             if (owner.capacity) return false;  // Application replaced the vector.
             const auto remaining = reservation_budget - reserved_bytes;

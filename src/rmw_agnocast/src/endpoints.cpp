@@ -319,10 +319,11 @@ void LocalPublisherLoan::reserve(rosidl::Buffer<uint8_t> & buffer, size_t reques
 
 bool LocalPublisherLoan::can_transfer(rosidl::Buffer<uint8_t> & buffer) const
 {
-  // A retained frame owns the vector capacity for its whole lifetime. Copy
-  // after a steep size drop to keep that capacity within twice the payload.
+  // Bound excess capacity for automatic predictions. An explicit reservation
+  // lets the application choose an upper bound before filtering its data.
   auto * cpu = dynamic_cast<rosidl::CpuBufferImpl<uint8_t> *>(buffer.get_impl());
-  return address && cpu && cpu->get_storage().size() >= (capacity + 1) / 2 &&
+  return address && cpu &&
+    (hinted || cpu->get_storage().size() >= (capacity + 1) / 2) &&
     cpu->get_storage().capacity() == capacity &&
     reinterpret_cast<uintptr_t>(cpu->get_storage().data()) == address;
 }

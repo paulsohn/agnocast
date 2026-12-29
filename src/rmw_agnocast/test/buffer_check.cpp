@@ -331,7 +331,7 @@ bool relay_images(rclcpp::Node & node, const std::string & topic)
   return true;
 }
 
-/// Reserve explicitly, then replace the field to force ordinary publication.
+/// Explicit bounds survive filtering. Replacing the field still forces a copy.
 bool check_explicit_reservation(rclcpp::Node & node, const std::string & topic)
 {
   using Cloud = sensor_msgs::msg::PointCloud2;
@@ -341,12 +341,12 @@ bool check_explicit_reservation(rclcpp::Node & node, const std::string & topic)
   auto sub = node.create_subscription<Cloud>(topic, 4, [](const Cloud &) {}, options);
   auto pub = node.create_publisher<Cloud>(topic, 4);
   constexpr size_t n = 65536;
-  for (bool replace : {false, true}) {
+  auto check = [&](size_t used, bool replace) {
     auto loan = pub->borrow_loaned_message();
     auto & data = loan.get().data;
     if (replace) data = rosidl::Buffer<uint8_t>{};
     if (!try_reserve(data, n) || data.capacity() < n || !data.empty()) return false;
-    data.resize(n, 42);
+    data.resize(used, 42);
     const auto address = reinterpret_cast<uintptr_t>(data.data());
     std::thread sender([&] { pub->publish(std::move(loan)); });
     sender.join();
@@ -358,10 +358,11 @@ bool check_explicit_reservation(rclcpp::Node & node, const std::string & topic)
       std::this_thread::sleep_for(1ms);
     }
     auto view = agnocast_buffer::try_share(received.data);
-    if (!view || view->size() != n || view->front() != 42 || view->back() != 42) return false;
+    if (!view || view->size() != used || view->front() != 42 || view->back() != 42) return false;
     if ((reinterpret_cast<uintptr_t>(view->data()) == address) == replace) return false;
-  }
-  return true;
+    return true;
+  };
+  return check(n, false) && check(n / 16, false) && check(n, true);
 }
 
 int main(int argc, char ** argv)

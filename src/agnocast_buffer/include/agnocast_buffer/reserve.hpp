@@ -33,6 +33,8 @@ private:
 
 /// Reserve writable CPU storage without changing the size or contents.
 /// Success guarantees capacity, regardless of where the storage lives.
+/// An accepted publisher reservation may retain the full allocation through
+/// reader release, even if the final payload uses only a small fraction.
 /// As with vector::reserve, growing the buffer invalidates pointers and iterators.
 [[nodiscard]] inline bool try_reserve(rosidl::Buffer<uint8_t> & data, size_t size) noexcept
 {
