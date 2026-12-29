@@ -16,6 +16,7 @@
 
 #include "agnocast/vendor/rclcpp/generic_client.hpp"
 
+#include <rclcpp/detail/rcl_node_mutex.hpp>
 #include <rclcpp/exceptions.hpp>
 
 namespace agnocast::vendor_rclcpp
@@ -36,9 +37,13 @@ GenericClient::GenericClient(
   rcl_client_options_t client_options = rcl_client_get_default_options();
   client_options.qos = qos.get_rmw_qos_profile();
 
-  rcl_ret_t ret = rcl_client_init(
-    this->get_client_handle().get(), this->get_rcl_node_handle(), service_ts_bundle_.service_ts,
-    service_name.c_str(), &client_options);
+  rcl_ret_t ret;
+  {
+    ::rclcpp::detail::RclNodeLock lock(node->get_node_base_interface()->get_shared_rcl_node_handle());
+    ret = rcl_client_init(
+      this->get_client_handle().get(), this->get_rcl_node_handle(), service_ts_bundle_.service_ts,
+      service_name.c_str(), &client_options);
+  }
   if (ret != RCL_RET_OK) {
     if (ret == RCL_RET_SERVICE_NAME_INVALID) {
       auto * rcl_node_handle = this->get_rcl_node_handle();
