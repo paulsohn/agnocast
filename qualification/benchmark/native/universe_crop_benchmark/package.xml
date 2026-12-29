@@ -1,0 +1,15 @@
+<package format="3">
+  <name>universe_crop_benchmark</name><version>0.1.0</version>
+  <description>Existing Autoware Universe crop-box pipeline benchmark.</description>
+  <maintainer email="paulsohn@users.noreply.github.com">Paul Sohn</maintainer>
+  <license>Apache-2.0</license><buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>rclcpp</depend><depend>rclcpp_components</depend><depend>agnocastlib</depend>
+  <depend>autoware_agnocast_wrapper</depend><depend>managed_transform_buffer</depend>
+  <depend>sensor_msgs</depend><depend>geometry_msgs</depend><depend>pcl_ros</depend>
+  <depend>pcl_conversions</depend><depend>pcl_msgs</depend><depend>point_cloud_msg_wrapper</depend>
+  <depend>autoware_internal_debug_msgs</depend><depend>autoware_internal_msgs</depend>
+  <depend condition="$ROS_DISTRO == lyrical">cuda_buffer</depend>
+  <depend condition="$ROS_DISTRO == lyrical">shmem_buffer</depend>
+  <exec_depend condition="$ROS_DISTRO == lyrical">rmw_zenoh_cpp</exec_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

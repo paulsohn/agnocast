@@ -1,0 +1,198 @@
+--- a/bench/measure.py
++++ b/bench/measure.py
+@@ -13,13 +13,7 @@
+ process = subprocess.Popen(['timeout', '-k', '10', '110', 'bash', '/bench/work', arm, case, frames])
+ seen = {}
+-peak = {}
+ while process.poll() is None:
+     for path in Path('/proc').glob('[0-9]*/maps'):
+         try:
+-            if any(p.endswith("/libuniverse_sync.so") for p in seen.get(path.parent.name, [])):
+-                for line in (path.parent / "status").read_text().splitlines():
+-                    if line.startswith(("VmHWM:", "RssShmem:", "RssAnon:")):
+-                        name, n, _ = line.split()
+-                        peak[name[:-1]] = max(peak.get(name[:-1], 0), int(n))
+             if path.parent.name in seen:
+                 continue
+@@ -34,6 +28,4 @@
+                     and '/libuniverse_sync.so' not in maps):
+                 continue
+-            if os.getenv("APP_IPC") and "/component_container" in maps and "/libuniverse_sync.so" not in maps:
+-                continue
+             libs = {line.split()[-1] for line in maps.splitlines()
+                     if '/' in line and any(k in line for k in ('__rosidl_storage_cpp.so', '/libagnocast', '/librmw_', '/librcl.', '/librclcpp.', '/libprobe.', '/libuniverse_'))}
+@@ -48,4 +40,4 @@
+ hashes = {p: hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in libs}
+ Path('/logs/usage.json').write_text(json.dumps(dict(cpu_s=usage.ru_utime+usage.ru_stime,
+-    loopback_bytes=int(loopback.read_text()) - start_bytes, peak_child_kib=usage.ru_maxrss, sync_kib=peak, processes=seen, hashes=hashes), indent=2))
++    loopback_bytes=int(loopback.read_text()) - start_bytes, peak_child_kib=usage.ru_maxrss, processes=seen, hashes=hashes), indent=2))
+ sys.exit(process.returncode)
+--- a/bench/road
++++ b/bench/road
+@@ -17,5 +17,4 @@
+ fi
+ count=120
+-if [[ $STARTUP == traffic ]]; then count=152; fi
+ if [[ $frames == 6 ]];then count=20;fi
+ python3 -u standalone/road/drive.py "$crop" /logs/road "$count" "$mode"
+--- a/bench/sweep.py
++++ b/bench/sweep.py
+@@ -30,5 +30,5 @@
+         return
+     mode='native' if arm=='native' else 'ros'
+-    exe=Path.cwd()/'install/v3_payload/bin'/(mode+'_'+('image' if kind=='view' else kind))
++    exe=Path.cwd()/'install/payload_matrix/bin'/(mode+'_'+('image' if kind=='view' else kind))
+     childenv=env.copy()
+     if kind=='view':
+--- a/bench/work
++++ b/bench/work
+@@ -3,5 +3,4 @@
+ source /opt/ros/lyrical/setup.bash
+ source install/local_setup.bash
+-if [[ "$1" != p5 && "$1" != native ]];then test ! -e /dev/agnocast;fi
+ export AGNOCAST_HOOK=/ws/install/agnocastlib/lib/libagnocast_heaphook.so
+ export BENCH_HEAPHOOK=$AGNOCAST_HOOK AGNOCAST_NO_DISCOVERY_AGENT=1 AGNOCAST_BRIDGE_MODE=OFF
+@@ -52,5 +51,4 @@
+  road) source /bench/road;;
+  crop)
+-  export ROS_DISABLE_LOANED_MESSAGES=0
+   args=()
+   if [[ $stack != native ]];then args+=(--standalone-cie /ws/install/universe_crop_benchmark/lib/universe_crop_benchmark/crop_standalone_cie);fi
+--- a/container
++++ b/container
+@@ -16,8 +16,6 @@
+ chmod g+w "$3"
+ uid=65534
+-options+=(-e SOURCE_LOAN=1 -e APP_CASE=C -e STARTUP -e APP_IPC -e P6_EVENTS -e NO_LOAN -e CONVERT -e CPU_ONLY)
+-if [[ $arm == p5 || $arm == native ]];then options+=(--device /dev/agnocast --group-add "$(stat -c %g /dev/agnocast)");fi
+ docker run --name p6-local-graph --rm --network none --memory 4g --memory-swap 4g --shm-size 1g --ulimit memlock=536870912:536870912 "${options[@]}" \
+- --user "$uid:$(id -g)" \
++ --user "$uid:$(id -g)" --device /dev/agnocast --group-add "$(stat -c %g /dev/agnocast)" \
+  -v "$root/usr:/usr:ro" -v "$root/etc/alternatives:/etc/alternatives:ro" -v "$root/etc/ld.so.cache:/etc/ld.so.cache:ro" -v "$root/opt/ros/lyrical:/opt/ros/lyrical:ro" \
+  -v "$PWD/$prefix/ws/install:/ws/install:ro" -v "$PWD/bench:/bench:ro" -v "$(cat road-prefix):/road:ro" -v "$PWD/scripts:/road/standalone/road:ro" -v "$PWD/$prefix/ws/install/road_edge:/edge:ro" -v "$PWD/$3:/logs" \
+--- a/graph.py
++++ b/graph.py
+@@ -1,4 +1,3 @@
+ """Run matched Pilot 5 qualification blocks on the frozen Lyrical fixture."""
+-import os
+ import csv
+ import fcntl
+@@ -75,4 +74,30 @@
+         log = (folder/'road/graph.log').read_text()
+         require('/ws/install/universe_crop_benchmark/lib/libuniverse_crop.so' in libs, names)
++        if arm not in ('native', 'coupled'):
++            crop = re.findall(r'crop_input views=(\d+) copies=(\d+)', log)
++            n = 3 * (120 if frames == 60 else 20)
++            actual = tuple(sum(int(row[i]) for row in crop) for i in range(2))
++            require(actual == ((n, 0) if arm == 'p5' else (0, n)), f'crop input {actual}')
++        counts = re.findall(r'sync_input views=(\d+) copies=(\d+)', log)
++        expected = 3*(120 if frames==60 else 20)
++        if arm=='legacy':
++            require(not counts, 'historical converter changed')
++        else:
++            shared = arm in ('p5', 'cpu', 'coupled', 'native')
++            actual = tuple(sum(int(row[i]) for row in counts) for i in range(2))
++            want = (expected,0) if shared else (0,expected)
++            require(actual == want, f'wrong synchronizer storage {actual}, expected {want}')
++            if frames==6 and shared:
++                loans = re.findall(r'sync_view_audit loans=(\d+) released=(\d+)', log)
++                require(sum(int(n) for n,_ in loans)==expected, 'missing shared owner audit')
++    if arm=='p5' and case.startswith(('crop','sync')):
++        logs=folder.with_suffix('.log').read_text()
++        view=os.getenv('P6_VIEWS')=='1'
++        for label in (['crop','sync'] if case.startswith('sync') else ['crop']):
++            entries=re.findall(label+r'_input views=(\d+) copies=(\d+)',logs)
++            n=120 if 'branched' in case else 60
++            if label=="crop" and case in ("sync-fast","sync-regions"): n+=48
++            counts=tuple(sum(int(v[i]) for v in entries) for i in range(2))
++            require(counts==((n,0) if view else (0,n)),(label,counts))
+     result = {}
+     def add(key, ns):
+@@ -99,5 +124,5 @@
+         data = rows(path)
+         require([int(r['frame']) for r in data] == list(range(60)), folder)
+-        if arm in ('coupled', 'p5') and 'image' not in case and 'view' not in case:
++        if arm in ('coupled', 'p5') and 'image' not in case:
+             expected = '1' if 'scalar' in case else '0'
+             require(all(r['same_storage'] == expected for r in data), (case, expected))
+@@ -115,5 +140,5 @@
+             add(name,[received[t][idx]-source[t][1] for t in source])
+         sent = {t:s[0] for t,s in source.items()}
+-        require(len(sent) == len(road['frames']) == ((152 if os.getenv("STARTUP")=="traffic" else 120) if frames == 60 else 20), folder)
++        require(len(sent) == len(road['frames']) == (120 if frames == 60 else 20), folder)
+         for stage,column in [('cloud',0),('cluster',3),('tracker',5)]:
+             add(stage, [row[column]-sent[t] for t,row in road['frames'].items()])
+--- a/scripts/check.py
++++ b/scripts/check.py
+@@ -1,4 +1,4 @@
+ """Independently check crop cardinality, stage stamps and default storage readback."""
+-import csv, os
++import csv
+ import itertools
+ import json
+@@ -16,6 +16,5 @@
+ result = json.loads((out/"result.json").read_text())
+ frames = {int(k): v for k, v in result["frames"].items()}
+-groups = json.loads(Path("build/road/index.json").read_text())["groups"][133:133+int(sys.argv[2])]
+-if int(sys.argv[2]) != 152: groups = json.loads(Path("build/road/index.json").read_text())["groups"][165:165+int(sys.argv[2])]
++groups = json.loads(Path("build/road/index.json").read_text())["groups"][:int(sys.argv[2])]
+ shift = int((out/"shift").read_text())
+ expected = {g[2][3]+shift: g for g in groups}
+@@ -52,11 +51,5 @@
+             x, y, z = np.ndarray((size//16, 3), "<f4", buf, strides=(16, 4)).T
+             keep = (x > -40) & (x < 65) & (abs(y) < 30) & (z > -2) & (z < 5)
+-            selected = np.frombuffer(buf, "V16")[keep]
+-            if os.getenv("APP_MOTION"):
+-                xyz = np.ndarray((len(selected),3), "<f4", selected, strides=(16,4))
+-                xyz[:,0] += np.float32(.25)
+-                xyz[:,1] -= np.float32(.5)
+-                xyz[:,0] += np.float32(.125 * len(parts))
+-            parts.append(selected.tobytes())
++            parts.append(np.frombuffer(buf, "V16")[keep].tobytes())
+         width = sum(map(len, parts))//16
+         # Equal timestamps allow the synchronizer to concatenate sensors in arrival-dependent order.
+--- a/scripts/drive.py
++++ b/scripts/drive.py
+@@ -49,10 +49,9 @@
+     if os.getenv("ROAD_LOAN_AUDIT") and name in ("source", "cluster"):
+         env["LD_PRELOAD"] = "/ws/build/road/loan-count.so:" + env["LD_PRELOAD"]
+-    if name == "road_lidar" and mode != "native": env["ROS_DISABLE_LOANED_MESSAGES"] = os.getenv("NO_LOAN","0")
+     if name in ("road_lidar", "road_handoff"):
+         if mode == "native":
+             env.update(ENABLE_AGNOCAST="1",
+                        LD_PRELOAD="/ws/install/agnocastlib/lib/libagnocast_heaphook.so")
+-        elif mode == "paired" and os.getenv("BENCH_WIRE") != "cdr" and not os.getenv("CPU_ONLY"):
++        elif mode == "paired" and os.getenv("BENCH_WIRE") != "cdr":
+             env.update(AGNOCAST_RMW_HOST_VIEW="1")
+     with (out/(name+".log")).open("w") as log:
+@@ -193,10 +192,10 @@
+     if edge:
+         for name in ("road_lidar", "road_handoff"):
+-            start(name, "/edge/bin/source" if name == "road_lidar" else "/edge/bin/edge", name, out)
++            start(name, "/edge/bin/edge", name, out)
+     start("source", sys.executable, here/"source.py", out, count)
+     spin_until(lambda: (out/"ready").exists() and all(p.get_subscription_count() for p in pubs)
+                and (not edge or ((out/"edge-ready").exists() and (out/"handoff-ready").exists()))
+                and all(s.get_publisher_count() for s in subs) and node.count_subscribers(topic_name) >= 2, 30)
+-    time.sleep(2.0)
++    time.sleep(.5)
+     cluster_proc = Path(f"/proc/{procs['cluster'].pid}")
+     checked = ["source", "cluster"]
+@@ -245,7 +244,4 @@
+     cluster_start = cluster_cpu()
+     initial = cpu()
+-    if os.getenv("STARTUP") == "idle":
+-        until=time.monotonic()+5
+-        spin_until(lambda: time.monotonic() >= until, 7)
+     def read_bytes():
+         lines = Path(f"/proc/{procs['road_lidar'].pid}/io").read_text().splitlines()
+--- a/scripts/source.py
++++ b/scripts/source.py
+@@ -16,6 +16,5 @@
+ out = Path(sys.argv[1])
+ index = json.loads(Path("build/road/index.json").read_text())
+-groups = index["groups"][133:133+int(sys.argv[2])]
+-if int(sys.argv[2]) != 152: groups = json.loads(Path("build/road/index.json").read_text())["groups"][165:165+int(sys.argv[2])]
++groups = index["groups"][:int(sys.argv[2])]
+ first = groups[0][2][3]
+ events = [row for row in index["events"] if first <= row[0] <= groups[-1][2][3]]

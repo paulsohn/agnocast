@@ -1,0 +1,109 @@
+diff --git a/fixture/edge/CMakeLists.txt b/fixture/edge/CMakeLists.txt
+index 03a8c58..6046cae 100644
+--- a/fixture/edge/CMakeLists.txt
++++ b/fixture/edge/CMakeLists.txt
+@@ -11,7 +11,8 @@ if(SYNC_NATIVE)
+   target_include_directories(edge PRIVATE /sync)
+   target_link_libraries(edge ${agnocastlib_TARGETS})
+ else()
++  find_package(agnocast_buffer REQUIRED)
+   find_package(callback_isolated_executor REQUIRED)
+-  target_link_libraries(edge callback_isolated_executor::callback_isolated_executor)
++  target_link_libraries(edge agnocast_buffer::agnocast_buffer callback_isolated_executor::callback_isolated_executor)
+ endif()
+ install(TARGETS edge DESTINATION bin)
+diff --git a/fixture/edge/edge.cpp b/fixture/edge/edge.cpp
+index 29d3915..7848004 100644
+--- a/fixture/edge/edge.cpp
++++ b/fixture/edge/edge.cpp
+@@ -8,7 +8,7 @@
+ #include <rclcpp/executors/events_cbg_executor/events_cbg_executor.hpp>
+ #include <callback_isolated_executor/callback_isolated_executor.hpp>
+ 
+-
++#include <agnocast_buffer/reserve.hpp>
+ #endif
+ #include <filesystem>
+ #include <fstream>
+@@ -81,7 +81,7 @@ void replay(rclcpp::Node::SharedPtr node, const fs::path & dir)
+         msg.fields.push_back(field);
+       }
+ #ifndef SYNC_NATIVE
+-      if (direct) msg.data.reserve(size);
++      if (direct && !agnocast_buffer::try_reserve(msg.data, size)) throw std::bad_alloc();
+ #endif
+       msg.data.resize(size);
+       file.seekg(offset);
+diff --git a/fixture/universe_crop_benchmark/CMakeLists.txt b/fixture/universe_crop_benchmark/CMakeLists.txt
+index 6dd4d4f..f10a34d 100644
+--- a/fixture/universe_crop_benchmark/CMakeLists.txt
++++ b/fixture/universe_crop_benchmark/CMakeLists.txt
+@@ -13,9 +13,11 @@ option(UNIVERSE_BUFFER_MATRIX "Build explicit Lyrical buffer cases" OFF)
+ set(filter_impl /reference/src/filter.cpp)
+ set(crop_impl /reference/src/crop_box_filter/crop_box_filter_node.cpp)
+ set(crop_src /reference)
++find_package(agnocast_buffer REQUIRED)
+ find_package(agnocast_transport REQUIRED)
+ add_library(universe_crop SHARED "${filter_impl}" "${pre}/src/utility/memory.cpp"
+   "${crop_impl}")
++target_link_libraries(universe_crop agnocast_buffer::agnocast_buffer)
+ target_link_libraries(universe_crop agnocast_transport::agnocast_transport)
+ target_include_directories(universe_crop PRIVATE "${crop_src}/include" "${CMAKE_CURRENT_SOURCE_DIR}")
+ target_include_directories(universe_crop PRIVATE "${pre}/include"
+diff --git a/fixture/universe_sync_benchmark/CMakeLists.txt b/fixture/universe_sync_benchmark/CMakeLists.txt
+index d4492eb..f5c223c 100644
+--- a/fixture/universe_sync_benchmark/CMakeLists.txt
++++ b/fixture/universe_sync_benchmark/CMakeLists.txt
+@@ -21,6 +21,8 @@ add_library(universe_sync SHARED
+   "${sync}/concatenation_diagnostics.cpp" "${pre}/src/utility/memory.cpp")
+ if(AUTOWARE_ENABLE_AGNOCAST_HOST_VIEW)
+ 
++  find_package(agnocast_buffer REQUIRED)
++  target_link_libraries(universe_sync agnocast_buffer::agnocast_buffer)
+   target_include_directories(universe_sync BEFORE PRIVATE "${input_sources}")
+   target_include_directories(universe_sync PRIVATE "${sync}" "${CMAKE_CURRENT_SOURCE_DIR}" ${rmw_agnocast_INCLUDE_DIRS})
+   target_compile_features(universe_sync PRIVATE cxx_std_20)
+diff --git a/sensing/autoware_pointcloud_preprocessor/src/concatenate_data/combine_cloud_handler.cpp b/sensing/autoware_pointcloud_preprocessor/src/concatenate_data/combine_cloud_handler.cpp
+index a14c1e2..22151d1 100644
+--- a/sensing/autoware_pointcloud_preprocessor/src/concatenate_data/combine_cloud_handler.cpp
++++ b/sensing/autoware_pointcloud_preprocessor/src/concatenate_data/combine_cloud_handler.cpp
+@@ -17,7 +17,7 @@
+ #include "autoware/pointcloud_preprocessor/concatenate_data/concatenation_info_manager.hpp"
+ #include "time_utils.hpp"
+ #include <autoware/pointcloud_preprocessor/utility/memory.hpp>
+-
++#include <agnocast_buffer/reserve.hpp>
+ #include <bit>
+ #include <cstring>
+ 
+@@ -258,7 +258,7 @@ void CombineCloudHandler<sensor_msgs::msg::PointCloud2>::initialize_concatenated
+   for (const auto & [topic, cloud] : topic_to_cloud_map) {
+     total_data_size += cloud->data.size();
+   }
+-  output.data.reserve(total_data_size);
++  (void)agnocast_buffer::try_reserve(output.data, total_data_size);
+ }
+ 
+ void CombineCloudHandler<sensor_msgs::msg::PointCloud2>::set_matching_strategy_config(
+diff --git a/sensing/autoware_pointcloud_preprocessor/src/crop_box_filter/crop_box_filter_node.cpp b/sensing/autoware_pointcloud_preprocessor/src/crop_box_filter/crop_box_filter_node.cpp
+index 635e548..fba02c0 100644
+--- a/sensing/autoware_pointcloud_preprocessor/src/crop_box_filter/crop_box_filter_node.cpp
++++ b/sensing/autoware_pointcloud_preprocessor/src/crop_box_filter/crop_box_filter_node.cpp
+@@ -58,7 +58,7 @@
+ #include <sensor_msgs/point_cloud2_iterator.hpp>
+ 
+ #include <algorithm>
+-
++#include <agnocast_buffer/reserve.hpp>
+ #include <memory>
+ #include <string>
+ #include <utility>
+@@ -143,7 +143,7 @@ void CropBoxFilterComponent::faster_filter(
+   int z_offset = input->fields[pcl::getFieldIndex(*input, "z")].offset;
+ 
+   const std::vector<uint8_t> & input_data = input->data;
+-  output.data.reserve(input_data.size());
++  (void)agnocast_buffer::try_reserve(output.data, input_data.size());
+   output.data.resize(input_data.size());
+   size_t output_size = 0;
+ 

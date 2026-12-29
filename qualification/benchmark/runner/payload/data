@@ -1,0 +1,50 @@
+set -eo pipefail
+block(){
+  arm=$1
+  which=split
+  if [[ $arm == old* ]];then which=pilot5;fi
+  if [[ $arm == coupled ]];then which=coupled;fi
+  dir=$PWD/$out/$round-$arm
+  if [[ -e $dir/passed ]];then return;fi
+  if [[ -d $dir ]];then mv "$dir" "$dir.failed-$(date +%s)";fi
+  mkdir "$dir"
+  check
+  echo "$(date -Is) $round $arm"
+  python3 -c 'import time; print(time.clock_gettime(time.CLOCK_BOOTTIME)-time.monotonic())' >"$dir/awake"
+  local failed=0
+  docker run --rm --network none --memory 4g --memory-swap 4g --shm-size 1g --ulimit memlock=134217728:134217728    --user "$(id -u):$(id -g)" --device /dev/agnocast    -v "$LYRICAL_ROOT/usr:/usr:ro" -v "$LYRICAL_ROOT/etc/alternatives:/etc/alternatives:ro" -v "$LYRICAL_ROOT/etc/ld.so.cache:/etc/ld.so.cache:ro" -v "$LYRICAL_ROOT/opt/ros/lyrical:/opt/ros/lyrical:ro"    -v "$PWD/$which/ws/install:/ws/install:ro" -v "$PWD/probe:/probe:ro" -v "$PWD/$out/0-$arm:/baseline:ro" -v "$HOOK:/libagnocast_heaphook.so:ro" -v "$dir:/logs"    -w /ws -e HOME=/tmp -e OPENBLAS_NUM_THREADS=1 -e ROS_DOMAIN_ID=173 -e RMW_IMPLEMENTATION=rmw_cyclonedds_cpp    --entrypoint bash "$image" /probe/inside "${arm#old}" "$mode" >"$dir/output" 2>&1 || { tail -12 "$dir/output"; return 1; }
+  python3 -c 'import time,sys;assert abs(float(open(sys.argv[1]).read())-time.clock_gettime(time.CLOCK_BOOTTIME)+time.monotonic())<0.25' "$dir/awake"
+  for retry in {1..15};do grep -qx 0 /sys/module/agnocast/refcnt && break;sleep 1;done
+  check
+  if (( failed ));then echo "FAILED $round $arm"; return 0;fi
+  touch "$dir/passed"
+}
+trial(){
+  local arm=$1 dir=$PWD/$out/$round-$1
+  if test -e "$dir/passed"; then return;fi
+  if test -d "$dir";then mv "$dir" "$dir.failed-$(date +%s)";fi
+  mkdir "$dir" || return 1
+  echo "$(date -Is) recording $round $arm"
+  docker run --rm --network none --memory 4g --memory-swap 4g --shm-size 1g --ulimit memlock=536870912:536870912    --user "$(id -u):$(id -g)" --device /dev/agnocast    -v "$LYRICAL_ROOT/usr:/usr:ro" -v "$LYRICAL_ROOT/etc/alternatives:/etc/alternatives:ro" -v "$LYRICAL_ROOT/etc/ld.so.cache:/etc/ld.so.cache:ro" -v "$LYRICAL_ROOT/opt/ros/lyrical:/opt/ros/lyrical:ro"    -v "$PWD/split/ws/install:/ws/install:ro" -v "$PWD/recording:/probe:ro" -v "$HOOK:/libagnocast_heaphook.so:ro" -v "$dir:/logs"    -w /ws -e HOME=/tmp -e OPENBLAS_NUM_THREADS=1 -e ROS_DOMAIN_ID=173 -e RMW_IMPLEMENTATION=rmw_cyclonedds_cpp    --entrypoint bash "$image" /probe/inside "$arm" "$frames" >"$dir/output" 2>&1 || { tail -12 "$dir/output";return 1; }
+
+  test -f "$dir/verified.json" || return 1
+  touch "$dir/passed"
+  find "$dir" -name '*.mcap' -type f -delete
+}
+source ./env
+image=$(cat image)
+check(){ test "$(cat /sys/module/agnocast/refcnt)" = 0; }
+round=$1
+arm=$2
+mode=measure
+frames=60
+if [[ $round == 0 ]];then mode=smoke;frames=12;fi
+if [[ $3 == payload ]];then
+ out=payload
+ mkdir -p "$out"
+ block "$arm"
+else
+ out=recording/results
+ mkdir -p "$out"
+ trial "$arm"
+fi

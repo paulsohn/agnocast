@@ -1,0 +1,26 @@
+<package format="3">
+  <name>universe_sync_benchmark</name><version>0.1.0</version>
+  <description>Isolated build of the Universe cloud synchronizer.</description>
+  <maintainer email="paulsohn@users.noreply.github.com">Paul Sohn</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>agnocastlib</depend>
+  <depend>agnocast_buffer</depend>
+  <depend>rclcpp_components</depend>
+  <depend>rclcpp</depend>
+  <depend>sensor_msgs</depend>
+  <depend>nav_msgs</depend>
+  <depend>geometry_msgs</depend>
+  <depend>autoware_internal_debug_msgs</depend>
+  <depend>autoware_sensing_msgs</depend>
+  <depend>diagnostic_updater</depend>
+  <depend>managed_transform_buffer</depend>
+  <depend>point_cloud_msg_wrapper</depend>
+  <depend>message_filters</depend>
+  <depend>pcl_conversions</depend>
+  <depend>pcl_ros</depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
+  <exec_depend>universe_crop_benchmark</exec_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

@@ -1,0 +1,22 @@
+cd /road
+source build/perception-replay/install/local_setup.bash
+source build/tracker-replay/install/local_setup.bash
+source build/road/install/local_setup.bash
+export LD_LIBRARY_PATH=/road/build/perception-replay/install/universe_detection_replay/lib:/road/install/autoware_stop_filter/lib:$LD_LIBRARY_PATH
+export TRACKER_PREFIX=/road/build/tracker-replay/install/autoware_multi_object_tracker
+export SYNC_CROP_COMPONENT_PREFIX=/ws/install/universe_crop_benchmark
+export OMP_NUM_THREADS=1 SYNC_SHORT_WAIT=1 ENABLE_AGNOCAST=0
+if [[ $stack == agnocast ]];then export LD_PRELOAD=$AGNOCAST_HOOK;fi
+if [[ $stack != native ]];then export SYNC_CIE_EXECUTABLE=sync_standalone_cie;fi
+if [[ $stack == native ]];then
+  export ROAD_EDGE=native
+  crop=native
+else
+  export ROAD_EDGE=paired
+  if [[ $arm == p5 ]];then crop=paired;fi
+fi
+count=120
+if [[ $STARTUP == traffic ]]; then count=152; fi
+if [[ $frames == 6 ]];then count=20;fi
+python3 -u standalone/road/drive.py "$crop" /logs/road "$count" "$mode"
+python3 -u standalone/road/check.py /logs/road "$count"

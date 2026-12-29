@@ -1,0 +1,39 @@
+diff --git a/fixture/edge/edge.cpp b/fixture/edge/edge.cpp
+index 27e2955..29d3915 100644
+--- a/fixture/edge/edge.cpp
++++ b/fixture/edge/edge.cpp
+@@ -43,7 +43,7 @@ void replay(rclcpp::Node::SharedPtr node, const fs::path & dir)
+   for (auto & p : pubs) {
+     while (rclcpp::ok() && !p->get_subscription_count()) std::this_thread::sleep_for(10ms);
+   }
+-  bool direct = false;
++  bool direct = true;
+ #ifndef SYNC_NATIVE
+   for (const auto & pub : pubs) direct = direct && pub->can_loan_messages();
+ #endif
+diff --git a/sensing/autoware_pointcloud_preprocessor/include/autoware/pointcloud_preprocessor/concatenate_data/concatenate_and_time_sync_node.ipp b/sensing/autoware_pointcloud_preprocessor/include/autoware/pointcloud_preprocessor/concatenate_data/concatenate_and_time_sync_node.ipp
+index 16a166f..68de152 100644
+--- a/sensing/autoware_pointcloud_preprocessor/include/autoware/pointcloud_preprocessor/concatenate_data/concatenate_and_time_sync_node.ipp
++++ b/sensing/autoware_pointcloud_preprocessor/include/autoware/pointcloud_preprocessor/concatenate_data/concatenate_and_time_sync_node.ipp
+@@ -283,7 +283,7 @@ void PointCloudConcatenateDataSynchronizerComponentTemplated<MsgTraits>::combine
+   const std::shared_ptr<CollectorInfoBase> & info)
+ {
+   if constexpr (std::is_same_v<MsgTraits, PointCloud2Traits>) {
+-    if (false) {
++    if (!inputs.empty() && concatenated_cloud_publisher_->can_loan_messages()) {
+       auto loan = concatenated_cloud_publisher_->borrow_loaned_message();
+       ConcatenatedCloudResult<PointCloudMessage> result;
+       combine_cloud_handler_->combine_into(inputs, info, loan.get(), result);
+diff --git a/sensing/autoware_pointcloud_preprocessor/src/filter.cpp b/sensing/autoware_pointcloud_preprocessor/src/filter.cpp
+index 1e5cd7e..a29f44a 100644
+--- a/sensing/autoware_pointcloud_preprocessor/src/filter.cpp
++++ b/sensing/autoware_pointcloud_preprocessor/src/filter.cpp
+@@ -497,7 +497,7 @@ void autoware::pointcloud_preprocessor::FilterBase<NodeT>::faster_input_indices_
+ 
+   std::optional<rclcpp::LoanedMessage<PointCloud2>> loan;
+   if constexpr (!kIsAgnocastNode) {
+-    if (false) {
++    if (direct_crop_output_ && pub_output_->can_loan_messages()) {
+       loan.emplace(pub_output_->borrow_loaned_message());
+     }
+   }

@@ -1,0 +1,230 @@
+diff --git a/fixture/edge/CMakeLists.txt b/fixture/edge/CMakeLists.txt
+index 03a8c58..6046cae 100644
+--- a/fixture/edge/CMakeLists.txt
++++ b/fixture/edge/CMakeLists.txt
+@@ -11,7 +11,8 @@ if(SYNC_NATIVE)
+   target_include_directories(edge PRIVATE /sync)
+   target_link_libraries(edge ${agnocastlib_TARGETS})
+ else()
++  find_package(agnocast_buffer REQUIRED)
+   find_package(callback_isolated_executor REQUIRED)
+-  target_link_libraries(edge callback_isolated_executor::callback_isolated_executor)
++  target_link_libraries(edge agnocast_buffer::agnocast_buffer callback_isolated_executor::callback_isolated_executor)
+ endif()
+ install(TARGETS edge DESTINATION bin)
+diff --git a/fixture/edge/edge.cpp b/fixture/edge/edge.cpp
+index 29d3915..dcc6d78 100644
+--- a/fixture/edge/edge.cpp
++++ b/fixture/edge/edge.cpp
+@@ -7,7 +7,7 @@
+ #else
+ #include <rclcpp/executors/events_cbg_executor/events_cbg_executor.hpp>
+ #include <callback_isolated_executor/callback_isolated_executor.hpp>
+-
++#include <agnocast_buffer/agnocast_buffer.hpp>
+ 
+ #endif
+ #include <filesystem>
+@@ -150,9 +150,18 @@ void handoff(rclcpp::Node::SharedPtr node, const fs::path & dir)
+   native_sync::Executor executor;
+ #else
+   rclcpp::SubscriptionOptions options;
++  const bool host_view = std::getenv("AGNOCAST_RMW_HOST_VIEW") != nullptr;
++  if (host_view) options.acceptable_buffer_backends = agnocast_buffer::backend;
+   auto sub = node->create_subscription<Cloud>("/output", qos, [&](Cloud::ConstSharedPtr msg) {
+-    if (msg->data.get_backend_type() != "cpu") throw std::runtime_error("expected CPU");
+-    receive(*msg, static_cast<const std::vector<uint8_t> &>(msg->data));
++    if (!host_view) {
++      // The RMW has already materialized a CPU cloud at callback entry.
++      if (msg->data.get_backend_type() != "cpu") throw std::runtime_error("expected CPU cloud");
++      receive(*msg, static_cast<const std::vector<uint8_t> &>(msg->data));
++      return;
++    }
++    auto view = agnocast_buffer::try_share(msg->data);
++    if (!view) throw std::runtime_error("expected shared cloud");
++    receive(*msg, *view);
+   }, options);
+   if (std::getenv("P6_EVENTS")) {
+     rclcpp::executors::EventsCBGExecutor events(rclcpp::ExecutorOptions{}, 1);
+diff --git a/fixture/universe_crop_benchmark/CMakeLists.txt b/fixture/universe_crop_benchmark/CMakeLists.txt
+index 6dd4d4f..f10a34d 100644
+--- a/fixture/universe_crop_benchmark/CMakeLists.txt
++++ b/fixture/universe_crop_benchmark/CMakeLists.txt
+@@ -13,9 +13,11 @@ option(UNIVERSE_BUFFER_MATRIX "Build explicit Lyrical buffer cases" OFF)
+ set(filter_impl /reference/src/filter.cpp)
+ set(crop_impl /reference/src/crop_box_filter/crop_box_filter_node.cpp)
+ set(crop_src /reference)
++find_package(agnocast_buffer REQUIRED)
+ find_package(agnocast_transport REQUIRED)
+ add_library(universe_crop SHARED "${filter_impl}" "${pre}/src/utility/memory.cpp"
+   "${crop_impl}")
++target_link_libraries(universe_crop agnocast_buffer::agnocast_buffer)
+ target_link_libraries(universe_crop agnocast_transport::agnocast_transport)
+ target_include_directories(universe_crop PRIVATE "${crop_src}/include" "${CMAKE_CURRENT_SOURCE_DIR}")
+ target_include_directories(universe_crop PRIVATE "${pre}/include"
+diff --git a/fixture/universe_sync_benchmark/CMakeLists.txt b/fixture/universe_sync_benchmark/CMakeLists.txt
+index d4492eb..f5c223c 100644
+--- a/fixture/universe_sync_benchmark/CMakeLists.txt
++++ b/fixture/universe_sync_benchmark/CMakeLists.txt
+@@ -21,6 +21,8 @@ add_library(universe_sync SHARED
+   "${sync}/concatenation_diagnostics.cpp" "${pre}/src/utility/memory.cpp")
+ if(AUTOWARE_ENABLE_AGNOCAST_HOST_VIEW)
+ 
++  find_package(agnocast_buffer REQUIRED)
++  target_link_libraries(universe_sync agnocast_buffer::agnocast_buffer)
+   target_include_directories(universe_sync BEFORE PRIVATE "${input_sources}")
+   target_include_directories(universe_sync PRIVATE "${sync}" "${CMAKE_CURRENT_SOURCE_DIR}" ${rmw_agnocast_INCLUDE_DIRS})
+   target_compile_features(universe_sync PRIVATE cxx_std_20)
+diff --git a/sensing/autoware_pointcloud_preprocessor/include/autoware/pointcloud_preprocessor/cloud_bytes.hpp b/sensing/autoware_pointcloud_preprocessor/include/autoware/pointcloud_preprocessor/cloud_bytes.hpp
+new file mode 100644
+index 0000000..2a2786c
+--- /dev/null
++++ b/sensing/autoware_pointcloud_preprocessor/include/autoware/pointcloud_preprocessor/cloud_bytes.hpp
+@@ -0,0 +1,22 @@
++#pragma once
++
++#include <agnocast_buffer/agnocast_buffer.hpp>
++
++namespace autoware::pointcloud_preprocessor
++{
++/// Keep the input cloud alive while reading. A shared view pins its frame.
++class CloudBytes
++{
++  using Bytes = std::vector<uint8_t>;
++  std::shared_ptr<const Bytes> owner_;
++  const Bytes & bytes_;
++
++public:
++  explicit CloudBytes(const rosidl::Buffer<uint8_t> & data)
++  : owner_(agnocast_buffer::try_share(data)),
++    bytes_(owner_ ? *owner_ : static_cast<const Bytes &>(data)) {}
++
++  const Bytes & get() const & { return bytes_; }
++  const Bytes & get() const && = delete;
++};
++}  // namespace autoware::pointcloud_preprocessor
+diff --git a/sensing/autoware_pointcloud_preprocessor/include/autoware/pointcloud_preprocessor/cloud_subscription.hpp b/sensing/autoware_pointcloud_preprocessor/include/autoware/pointcloud_preprocessor/cloud_subscription.hpp
+new file mode 100644
+index 0000000..59ac027
+--- /dev/null
++++ b/sensing/autoware_pointcloud_preprocessor/include/autoware/pointcloud_preprocessor/cloud_subscription.hpp
+@@ -0,0 +1,22 @@
++#pragma once
++
++#include <agnocast_buffer/agnocast_buffer.hpp>
++#include <rclcpp/subscription_options.hpp>
++#include <rmw/rmw.h>
++
++#include <string_view>
++
++namespace autoware::pointcloud_preprocessor::detail
++{
++// Some RMWs reject unknown backends at subscription creation. Request the
++// read-only view only from the implementation that provides it.
++inline rclcpp::SubscriptionOptions cloud_subscription_options()
++{
++  rclcpp::SubscriptionOptions options;
++  const char * id = rmw_get_implementation_identifier();
++  if (id && std::string_view(id) == "rmw_agnocast") {
++    options.acceptable_buffer_backends = agnocast_buffer::backend;
++  }
++  return options;
++}
++}  // namespace autoware::pointcloud_preprocessor::detail
+diff --git a/sensing/autoware_pointcloud_preprocessor/src/concatenate_data/combine_cloud_handler.cpp b/sensing/autoware_pointcloud_preprocessor/src/concatenate_data/combine_cloud_handler.cpp
+index a14c1e2..2336a76 100644
+--- a/sensing/autoware_pointcloud_preprocessor/src/concatenate_data/combine_cloud_handler.cpp
++++ b/sensing/autoware_pointcloud_preprocessor/src/concatenate_data/combine_cloud_handler.cpp
+@@ -16,6 +16,7 @@
+ 
+ #include "autoware/pointcloud_preprocessor/concatenate_data/concatenation_info_manager.hpp"
+ #include "time_utils.hpp"
++#include "autoware/pointcloud_preprocessor/cloud_bytes.hpp"
+ #include <autoware/pointcloud_preprocessor/utility/memory.hpp>
+ 
+ #include <bit>
+@@ -52,7 +53,8 @@ bool can_append(const Cloud & cloud)
+ // Append only the canonical point prefix, skipping padding between points and rows.
+ void append_rows(const Cloud & input, Cloud & output)
+ {
+-  const std::vector<uint8_t> & bytes = input.data;
++  const CloudBytes payload(input.data);
++  const auto & bytes = payload.get();
+   const size_t row_bytes = size_t(input.width) * sizeof(PointXYZIRC);
+   if (uint64_t(input.width) * input.point_step > input.row_step ||
+       uint64_t(input.row_step) * input.height != bytes.size()) {
+@@ -106,7 +108,10 @@ void CombineCloudHandler<sensor_msgs::msg::PointCloud2>::convert_to_xyzirc_cloud
+     xyzirc_cloud->row_step = xyzirc_cloud->data.size();
+     return;
+   }
+-  const auto & readable = input_cloud;
++  // General ROS iterators need CPU storage. Clone only a noncanonical
++  // shared input and initialize the destination modifier exactly once.
++  const auto readable = agnocast_buffer::try_share(input_cloud->data)
++    ? std::make_shared<const Cloud>(*input_cloud) : input_cloud;
+   output_modifier.reserve(readable->width);
+ 
+   bool has_valid_intensity =
+diff --git a/sensing/autoware_pointcloud_preprocessor/src/concatenate_data/concatenate_and_time_sync_node.cpp b/sensing/autoware_pointcloud_preprocessor/src/concatenate_data/concatenate_and_time_sync_node.cpp
+index ce19b24..ecd2aa0 100644
+--- a/sensing/autoware_pointcloud_preprocessor/src/concatenate_data/concatenate_and_time_sync_node.cpp
++++ b/sensing/autoware_pointcloud_preprocessor/src/concatenate_data/concatenate_and_time_sync_node.cpp
+@@ -13,6 +13,7 @@
+ // limitations under the License.
+ 
+ #include "autoware/pointcloud_preprocessor/concatenate_data/concatenate_and_time_sync_node.hpp"
++#include "autoware/pointcloud_preprocessor/cloud_subscription.hpp"
+ 
+ #include "autoware/pointcloud_preprocessor/concatenate_data/cloud_collector.hpp"
+ #include "autoware/pointcloud_preprocessor/utility/memory.hpp"
+@@ -57,7 +58,7 @@ void PointCloudConcatenateDataSynchronizerComponentTemplated<
+       this->cloud_callback(msg, topic);
+     };
+ 
+-    rclcpp::SubscriptionOptions options;
++    const auto options = detail::cloud_subscription_options();
+     auto pointcloud_sub = this->create_subscription<sensor_msgs::msg::PointCloud2>(
+       topic, rclcpp::SensorDataQoS().keep_last(params_.maximum_queue_size), callback, options);
+     pointcloud_subs_.push_back(pointcloud_sub);
+diff --git a/sensing/autoware_pointcloud_preprocessor/src/crop_box_filter/crop_box_filter_node.cpp b/sensing/autoware_pointcloud_preprocessor/src/crop_box_filter/crop_box_filter_node.cpp
+index 635e548..7dd945a 100644
+--- a/sensing/autoware_pointcloud_preprocessor/src/crop_box_filter/crop_box_filter_node.cpp
++++ b/sensing/autoware_pointcloud_preprocessor/src/crop_box_filter/crop_box_filter_node.cpp
+@@ -59,6 +59,7 @@
+ 
+ #include <algorithm>
+ 
++#include "autoware/pointcloud_preprocessor/cloud_bytes.hpp"
+ #include <memory>
+ #include <string>
+ #include <utility>
+@@ -142,7 +143,8 @@ void CropBoxFilterComponent::faster_filter(
+   int y_offset = input->fields[pcl::getFieldIndex(*input, "y")].offset;
+   int z_offset = input->fields[pcl::getFieldIndex(*input, "z")].offset;
+ 
+-  const std::vector<uint8_t> & input_data = input->data;
++  const CloudBytes input_bytes(input->data);
++  const auto & input_data = input_bytes.get();
+   output.data.reserve(input_data.size());
+   output.data.resize(input_data.size());
+   size_t output_size = 0;
+diff --git a/sensing/autoware_pointcloud_preprocessor/src/filter.cpp b/sensing/autoware_pointcloud_preprocessor/src/filter.cpp
+index a29f44a..f99b84a 100644
+--- a/sensing/autoware_pointcloud_preprocessor/src/filter.cpp
++++ b/sensing/autoware_pointcloud_preprocessor/src/filter.cpp
+@@ -50,6 +50,7 @@
+  */
+ 
+ #include "autoware/pointcloud_preprocessor/filter.hpp"
++#include "autoware/pointcloud_preprocessor/cloud_subscription.hpp"
+ #include <optional>
+ 
+ #include "autoware/pointcloud_preprocessor/utility/memory.hpp"
+@@ -192,6 +193,7 @@ void autoware::pointcloud_preprocessor::FilterBase<NodeT>::subscribe(
+       sub_input_ = this->template create_subscription<PointCloud2>("input", qos, cb);
+     } else {
+       rclcpp::SubscriptionOptions options;
++      if (direct_crop_output_) options = detail::cloud_subscription_options();
+       sub_input_ = this->template create_subscription<PointCloud2>("input", qos, cb, options);
+     }
+   }

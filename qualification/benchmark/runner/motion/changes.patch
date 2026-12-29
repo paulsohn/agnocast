@@ -1,0 +1,150 @@
+--- a/bench/measure.py
++++ b/bench/measure.py
+@@ -17,4 +17,10 @@
+     for path in Path('/proc').glob('[0-9]*/maps'):
+         try:
++            if any(p.endswith("/libuniverse_crop.so") for p in seen.get(path.parent.name, [])):
++                for line in (path.parent / "status").read_text().splitlines():
++                    if line.startswith(("VmHWM:", "RssShmem:", "RssAnon:")):
++                        name, n, _ = line.split()
++                        key = "crop_" + name[:-1]
++                        peak[key] = max(peak.get(key, 0), int(n))
+             if any(p.endswith("/libuniverse_sync.so") for p in seen.get(path.parent.name, [])):
+                 for line in (path.parent / "status").read_text().splitlines():
+--- a/bench/work
++++ b/bench/work
+@@ -3,5 +3,4 @@
+ source /opt/ros/lyrical/setup.bash
+ source install/local_setup.bash
+-if [[ "$1" != p5 && "$1" != native ]];then test ! -e /dev/agnocast;fi
+ export AGNOCAST_HOOK=/ws/install/agnocastlib/lib/libagnocast_heaphook.so
+ export BENCH_HEAPHOOK=$AGNOCAST_HOOK AGNOCAST_NO_DISCOVERY_AGENT=1 AGNOCAST_BRIDGE_MODE=OFF
+@@ -52,5 +51,4 @@
+  road) source /bench/road;;
+  crop)
+-  export ROS_DISABLE_LOANED_MESSAGES=0
+   args=()
+   if [[ $stack != native ]];then args+=(--standalone-cie /ws/install/universe_crop_benchmark/lib/universe_crop_benchmark/crop_standalone_cie);fi
+--- a/container
++++ b/container
+@@ -16,8 +16,8 @@
+ chmod g+w "$3"
+ uid=65534
+-options+=(-e SOURCE_LOAN=1 -e APP_CASE=C -e STARTUP -e APP_IPC -e P6_EVENTS -e NO_LOAN -e CONVERT -e CPU_ONLY)
+-if [[ $arm == p5 || $arm == native ]];then options+=(--device /dev/agnocast --group-add "$(stat -c %g /dev/agnocast)");fi
++options+=(-e CLEAN_APP -e STARTUP -e SOURCE_LOAN -e SOURCE_DISABLE -e CROP_LOAN -e P6_REQUIRE=1 -e AGNOCAST_RMW_POLL_TOPIC -e P6_POLICY -e P6_LOCATION -e P6_IDLE -e P6_MATCH -e P6_EVENTS -e P6_PLAN -e PHASE -e PHASE_CPU -e APP_CASE -e APP_MOTION -e APP_IPC -e USE_HINT)
++if [[ $arm == p5 ]];then options+=(-e SYNC_FILL_LOAN=1);fi
+ docker run --name p6-local-graph --rm --network none --memory 4g --memory-swap 4g --shm-size 1g --ulimit memlock=536870912:536870912 "${options[@]}" \
+- --user "$uid:$(id -g)" \
++ --user "$uid:$(id -g)" --device /dev/agnocast --group-add "$(stat -c %g /dev/agnocast)" \
+  -v "$root/usr:/usr:ro" -v "$root/etc/alternatives:/etc/alternatives:ro" -v "$root/etc/ld.so.cache:/etc/ld.so.cache:ro" -v "$root/opt/ros/lyrical:/opt/ros/lyrical:ro" \
+  -v "$PWD/$prefix/ws/install:/ws/install:ro" -v "$PWD/bench:/bench:ro" -v "$(cat road-prefix):/road:ro" -v "$PWD/scripts:/road/standalone/road:ro" -v "$PWD/$prefix/ws/install/road_edge:/edge:ro" -v "$PWD/$3:/logs" \
+--- a/graph.py
++++ b/graph.py
+@@ -75,4 +75,34 @@
+         log = (folder/'road/graph.log').read_text()
+         require('/ws/install/universe_crop_benchmark/lib/libuniverse_crop.so' in libs, names)
++        if not os.getenv("CLEAN_APP"):
++            if arm not in ('native', 'coupled'):
++                crop = re.findall(r'crop_input views=(\d+) copies=(\d+)', log)
++                n = 3 * (152 if os.environ["STARTUP"]=="traffic" else 120)
++                actual = tuple(sum(int(row[i]) for row in crop) for i in range(2))
++                require(actual == ((n, 0) if arm == 'p5' else (0, n)), f'crop input {actual}')
++            counts = re.findall(r'sync_input views=(\d+) copies=(\d+)', log)
++            expected = 3*(152 if os.environ["STARTUP"]=="traffic" else 120)
++            if frames == 6 and folder.parent.parent.name.endswith("-direct"):
++                require("native_input owners=60 released=60" in log, "lost native inputs")
++                expected *= 3
++            if arm=='legacy':
++                require(not counts, 'historical converter changed')
++            else:
++                shared = arm in ('p5', 'cpu', 'coupled', 'native') and not os.getenv('APP_IPC')
++                actual = tuple(sum(int(row[i]) for row in counts) for i in range(2))
++                want = (expected,0) if shared else (0,expected)
++                require(actual == want, f'wrong synchronizer storage {actual}, expected {want}')
++                if frames==6 and shared:
++                    loans = re.findall(r'sync_view_audit loans=(\d+) released=(\d+)', log)
++                    require(sum(int(n) for n,_ in loans)==expected, 'missing shared owner audit')
++    if arm=='p5' and case.startswith(('crop','sync')):
++        logs=folder.with_suffix('.log').read_text()
++        view=os.getenv('P6_VIEWS')=='1'
++        for label in (['crop','sync'] if case.startswith('sync') else ['crop']):
++            entries=re.findall(label+r'_input views=(\d+) copies=(\d+)',logs)
++            n=120 if 'branched' in case else 60
++            if label=="crop" and case in ("sync-fast","sync-regions"): n+=48
++            counts=tuple(sum(int(v[i]) for v in entries) for i in range(2))
++            require(counts==((n,0) if view else (0,n)),(label,counts))
+     result = {}
+     def add(key, ns):
+@@ -115,5 +145,5 @@
+             add(name,[received[t][idx]-source[t][1] for t in source])
+         sent = {t:s[0] for t,s in source.items()}
+-        require(len(sent) == len(road['frames']) == ((152 if os.getenv("STARTUP")=="traffic" else 120) if frames == 60 else 20), folder)
++        require(len(sent) == len(road['frames']) == (152 if os.environ["STARTUP"]=="traffic" else 120), folder)
+         for stage,column in [('cloud',0),('cluster',3),('tracker',5)]:
+             add(stage, [row[column]-sent[t] for t,row in road['frames'].items()])
+--- a/scripts/drive.py
++++ b/scripts/drive.py
+@@ -35,6 +35,8 @@
+ 
+ 
++policy=os.environ.pop("P6_POLICY")
+ def start(name, *args):
+     env = os.environ.copy()
++    if name == "graph": env["P6_CHILD_POLICIES"]=policy
+     if mode == "zenoh-hook" and name in ("source", "cluster"):
+         env.update(LD_PRELOAD="/ws/install/agnocastlib/lib/libagnocast_heaphook.so",
+@@ -49,10 +51,11 @@
+     if os.getenv("ROAD_LOAN_AUDIT") and name in ("source", "cluster"):
+         env["LD_PRELOAD"] = "/ws/build/road/loan-count.so:" + env["LD_PRELOAD"]
+-    if name == "road_lidar" and mode != "native": env["ROS_DISABLE_LOANED_MESSAGES"] = os.getenv("NO_LOAN","0")
++    if name == "road_lidar" and not os.getenv("SOURCE_DISABLE"):
++        env["ROS_DISABLE_LOANED_MESSAGES"] = "0"
+     if name in ("road_lidar", "road_handoff"):
+         if mode == "native":
+             env.update(ENABLE_AGNOCAST="1",
+                        LD_PRELOAD="/ws/install/agnocastlib/lib/libagnocast_heaphook.so")
+-        elif mode == "paired" and os.getenv("BENCH_WIRE") != "cdr" and not os.getenv("CPU_ONLY"):
++        elif mode == "paired" and os.getenv("BENCH_WIRE") != "cdr":
+             env.update(AGNOCAST_RMW_HOST_VIEW="1")
+     with (out/(name+".log")).open("w") as log:
+@@ -193,5 +196,5 @@
+     if edge:
+         for name in ("road_lidar", "road_handoff"):
+-            start(name, "/edge/bin/source" if name == "road_lidar" else "/edge/bin/edge", name, out)
++            start(name, "/edge/bin/source" if name == "road_lidar" else "/edge/bin/compare" if name == "road_handoff" and os.getenv("P6_MATCH") else "/edge/bin/edge", name, out)
+     start("source", sys.executable, here/"source.py", out, count)
+     spin_until(lambda: (out/"ready").exists() and all(p.get_subscription_count() for p in pubs)
+@@ -242,10 +245,23 @@
+             res[role] = [int(stat[i-3]) for i in (10,12,14,15)]
+         return res
++    def placement(set_mask):
++        assert len(nodes)==2
++        for role,pid in nodes+[("reader",procs["road_handoff"].pid)]:
++            assert role in ("component_container","sync_standalone_cie","native_crop_container","concatenate_and_time_sync_node","reader")
++            begin=12 if role=="reader" else 4 if role in ("sync_standalone_cie","concatenate_and_time_sync_node") else (0 if os.environ['P6_LOCATION']=='local' else 8)
++            mask=set(range(begin,begin+4))
++            tids=list(Path(f"/proc/{pid}/task").iterdir())
++            assert tids
++            for t in tids:
++                if set_mask: os.sched_setaffinity(int(t.name),mask)
++                assert os.sched_getaffinity(int(t.name))==mask
++            print("mask",role,begin,len(tids))
++    placement(True)
+     before = snapshot()
+     cluster_start = cluster_cpu()
+     initial = cpu()
+-    if os.getenv("STARTUP") == "idle":
+-        until=time.monotonic()+5
+-        spin_until(lambda: time.monotonic() >= until, 7)
++    print("startup", os.environ["STARTUP"], flush=True)
++    until = time.monotonic()+5
++    if os.environ["STARTUP"] == "idle": spin_until(lambda: time.monotonic() >= until, 7)
+     def read_bytes():
+         lines = Path(f"/proc/{procs['road_lidar'].pid}/io").read_text().splitlines()
+@@ -257,4 +273,5 @@
+     spin_until(lambda: procs["source"].poll() == 0, 45)
+     used = cpu()-initial
++    placement(False)
+     for name, vals in snapshot().items():
+         print('node_stats',name,*(x-y for x,y in zip(vals,before[name])))

@@ -1,0 +1,173 @@
+--- a/autoware/pointcloud_preprocessor/concatenate_data/combine_cloud_handler_base.hpp
++++ b/autoware/pointcloud_preprocessor/concatenate_data/combine_cloud_handler_base.hpp
+@@ -26,6 +26,8 @@
+ #include <geometry_msgs/msg/twist_with_covariance_stamped.hpp>
+ #include <nav_msgs/msg/odometry.hpp>
+ 
++#include <rclcpp/loaned_message.hpp>
++#include <functional>
+ #include <deque>
+ #include <memory>
+ #include <optional>
+@@ -55,6 +57,13 @@
+ struct ConcatenatedCloudResult
+ {
+   typename PointCloudMsgT::UniquePtr concatenate_cloud_ptr{nullptr};
++  std::optional<rclcpp::LoanedMessage<PointCloudMsgT>> output_loan;
++
++  // The collector owns the output until publication or a late-frame drop.
++  PointCloudMsgT * output()
++  {
++    return output_loan ? &output_loan->get() : concatenate_cloud_ptr.get();
++  }
+   autoware_sensing_msgs::msg::ConcatenatedPointCloudInfo::UniquePtr concatenation_info_ptr;
+   std::optional<std::unordered_map<std::string, typename PointCloudMsgT::UniquePtr>>
+     topic_to_transformed_cloud_map;
+--- a/autoware/pointcloud_preprocessor/concatenate_data/combine_cloud_handler.hpp
++++ b/autoware/pointcloud_preprocessor/concatenate_data/combine_cloud_handler.hpp
+@@ -52,6 +52,8 @@
+   }
+ 
+   ~CombineCloudHandler() override = default;
++
++  std::function<rclcpp::LoanedMessage<sensor_msgs::msg::PointCloud2>()> borrow_output;
+ 
+   ConcatenatedCloudResult<sensor_msgs::msg::PointCloud2> combine_pointclouds(
+     std::unordered_map<std::string, sensor_msgs::msg::PointCloud2::ConstSharedPtr> &
+--- a/combine_cloud_handler.cpp
++++ b/combine_cloud_handler.cpp
+@@ -180,7 +180,11 @@
+     topic_to_cloud_map,
+   ConcatenatedCloudResult<sensor_msgs::msg::PointCloud2> & result)
+ {
+-  result.concatenate_cloud_ptr = std::make_unique<sensor_msgs::msg::PointCloud2>();
++  if (borrow_output) {
++    result.output_loan.emplace(borrow_output());
++  } else {
++    result.concatenate_cloud_ptr = std::make_unique<sensor_msgs::msg::PointCloud2>();
++  }
+   result.concatenation_info_ptr =
+     std::make_unique<autoware_sensing_msgs::msg::ConcatenatedPointCloudInfo>(
+       concatenation_info_manager_.reset_and_get_base_info());
+@@ -191,12 +195,12 @@
+     // front. This also keeps the output XYZIRC-compatible when every input cloud is empty and
+     // nothing is ever appended.
+     PointCloud2Modifier<PointXYZIRC, autoware::point_types::PointXYZIRCGenerator>
+-      concatenate_cloud_modifier{*result.concatenate_cloud_ptr, output_frame_};
++      concatenate_cloud_modifier{*result.output(), output_frame_};
+   }
+ 
+   // An empty cloud is trivially dense; process_input_cloud() folds in each appended cloud's
+   // density.
+-  result.concatenate_cloud_ptr->is_dense = true;
++  result.output()->is_dense = true;
+ 
+   // Reserve space based on the total size of the pointcloud data to speed up the concatenation
+   // process
+@@ -210,9 +214,12 @@
+       SharedPayloadAllocation() { agnocast::increment_borrowed_publisher_num(); }
+       ~SharedPayloadAllocation() { agnocast::decrement_borrowed_publisher_num(); }
+     } allocation;
+-    result.concatenate_cloud_ptr->data.reserve(total_data_size);
++    result.output()->data.reserve(total_data_size);
+   } else {
+-    result.concatenate_cloud_ptr->data.reserve(total_data_size);
++    if (std::getenv("USE_HINT") && (agnocast_buffer::try_reserve(result.output()->data, total_data_size) == bool(std::getenv("EXPECT_DECLINE")))) {
++      throw std::runtime_error("benchmark unexpected reservation status");
++    }
++    result.output()->data.reserve(total_data_size);
+   }
+   sync_output_profile::reserve_ns = sync_output_profile::now() - start;
+   sync_output_profile::append_ns = 0;
+@@ -300,11 +304,11 @@
+     xyzirc_cloud->width *
+       xyzirc_cloud->height >
+     0) {
+-    append_pointcloud(*xyzirc_cloud, *result.concatenate_cloud_ptr);
++    append_pointcloud(*xyzirc_cloud, *result.output());
+     // Fold this source cloud's density into the running output density (uses the original cloud's
+     // is_dense, which the XYZIRC conversion does not carry over).
+-    result.concatenate_cloud_ptr->is_dense =
+-      result.concatenate_cloud_ptr->is_dense && cloud->is_dense;
++    result.output()->is_dense =
++      result.output()->is_dense && cloud->is_dense;
+   }
+ 
+   // update concatenation info
+@@ -358,10 +362,10 @@
+       topic, cloud, pc_stamps, oldest_stamp, transform_memo, concatenate_cloud_result);
+   }
+ 
+-  finalize_concatenated_cloud(oldest_stamp, *concatenate_cloud_result.concatenate_cloud_ptr);
++  finalize_concatenated_cloud(oldest_stamp, *concatenate_cloud_result.output());
+ 
+   concatenation_info_manager_.set_result(
+-    *concatenate_cloud_result.concatenate_cloud_ptr,
++    *concatenate_cloud_result.output(),
+     *concatenate_cloud_result.concatenation_info_ptr);
+ 
+   return concatenate_cloud_result;
+--- a/autoware/pointcloud_preprocessor/concatenate_data/concatenate_and_time_sync_node.ipp
++++ b/autoware/pointcloud_preprocessor/concatenate_data/concatenate_and_time_sync_node.ipp
+@@ -117,6 +117,16 @@
+   managed_tf_buffer_ = std::make_unique<managed_transform_buffer::ManagedTransformBuffer>();
+ 
+   initialize_pub_sub();
++  if (std::getenv("SYNC_FILL_LOAN")) {
++    auto publisher = concatenated_cloud_publisher_;
++    if ((publisher->can_loan_messages() == bool(std::getenv("EXPECT_DECLINE"))) || std::getenv("SYNC_SHARED_OUTPUT") ||
++        std::getenv("SYNC_LOAN_OUTPUT")) {
++      throw std::runtime_error("expected an exclusive direct output loan configuration");
++    }
++    combine_cloud_handler_->borrow_output = [publisher]() {
++      return publisher->borrow_loaned_message();
++    };
++  }
+ }
+ 
+ template <typename MsgTraits>
+@@ -291,7 +301,7 @@
+   bool is_concatenated_cloud_empty = false;
+ 
+   // should never come to this state.
+-  if (concatenated_cloud_result.concatenate_cloud_ptr == nullptr) {
++  if (concatenated_cloud_result.output() == nullptr) {
+     RCLCPP_ERROR(this->get_logger(), "Concatenated cloud is a nullptr.");
+     return;
+   }
+@@ -328,15 +338,15 @@
+   }
+ 
+   if (
+-    concatenated_cloud_result.concatenate_cloud_ptr->width *
+-      concatenated_cloud_result.concatenate_cloud_ptr->height ==
++    concatenated_cloud_result.output()->width *
++      concatenated_cloud_result.output()->height ==
+     0) {
+     RCLCPP_ERROR(this->get_logger(), "Concatenated cloud is an empty pointcloud.");
+     is_concatenated_cloud_empty = true;
+   }
+ 
+   current_concatenate_cloud_timestamp_ =
+-    rclcpp::Time(concatenated_cloud_result.concatenate_cloud_ptr->header.stamp).seconds();
++    rclcpp::Time(concatenated_cloud_result.output()->header.stamp).seconds();
+ 
+   if (
+     current_concatenate_cloud_timestamp_ < latest_concatenate_cloud_timestamp_ &&
+@@ -356,11 +366,13 @@
+ 
+   if (publish_pointcloud) {
+     latest_concatenate_cloud_timestamp_ = current_concatenate_cloud_timestamp_;
+-    const auto trace_stamp = lidar_trace::enabled() ? rclcpp::Time(concatenated_cloud_result.concatenate_cloud_ptr->header.stamp).nanoseconds() : 0;
++    const auto trace_stamp = lidar_trace::enabled() ? rclcpp::Time(concatenated_cloud_result.output()->header.stamp).nanoseconds() : 0;
+     if (trace_stamp) lidar_trace::mark("out_start", trace_stamp);
+     const auto start = sync_output_profile::now();
+-    const auto payload_size = concatenated_cloud_result.concatenate_cloud_ptr->row_step;
+-    if (std::getenv("SYNC_LOAN_OUTPUT")) {
++    const auto payload_size = concatenated_cloud_result.output()->row_step;
++    if (concatenated_cloud_result.output_loan) {
++      concatenated_cloud_publisher_->publish(std::move(*concatenated_cloud_result.output_loan));
++    } else if (std::getenv("SYNC_LOAN_OUTPUT")) {
+       if (!concatenated_cloud_publisher_->can_loan_messages()) {
+         throw std::runtime_error("expected a native output publisher loan");
+       }

@@ -1,0 +1,56 @@
+--- a/filter.cpp
++++ b/filter.cpp
+@@ -50,6 +50,7 @@
+  */
+
+ #include "bench_near_stall.hpp"
++#include <agnocast_buffer/agnocast_buffer.hpp>
+ #include "autoware/pointcloud_preprocessor/filter.hpp"
+
+ #include "autoware/pointcloud_preprocessor/utility/memory.hpp"
+@@ -210,8 +211,12 @@
+         };
+       }
+     }
++    rclcpp::SubscriptionOptions options;
++    if (std::getenv("CROP_VIEW")) {
++      options.acceptable_buffer_backends = agnocast_buffer::backend;
++    }
+     sub_input_ = this->template create_subscription<PointCloud2>(
+-      "input", rclcpp::SensorDataQoS().keep_last(depth), cb);
++      "input", rclcpp::SensorDataQoS().keep_last(depth), cb, options);
+   }
+ }
+
+--- a/crop.cpp
++++ b/crop.cpp
+@@ -59,6 +59,7 @@
+
+ #include <algorithm>
+ #include "bench_near_stall.hpp"
++#include <agnocast_buffer/agnocast_buffer.hpp>
+ #include <memory>
+ #include <string>
+ #include <utility>
+@@ -144,7 +145,20 @@
+   int y_offset = input->fields[pcl::getFieldIndex(*input, "y")].offset;
+   int z_offset = input->fields[pcl::getFieldIndex(*input, "z")].offset;
+
+-  const std::vector<uint8_t> & input_data = input->data;
++  // Pin the original payload for the whole crop, including the last accepted point.
++  const auto owner = agnocast_buffer::try_share(input->data);
++  if (static_cast<bool>(owner) != (std::getenv("CROP_VIEW") != nullptr)) {
++    throw std::runtime_error("unexpected crop input storage");
++  }
++  struct Inputs {
++    size_t shared{}, cpu{};
++    ~Inputs() { std::fprintf(stderr, "crop_input views=%zu copies=%zu\n", shared, cpu); }
++  };
++  static thread_local Inputs inputs;
++  if (owner) ++inputs.shared;
++  else ++inputs.cpu;
++  const auto & input_data =
++    owner ? *owner : static_cast<const std::vector<uint8_t> &>(input->data);
+   output.data.resize(input_data.size());
+   size_t output_size = 0;
+

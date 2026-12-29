@@ -1,0 +1,26 @@
+set -eo pipefail
+root=$(cat rootfs)
+arm=$1
+options=()
+if [[ $arm == zenoh_shm ]];then
+  options+=(-e 'ZENOH_CONFIG_OVERRIDE=transport/shared_memory/enabled=true;transport/shared_memory/transport_optimization/pool_size=16777216')
+  arm=zenoh
+fi
+prefix=$arm
+stack=$arm
+if [[ $arm == cpu || $arm == legacy ]];then stack=p5;fi
+case $arm in zenoh|cyclone|cpu) prefix=p5;; native|coupled|p5|legacy);; *) exit 1;; esac
+test "$(cat /sys/module/agnocast/refcnt)" = 0
+test "$(cat /sys/module/agnocast/srcversion)" = EC5AE9753A89A370697274E
+mkdir "$3"
+chmod g+w "$3"
+uid=65534
+options+=(-e SOURCE_LOAN=1 -e APP_CASE=C -e STARTUP -e APP_IPC -e P6_EVENTS -e NO_LOAN -e CONVERT -e CPU_ONLY)
+if [[ $arm == p5 || $arm == native ]];then options+=(--device /dev/agnocast --group-add "$(stat -c %g /dev/agnocast)");fi
+docker run --name p6-local-graph --rm --network none --memory 4g --memory-swap 4g --shm-size 1g --ulimit memlock=536870912:536870912 "${options[@]}" \
+ --user "$uid:$(id -g)" \
+ -v "$root/usr:/usr:ro" -v "$root/etc/alternatives:/etc/alternatives:ro" -v "$root/etc/ld.so.cache:/etc/ld.so.cache:ro" -v "$root/opt/ros/lyrical:/opt/ros/lyrical:ro" \
+ -v "$PWD/$prefix/ws/install:/ws/install:ro" -v "$PWD/bench:/bench:ro" -v "$(cat road-prefix):/road:ro" -v "$PWD/scripts:/road/standalone/road:ro" -v "$PWD/$prefix/ws/install/road_edge:/edge:ro" -v "$PWD/$3:/logs" \
+ -e P6_CACHE -e P6_VIEWS -e SYNC_AUDIT -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 -e OPENBLAS_NUM_THREADS=1 -e ROS_DOMAIN_ID=173 \
+ -e RMW_IMPLEMENTATION=rmw_cyclonedds_cpp -w /ws -e BENCH_ARM=$arm --entrypoint python3 "$(cat image)" /bench/measure.py "$stack" "$2" "$4"
+test "$(cat /sys/module/agnocast/refcnt)" = 0

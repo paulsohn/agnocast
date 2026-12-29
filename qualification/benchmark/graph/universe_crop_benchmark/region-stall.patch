@@ -1,0 +1,63 @@
+--- a/crop.cpp
++++ b/crop.cpp
+@@ -58,6 +58,7 @@
+ #include <sensor_msgs/point_cloud2_iterator.hpp>
+
+ #include <algorithm>
++#include "bench_near_stall.hpp"
+ #include <memory>
+ #include <string>
+ #include <utility>
+@@ -131,6 +132,8 @@
+ {
+   std::scoped_lock lock(mutex_);
+   stop_watch_ptr_->toc("processing_time", true);
++  if (!std::getenv("BENCH_NEAR_POLICY") && !std::getenv("BENCH_COMPETITOR")) crop_benchmark::stall(*this);
++
+
+   if (indices) {
+     RCLCPP_WARN_THROTTLE(
+--- a/filter.cpp
++++ b/filter.cpp
+@@ -49,6 +49,7 @@
+  *
+  */
+
++#include "bench_near_stall.hpp"
+ #include "autoware/pointcloud_preprocessor/filter.hpp"
+
+ #include "autoware/pointcloud_preprocessor/utility/memory.hpp"
+@@ -184,7 +185,32 @@
+     // CAN'T use auto-type here.
+     std::function<void(const PointCloud2ConstPtr)> cb =
+       std::bind(callback, this, std::placeholders::_1, PointIndicesConstPtr());
++    auto depth = max_queue_size_;
++    if (const char * value = std::getenv("BENCH_NEAR_DEPTH"); value && std::getenv("BENCH_STALL_THIS_CROP")) {
++      const std::string requested(value);
++      if (requested != "5" && requested != "8" && requested != "16") {
++        throw std::invalid_argument("unsupported benchmark reader depth");
++      }
++      depth = std::stoul(requested);
++      RCLCPP_INFO(this->get_logger(), "near_reader_depth=%zu near_writer_depth=%zu", depth, max_queue_size_);
++      if (std::getenv("BENCH_COMPETITOR")) {
++        crop_benchmark::add_competitor(*this, cb);
++      } else if (const char * policy = std::getenv("BENCH_NEAR_POLICY")) {
++        const bool reject = std::string(policy) == "reject";
++        if (!reject && std::string(policy) != "keep") throw std::invalid_argument("bad near policy");
++        cb = [this, process = cb, reject](PointCloud2ConstPtr msg) {
++          const auto stamp = rclcpp::Time(msg->header.stamp).nanoseconds();
++          const auto age = this->now().nanoseconds() - stamp;
++          crop_benchmark::stall(*this);
++          if (reject && age > 100000000) {
++            std::fprintf(stderr, "near_rejected_stamp=%ld entry_age_ns=%ld\n", long(stamp), long(age));
++            return;
++          }
++          process(msg);
++        };
++      }
++    }
+     sub_input_ = this->template create_subscription<PointCloud2>(
+-      "input", rclcpp::SensorDataQoS().keep_last(max_queue_size_), cb);
++      "input", rclcpp::SensorDataQoS().keep_last(depth), cb);
+   }
+ }

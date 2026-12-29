@@ -1,0 +1,22 @@
+set -eo pipefail
+source /opt/ros/lyrical/setup.bash
+export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp CC=clang-21 CXX=clang++-21 CMAKE_BUILD_PARALLEL_LEVEL=2 MAKEFLAGS=-j2 PYTHON_CPU_COUNT=1 XML_CATALOG_FILES=/ws/build/schema/catalog.xml
+source install/local_setup.bash
+export ENABLE_AGNOCAST=1
+native=ON
+cie=OFF
+components=(src/agnocast_components)
+if [[ $ARM == p5 ]];then
+  export ENABLE_AGNOCAST=0
+  native=OFF
+  cie=ON
+  components=()
+fi
+flags=(-DCMAKE_BUILD_TYPE=Release "-DCMAKE_CXX_FLAGS=--gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/15 -Wno-error=unknown-warning-option" -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DBUILD_TESTING=OFF -DCMAKE_CXX_STANDARD=20)
+for f in ${PACKAGES:-crop sync};do
+  pkg=universe_${f}_benchmark
+  colcon build --paths "src/$pkg" --cmake-target "universe_$f" --executor sequential --cmake-args "${flags[@]}" -DSYNC_NATIVE=$native -DCROP_STANDALONE_CIE=$cie -DSYNC_STANDALONE_CIE=$cie
+  cp build/$pkg/libuniverse_$f.so install/$pkg/lib/
+  ldd install/$pkg/lib/libuniverse_$f.so |grep '/ws/install/rclcpp/lib/librclcpp.so'
+done
+colcon build --paths src/edge --executor sequential --cmake-args "${flags[@]}" -DSYNC_NATIVE=OFF

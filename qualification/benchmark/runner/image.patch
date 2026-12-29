@@ -1,0 +1,59 @@
+--- a/data
++++ b/data
+@@ -13,5 +13,5 @@
+   python3 -c 'import time; print(time.clock_gettime(time.CLOCK_BOOTTIME)-time.monotonic())' >"$dir/awake"
+   local failed=0
+-  docker run --rm --network none --memory 4g --memory-swap 4g --shm-size 1g --ulimit memlock=134217728:134217728    --user "$(id -u):$(id -g)" --device /dev/agnocast    -v "$LYRICAL_ROOT/usr:/usr:ro" -v "$LYRICAL_ROOT/etc/alternatives:/etc/alternatives:ro" -v "$LYRICAL_ROOT/etc/ld.so.cache:/etc/ld.so.cache:ro" -v "$LYRICAL_ROOT/opt/ros/lyrical:/opt/ros/lyrical:ro"    -v "$PWD/$which/ws/install:/ws/install:ro" -v "$PWD/probe:/probe:ro" -v "$PWD/$out/0-$arm:/baseline:ro" -v "$HOOK:/libagnocast_heaphook.so:ro" -v "$dir:/logs"    -w /ws -e HOME=/tmp -e OPENBLAS_NUM_THREADS=1 -e ROS_DOMAIN_ID=173 -e RMW_IMPLEMENTATION=rmw_cyclonedds_cpp    --entrypoint bash "$image" /probe/inside "${arm#old}" "$mode" >"$dir/output" 2>&1 || { tail -12 "$dir/output"; return 1; }
++  docker run --rm --network none --memory 4g --memory-swap 4g --shm-size 1g --ulimit memlock=134217728:134217728    --user "$(id -u):$(id -g)" --device /dev/agnocast    -v "$LYRICAL_ROOT/usr:/usr:ro" -v "$LYRICAL_ROOT/etc/alternatives:/etc/alternatives:ro" -v "$LYRICAL_ROOT/etc/ld.so.cache:/etc/ld.so.cache:ro" -v "$LYRICAL_ROOT/opt/ros/lyrical:/opt/ros/lyrical:ro"    -v "$PWD/$which/ws/install:/ws/install:ro" -v "$PWD/probe:/probe:ro" -v "$PWD/probe:/baseline:ro" -v "$HOOK:/libagnocast_heaphook.so:ro" -v "$dir:/logs"    -w /ws -e HOME=/tmp -e OPENBLAS_NUM_THREADS=1 -e ROS_DOMAIN_ID=173 -e RMW_IMPLEMENTATION=rmw_cyclonedds_cpp    --entrypoint bash "$image" /probe/inside "${arm#old}" "$mode" >"$dir/output" 2>&1 || { tail -12 "$dir/output"; return 1; }
+   python3 -c 'import time,sys;assert abs(float(open(sys.argv[1]).read())-time.clock_gettime(time.CLOCK_BOOTTIME)+time.monotonic())<0.25' "$dir/awake"
+   for retry in {1..15};do grep -qx 0 /sys/module/agnocast/refcnt && break;sleep 1;done
+--- a/probe/measure.py
++++ b/probe/measure.py
+@@ -10,4 +10,5 @@
+ 
+ label, mode = sys.argv[1:]
++order=label;label="route"
+ arm = "route" if label=="events" else label
+ if label == "zenoh_shm":
+@@ -49,9 +50,13 @@
+     if extra == "Fault":
+         child_env["ADVERSARIAL"]="1"
++    if extra in ("V","B"):
++        child_env["PAYLOAD_VIEW"]="1"
++    if extra in ("R","B"):child_env["HINT"]="1"
++    if extra=="U":child_env["ORDINARY"]="1"
+     if extra == "View":
+         child_env["PAYLOAD_VIEW"] = "1"
+     if extra == "Short":
+         child_env["SHORT_LABELS"] = "1"
+-    exe = "/ws/install/v3_payload/bin/" + ("native_" if native else "ros_") + kind
++    exe = "/ws/install/image6/bin/" + ("native_" if native else "ros_") + kind
+     with tempfile.TemporaryDirectory() as tmp, open("/logs/"+name+".log", "x") as log:
+         children = []
+@@ -145,5 +150,5 @@
+                 end = rx[0]
+                 same = int(tx[6] == rx[5])
+-                if not start <= pub <= sent <= admitted <= end or ((native or (extra=="View" and i)) and not same):
++                if not start <= pub <= sent <= admitted <= end or ((native or (extra in ("V","B") and i)) and not same):
+                     raise ValueError((name,i,tx,rx))
+                 if planning and extra != "Fault" and not external and same != (native or arm == "route"):
+@@ -154,17 +159,4 @@
+ 
+ 
+-if mode=="smoke" and arm in ("base", "route"):
+-    run("path",64,50,"Fault")
+-run("path",512,50)
+-run("path",512,10)
+-run("path",512,50,"Short")
+-for kind in ("trajectory","lane"):
+-    for size in (128,512):
+-        run(kind,size,50)
+-for rate in (10,50):
+-    run("scalar", 8, rate)
+-    run("imu", 0, rate)
+-    run("image",4194304,rate)
+-    if arm=="route":
+-        run("image",4194304,rate,"View")
+-run("image",65536,50)
++for extra in order:
++    for hz in (10,50):run("image",4194304,hz,extra)

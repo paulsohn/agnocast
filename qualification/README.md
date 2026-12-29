@@ -62,5 +62,5 @@ Preserve the console, logs and manifest on failure. The guest never loads
 a module on the host.
 
 Continue with [reliability](reliability/README.md), then
-[endurance](endurance/README.md). Review [timings](performance/README.md)
+[endurance](endurance/README.md). Review [benchmark sources](benchmark/README.md) and [timings](performance/README.md)
 separately. VM timings are unsuitable for latency comparisons.

@@ -1,0 +1,499 @@
+diff --git a/common/autoware_agnocast_wrapper/CMakeLists.txt b/common/autoware_agnocast_wrapper/CMakeLists.txt
+index 1a60661..d9ed6ee 100644
+--- a/common/autoware_agnocast_wrapper/CMakeLists.txt
++++ b/common/autoware_agnocast_wrapper/CMakeLists.txt
+@@ -15,7 +15,7 @@ find_package(glog REQUIRED)
+ find_package(ament_cmake_python REQUIRED)
+ 
+ if(DEFINED ENV{ENABLE_AGNOCAST} AND "$ENV{ENABLE_AGNOCAST}" STREQUAL "1")
+-  find_package(agnocastlib 2.4.0 REQUIRED)
++  find_package(agnocastlib 3.0.0 REQUIRED)
+ endif()
+ 
+ include_directories(
+@@ -31,28 +31,32 @@ target_include_directories(${PROJECT_NAME} PUBLIC
+   $<INSTALL_INTERFACE:include>
+ )
+ if("$ENV{ENABLE_AGNOCAST}" STREQUAL "1")
+-  ament_target_dependencies(${PROJECT_NAME}
+-    rclcpp
+-    agnocastlib
+-    autoware_utils_rclcpp
+-    message_filters
+-    diagnostic_updater
+-    geometry_msgs
+-    tf2
+-    tf2_ros
+-    glog
++  target_link_libraries(${PROJECT_NAME}
++    ${rclcpp_TARGETS}
++    ${agnocastlib_TARGETS}
++    ${autoware_utils_rclcpp_LIBRARIES}
++    ${message_filters_TARGETS}
++    ${diagnostic_updater_TARGETS}
++    ${geometry_msgs_TARGETS}
++    ${tf2_TARGETS}
++    ${tf2_ros_TARGETS}
++  )
++  target_include_directories(${PROJECT_NAME} PUBLIC
++    ${autoware_utils_rclcpp_INCLUDE_DIRS}
+   )
+   target_compile_definitions(${PROJECT_NAME} PUBLIC USE_AGNOCAST_ENABLED)
+ else()
+-  ament_target_dependencies(${PROJECT_NAME}
+-    rclcpp
+-    autoware_utils_rclcpp
+-    message_filters
+-    diagnostic_updater
+-    geometry_msgs
+-    tf2
+-    tf2_ros
+-    glog
++  target_link_libraries(${PROJECT_NAME}
++    ${rclcpp_TARGETS}
++    ${autoware_utils_rclcpp_LIBRARIES}
++    ${message_filters_TARGETS}
++    ${diagnostic_updater_TARGETS}
++    ${geometry_msgs_TARGETS}
++    ${tf2_TARGETS}
++    ${tf2_ros_TARGETS}
++  )
++  target_include_directories(${PROJECT_NAME} PUBLIC
++    ${autoware_utils_rclcpp_INCLUDE_DIRS}
+   )
+ endif()
+ 
+@@ -124,7 +128,9 @@ if(BUILD_TESTING)
+   ament_auto_add_gtest(test_${PROJECT_NAME} ${test_files})
+   target_include_directories(test_${PROJECT_NAME} PRIVATE test)
+   target_link_libraries(test_${PROJECT_NAME} ${PROJECT_NAME})
+-  ament_target_dependencies(test_${PROJECT_NAME} std_msgs)
++  target_link_libraries(test_${PROJECT_NAME}
++    ${std_msgs_TARGETS}
++  )
+ endif()
+ 
+ autoware_ament_auto_package()
+diff --git a/common/autoware_agnocast_wrapper/cmake/autoware_agnocast_wrapper_register_node.cmake b/common/autoware_agnocast_wrapper/cmake/autoware_agnocast_wrapper_register_node.cmake
+index 4615925..f5e3458 100644
+--- a/common/autoware_agnocast_wrapper/cmake/autoware_agnocast_wrapper_register_node.cmake
++++ b/common/autoware_agnocast_wrapper/cmake/autoware_agnocast_wrapper_register_node.cmake
+@@ -125,7 +125,7 @@ macro(autoware_agnocast_wrapper_register_node target)
+   if(DEFINED ENV{ENABLE_AGNOCAST} AND "$ENV{ENABLE_AGNOCAST}" STREQUAL "1")
+     # ===== Agnocast mode: create component + switchable executable =====
+ 
+-    find_package(agnocastlib 2.4.0 REQUIRED)
++    find_package(agnocastlib 3.0.0 REQUIRED)
+ 
+     # --- Map AGNOCAST_EXECUTOR to actual type, include, and add_node expression ---
+     if("${ARGS_AGNOCAST_EXECUTOR}" STREQUAL "SingleThreadedAgnocastExecutor")
+@@ -196,16 +196,20 @@ macro(autoware_agnocast_wrapper_register_node target)
+     target_link_libraries(${ARGS_EXECUTABLE}
+       ${target})
+ 
+-    ament_target_dependencies(${ARGS_EXECUTABLE}
+-      rclcpp
+-      rclcpp_components
+-      class_loader
+-      agnocastlib
+-      autoware_agnocast_wrapper)
++    target_link_libraries(${ARGS_EXECUTABLE}
++      ${rclcpp_TARGETS}
++      ${rclcpp_components_TARGETS}
++      ${class_loader_TARGETS}
++      ${agnocastlib_TARGETS}
++      ${autoware_agnocast_wrapper_LIBRARIES}
++    )
++    target_include_directories(${ARGS_EXECUTABLE} PRIVATE
++      ${autoware_agnocast_wrapper_INCLUDE_DIRS}
++    )
+ 
+     # Apply agnocast wrapper setup (adds USE_AGNOCAST_ENABLED if ENABLE_AGNOCAST=1)
+     # Both the component library and the executable must have USE_AGNOCAST_ENABLED defined
+-    # to ensure ABI consistency (ament_target_dependencies does not propagate PUBLIC definitions)
++    # to ensure ABI consistency (linking the wrapper library does not propagate its PUBLIC compile definitions)
+     autoware_agnocast_wrapper_setup(${target})
+     autoware_agnocast_wrapper_setup(${ARGS_EXECUTABLE})
+ 
+diff --git a/common/autoware_agnocast_wrapper/include/autoware/agnocast_wrapper/message_filters.hpp b/common/autoware_agnocast_wrapper/include/autoware/agnocast_wrapper/message_filters.hpp
+index a1dcb4b..94e40c9 100644
+--- a/common/autoware_agnocast_wrapper/include/autoware/agnocast_wrapper/message_filters.hpp
++++ b/common/autoware_agnocast_wrapper/include/autoware/agnocast_wrapper/message_filters.hpp
+@@ -17,10 +17,10 @@
+ #include "autoware/agnocast_wrapper/autoware_agnocast_wrapper.hpp"
+ #include "autoware/agnocast_wrapper/node.hpp"
+ 
+-#include <message_filters/subscriber.h>
+-#include <message_filters/sync_policies/approximate_time.h>
+-#include <message_filters/sync_policies/exact_time.h>
+-#include <message_filters/synchronizer.h>
++#include <message_filters/subscriber.hpp>
++#include <message_filters/sync_policies/approximate_time.hpp>
++#include <message_filters/sync_policies/exact_time.hpp>
++#include <message_filters/synchronizer.hpp>
+ 
+ #include <algorithm>
+ #include <functional>
+@@ -56,7 +56,7 @@ template <class M>
+ class Subscriber
+ {
+ public:
+-  using RclcppSubscriber = ::message_filters::Subscriber<M, rclcpp::Node>;
++  using RclcppSubscriber = ::message_filters::Subscriber<M>;
+   using AgnocastSubscriber = agnocast::message_filters::Subscriber<M, agnocast::Node>;
+ 
+   Subscriber()
+@@ -83,7 +83,11 @@ public:
+         if constexpr (std::is_same_v<std::decay_t<decltype(sub)>, AgnocastSubscriber>) {
+           sub.subscribe(node->get_agnocast_node().get(), topic, qos);
+         } else {
++#if RCLCPP_VERSION_MAJOR >= 32
++          sub.subscribe(node->get_rclcpp_node().get(), topic, detail::to_qos(qos));
++#else
+           sub.subscribe(node->get_rclcpp_node().get(), topic, qos);
++#endif
+         }
+       },
+       sub_);
+@@ -461,25 +465,29 @@ namespace message_filters
+ ///        underlying rclcpp::Node. Inherited upstream members (connectInput, registerCallback, ...)
+ ///        are non-portable — they do not exist on the Agnocast-build Subscriber.
+ template <class M>
+-class Subscriber : public ::message_filters::Subscriber<M, rclcpp::Node>
++class Subscriber : public ::message_filters::Subscriber<M>
+ {
+ public:
+-  using Base = ::message_filters::Subscriber<M, rclcpp::Node>;
++  using Base = ::message_filters::Subscriber<M>;
+ 
+   Subscriber() = default;
+ 
+   Subscriber(
+     autoware::agnocast_wrapper::Node * node, const std::string & topic,
+     const rmw_qos_profile_t qos = rmw_qos_profile_default)
+-  : Base(node->get_rclcpp_node().get(), topic, qos)
+   {
++    subscribe(node, topic, qos);
+   }
+ 
+   void subscribe(
+     autoware::agnocast_wrapper::Node * node, const std::string & topic,
+     const rmw_qos_profile_t qos = rmw_qos_profile_default)
+   {
++#if RCLCPP_VERSION_MAJOR >= 32
++    Base::subscribe(node->get_rclcpp_node().get(), topic, detail::to_qos(qos));
++#else
+     Base::subscribe(node->get_rclcpp_node().get(), topic, qos);
++#endif
+   }
+ };
+ 
+diff --git a/common/autoware_agnocast_wrapper/test/cases/generic_pubsub.cpp b/common/autoware_agnocast_wrapper/test/cases/generic_pubsub.cpp
+index 32ebc59..5a4524e 100644
+--- a/common/autoware_agnocast_wrapper/test/cases/generic_pubsub.cpp
++++ b/common/autoware_agnocast_wrapper/test/cases/generic_pubsub.cpp
+@@ -34,6 +34,7 @@
+ #include <atomic>
+ #include <chrono>
+ #include <functional>
++#include <future>
+ #include <memory>
+ #include <stdexcept>
+ #include <string>
+@@ -43,6 +44,7 @@
+ 
+ #ifdef USE_AGNOCAST_ENABLED
+ #include <agnocast/agnocast.hpp>
++#include <agnocast/node/agnocast_only_single_threaded_executor.hpp>
+ #endif
+ 
+ namespace
+@@ -101,6 +103,48 @@ String deserialize(const rclcpp::SerializedMessage & serialized)
+   return msg;
+ }
+ 
++// Agnocast implements callback dispatch in spin(), not the inherited RCLCPP
++// spin_some(). Cancel and join before checking payloads or destroying nodes.
++template <typename ExecutorT>
++void spin_until_received(ExecutorT & executor, const std::atomic<bool> & received)
++{
++  auto spinning = std::async(std::launch::async, [&executor] { executor.spin(); });
++  const auto deadline = std::chrono::steady_clock::now() + discovery_timeout;
++  while (!received.load() && std::chrono::steady_clock::now() < deadline &&
++         spinning.wait_for(poll_interval) != std::future_status::ready) {
++  }
++  // Repeating cancellation also handles the RCLCPP cancel-before-spin race.
++  do {
++    executor.cancel();
++  } while (spinning.wait_for(poll_interval) != std::future_status::ready);
++  spinning.get();
++}
++
++void spin_until_received(
++  const rclcpp::node_interfaces::NodeBaseInterface::SharedPtr & node,
++  const std::atomic<bool> & received, bool agnocast_only = false)
++{
++#ifdef USE_AGNOCAST_ENABLED
++  if (autoware::agnocast_wrapper::use_agnocast()) {
++    if (agnocast_only) {
++      agnocast::AgnocastOnlySingleThreadedExecutor executor;
++      executor.add_node(node);
++      spin_until_received(executor, received);
++    } else {
++      agnocast::SingleThreadedAgnocastExecutor executor;
++      executor.add_node(node);
++      spin_until_received(executor, received);
++    }
++    return;
++  }
++#else
++  (void)agnocast_only;
++#endif
++  rclcpp::executors::SingleThreadedExecutor executor;
++  executor.add_node(node);
++  spin_until_received(executor, received);
++}
++
+ /// A plain rclcpp::Node subclass (Method 1: base class stays rclcpp::Node), exercising the
+ /// AUTOWARE_CREATE_GENERIC_PUBLISHER*/AUTOWARE_CREATE_GENERIC_SUBSCRIPTION macros the way a
+ /// Method 1 node would, rather than calling
+@@ -154,9 +198,6 @@ TEST_F(GenericPubSubMethod1Test, MacroRoundTrip)
+       received = true;
+     });
+ 
+-  rclcpp::executors::SingleThreadedExecutor executor;
+-  executor.add_node(sub_node);
+-
+   const auto discovery_deadline = std::chrono::steady_clock::now() + discovery_timeout;
+   while (std::chrono::steady_clock::now() < discovery_deadline &&
+          pub->get_subscription_count() + pub->get_intra_process_subscription_count() == 0) {
+@@ -168,11 +209,7 @@ TEST_F(GenericPubSubMethod1Test, MacroRoundTrip)
+   msg.data = "method1-generic";
+   pub->publish(serialize(msg));
+ 
+-  const auto spin_deadline = std::chrono::steady_clock::now() + discovery_timeout;
+-  while (!received.load() && std::chrono::steady_clock::now() < spin_deadline) {
+-    executor.spin_some();
+-    std::this_thread::sleep_for(poll_interval);
+-  }
++  spin_until_received(sub_node->get_node_base_interface(), received);
+ 
+   ASSERT_TRUE(received.load());
+   EXPECT_EQ(received_data, msg.data);
+@@ -230,9 +267,6 @@ TEST_F(GenericPubSubMethod1Test, MacroOnNodeRoundTrip)
+     }),
+     AUTOWARE_SUBSCRIPTION_OPTIONS{});
+ 
+-  rclcpp::executors::SingleThreadedExecutor executor;
+-  executor.add_node(sub_node);
+-
+   const auto discovery_deadline = std::chrono::steady_clock::now() + discovery_timeout;
+   while (std::chrono::steady_clock::now() < discovery_deadline &&
+          pub->get_subscription_count() + pub->get_intra_process_subscription_count() == 0) {
+@@ -244,11 +278,7 @@ TEST_F(GenericPubSubMethod1Test, MacroOnNodeRoundTrip)
+   msg.data = "method1-on-node-generic";
+   pub->publish(serialize(msg));
+ 
+-  const auto spin_deadline = std::chrono::steady_clock::now() + discovery_timeout;
+-  while (!received.load() && std::chrono::steady_clock::now() < spin_deadline) {
+-    executor.spin_some();
+-    std::this_thread::sleep_for(poll_interval);
+-  }
++  spin_until_received(sub_node->get_node_base_interface(), received);
+ 
+   ASSERT_TRUE(received.load());
+   EXPECT_EQ(received_data, msg.data);
+@@ -301,9 +331,6 @@ TEST_F(GenericPubSubMethod2Test, NodeMemberRoundTrip)
+       received = true;
+     });
+ 
+-  rclcpp::executors::SingleThreadedExecutor executor;
+-  executor.add_node(sub_node->get_rclcpp_node());
+-
+   const auto discovery_deadline = std::chrono::steady_clock::now() + discovery_timeout;
+   while (std::chrono::steady_clock::now() < discovery_deadline &&
+          pub->get_subscription_count() + pub->get_intra_process_subscription_count() == 0) {
+@@ -315,11 +342,7 @@ TEST_F(GenericPubSubMethod2Test, NodeMemberRoundTrip)
+   msg.data = "method2-generic";
+   pub->publish(serialize(msg));
+ 
+-  const auto spin_deadline = std::chrono::steady_clock::now() + discovery_timeout;
+-  while (!received.load() && std::chrono::steady_clock::now() < spin_deadline) {
+-    executor.spin_some();
+-    std::this_thread::sleep_for(poll_interval);
+-  }
++  spin_until_received(sub_node->get_node_base_interface(), received, true);
+ 
+   ASSERT_TRUE(received.load());
+   EXPECT_EQ(received_data, msg.data);
+@@ -348,9 +371,6 @@ TEST_F(GenericPubSubMethod2Test, NodeMemberDepthAndOptionsOverload)
+     },
+     AUTOWARE_SUBSCRIPTION_OPTIONS{});
+ 
+-  rclcpp::executors::SingleThreadedExecutor executor;
+-  executor.add_node(sub_node->get_rclcpp_node());
+-
+   const auto discovery_deadline = std::chrono::steady_clock::now() + discovery_timeout;
+   while (std::chrono::steady_clock::now() < discovery_deadline &&
+          pub->get_subscription_count() + pub->get_intra_process_subscription_count() == 0) {
+@@ -362,11 +382,7 @@ TEST_F(GenericPubSubMethod2Test, NodeMemberDepthAndOptionsOverload)
+   msg.data = "method2-generic-depth-options";
+   pub->publish(serialize(msg));
+ 
+-  const auto spin_deadline = std::chrono::steady_clock::now() + discovery_timeout;
+-  while (!received.load() && std::chrono::steady_clock::now() < spin_deadline) {
+-    executor.spin_some();
+-    std::this_thread::sleep_for(poll_interval);
+-  }
++  spin_until_received(sub_node->get_node_base_interface(), received, true);
+ 
+   ASSERT_TRUE(received.load());
+   EXPECT_EQ(received_data, msg.data);
+diff --git a/common/autoware_agnocast_wrapper/test/cases/message_filters.cpp b/common/autoware_agnocast_wrapper/test/cases/message_filters.cpp
+index 7d85453..d0e0f33 100644
+--- a/common/autoware_agnocast_wrapper/test/cases/message_filters.cpp
++++ b/common/autoware_agnocast_wrapper/test/cases/message_filters.cpp
+@@ -14,15 +14,14 @@
+ 
+ // What each backend does with a delivered message is covered by that backend's own tests, so what
+ // is left here is the wrapper's own: which of the two callback shapes a registration resolves to,
+-// and which backend a Subscriber holds.
++// which backend a Subscriber holds, and how it forwards subscription QoS.
+ //
+-// Nothing here is built without USE_AGNOCAST_ENABLED: there Synchronizer is a direct alias of
+-// ::message_filters::Synchronizer, the two callback shapes collapse to one type, and the wrapper
+-// contributes no callback handling to test.
++// The disabled build uses the upstream Synchronizer and still forwards subscription QoS.
+ 
+ #include "autoware/agnocast_wrapper/message_filters.hpp"
+ 
+ #include "autoware/agnocast_wrapper/runtime.hpp"
++#include "heaphook_probe.hpp"
+ 
+ #include <geometry_msgs/msg/point_stamped.hpp>
+ #include <geometry_msgs/msg/pose_stamped.hpp>
+@@ -132,6 +131,63 @@ TEST(SynchronizerTest, SubscriberHoldsTheBackendSelectedAtConstruction)
+   }
+ }
+ 
+-}  // namespace
++#else
++
++namespace
++{
++
++namespace mf = autoware::agnocast_wrapper::message_filters;
++using geometry_msgs::msg::PoseStamped;
++
++#endif
++
++TEST(SynchronizerTest, SubscriberForwardsRmwQosOnConstructionAndResubscription)
++{
++#ifdef USE_AGNOCAST_ENABLED
++  ASSERT_TRUE(
++    !autoware::agnocast_wrapper::use_agnocast() ||
++    autoware::agnocast_wrapper::test::agnocast_heaphook_loaded());
++#endif
++  auto node = std::make_shared<autoware::agnocast_wrapper::Node>("filter_qos_test");
++  auto qos = rmw_qos_profile_sensor_data;
++  qos.depth = 7;
++  mf::Subscriber<PoseStamped> subscriber(node.get(), "/filter_qos_first", qos);
++
++  auto check = [&](const std::string & topic) {
++    auto inspect = [&](auto & backend) {
++      auto subscription = backend.getSubscriber();
++      ASSERT_NE(subscription, nullptr);
++      EXPECT_EQ(backend.getTopic(), topic);
++      const auto actual = subscription->get_actual_qos().get_rmw_qos_profile();
++      EXPECT_EQ(actual.history, qos.history);
++      EXPECT_EQ(actual.depth, qos.depth);
++      EXPECT_EQ(actual.reliability, qos.reliability);
++      EXPECT_EQ(actual.durability, qos.durability);
++    };
++#ifdef USE_AGNOCAST_ENABLED
++    if (autoware::agnocast_wrapper::use_agnocast()) {
++      inspect(subscriber.agnocast_subscriber());
++    } else {
++      inspect(subscriber.rclcpp_subscriber());
++    }
++#else
++    inspect(subscriber);
++#endif
++  };
++  check("/filter_qos_first");
++  qos.depth = 3;
++  subscriber.subscribe(node.get(), "/filter_qos_second", qos);
++  check("/filter_qos_second");
++  subscriber.unsubscribe();
++#ifdef USE_AGNOCAST_ENABLED
++  if (autoware::agnocast_wrapper::use_agnocast()) {
++    EXPECT_EQ(subscriber.agnocast_subscriber().getSubscriber(), nullptr);
++  } else {
++    EXPECT_EQ(subscriber.rclcpp_subscriber().getSubscriber(), nullptr);
++  }
++#else
++  EXPECT_EQ(subscriber.getSubscriber(), nullptr);
++#endif
++}
+ 
+-#endif  // USE_AGNOCAST_ENABLED
++}  // namespace
+diff --git a/common/autoware_agnocast_wrapper/test/main.cpp b/common/autoware_agnocast_wrapper/test/main.cpp
+index 3c31a23..392c45d 100644
+--- a/common/autoware_agnocast_wrapper/test/main.cpp
++++ b/common/autoware_agnocast_wrapper/test/main.cpp
+@@ -13,6 +13,11 @@
+ // limitations under the License.
+ 
+ #include "autoware/agnocast_wrapper/runtime.hpp"
++#include "heaphook_probe.hpp"
++
++#ifdef USE_AGNOCAST_ENABLED
++#include <agnocast/agnocast.hpp>
++#endif
+ 
+ #include <rclcpp/rclcpp.hpp>
+ 
+@@ -21,18 +26,39 @@
+ namespace
+ {
+ 
+-/// @brief This binary spins no Agnocast executor, so agnocast_only stays at its default.
++/// @brief Method 1 uses ROS nodes; Method 2 also needs the Agnocast context.
+ class ContextEnvironment : public testing::Environment
+ {
+ public:
+   ContextEnvironment(int argc, char ** argv) : argc_(argc), argv_(argv) {}
+ 
+-  void SetUp() override { autoware::agnocast_wrapper::init(argc_, argv_); }
+-  void TearDown() override { autoware::agnocast_wrapper::shutdown(); }
++  void SetUp() override
++  {
++    autoware::agnocast_wrapper::init(argc_, argv_);
++#ifdef USE_AGNOCAST_ENABLED
++    agnocast_initialized_ = autoware::agnocast_wrapper::use_agnocast() &&
++                            autoware::agnocast_wrapper::test::agnocast_heaphook_loaded();
++    if (agnocast_initialized_) {
++      agnocast::init(argc_, argv_);
++    }
++#endif
++  }
++  void TearDown() override
++  {
++#ifdef USE_AGNOCAST_ENABLED
++    if (agnocast_initialized_) {
++      agnocast::shutdown();
++    }
++#endif
++    autoware::agnocast_wrapper::shutdown();
++  }
+ 
+ private:
+   int argc_;
+   char ** argv_;
++#ifdef USE_AGNOCAST_ENABLED
++  bool agnocast_initialized_ = false;
++#endif
+ };
+ 
+ }  // namespace

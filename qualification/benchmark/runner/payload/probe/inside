@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -eo pipefail
+source /opt/ros/lyrical/setup.bash
+source install/local_setup.bash
+export CYCLONEDDS_URI='<CycloneDDS><Domain><General><Interfaces><NetworkInterface name="lo"/></Interfaces><AllowMulticast>false</AllowMulticast></General><Discovery><Peers><Peer Address="127.0.0.1"/></Peers></Discovery></Domain></CycloneDDS>'
+if [[ $1 == zenoh_shm ]];then
+  export ZENOH_CONFIG_OVERRIDE='transport/shared_memory/enabled=true;transport/shared_memory/transport_optimization/pool_size=16777216'
+fi
+if [[ $1 == zenoh || $1 == zenoh_shm ]]; then
+  /opt/ros/lyrical/lib/rmw_zenoh_cpp/rmw_zenohd >/logs/router.log 2>&1 &
+  router=$!
+  trap 'kill -INT "$router" || true; wait "$router" || true' EXIT
+  sleep 1
+  kill -0 "$router"
+fi
+python3 /probe/measure.py "$1" "$2"

@@ -1,0 +1,245 @@
+diff --git a/sensing/autoware_pointcloud_preprocessor/include/autoware/pointcloud_preprocessor/concatenate_data/cloud_collector.hpp b/sensing/autoware_pointcloud_preprocessor/include/autoware/pointcloud_preprocessor/concatenate_data/cloud_collector.hpp
+index 3b8c3aafc..530d9fa98 100644
+--- a/sensing/autoware_pointcloud_preprocessor/include/autoware/pointcloud_preprocessor/concatenate_data/cloud_collector.hpp
++++ b/sensing/autoware_pointcloud_preprocessor/include/autoware/pointcloud_preprocessor/concatenate_data/cloud_collector.hpp
+@@ -65,7 +65,8 @@ public:
+   void reset();
+ 
+ private:
+-  std::shared_ptr<PointCloudConcatenateDataSynchronizerComponentTemplated<MsgTraits>>
++  // The parent owns its collectors. Timer callbacks must not extend its lifetime.
++  std::weak_ptr<PointCloudConcatenateDataSynchronizerComponentTemplated<MsgTraits>>
+     ros2_parent_node_;
+   std::shared_ptr<CombineCloudHandler<typename MsgTraits::PointCloudMessage>>
+     combine_cloud_handler_;
+diff --git a/sensing/autoware_pointcloud_preprocessor/include/autoware/pointcloud_preprocessor/concatenate_data/cloud_collector.ipp b/sensing/autoware_pointcloud_preprocessor/include/autoware/pointcloud_preprocessor/concatenate_data/cloud_collector.ipp
+index d48f6e58b..89eb2a5bb 100644
+--- a/sensing/autoware_pointcloud_preprocessor/include/autoware/pointcloud_preprocessor/concatenate_data/cloud_collector.ipp
++++ b/sensing/autoware_pointcloud_preprocessor/include/autoware/pointcloud_preprocessor/concatenate_data/cloud_collector.ipp
+@@ -37,7 +37,7 @@ CloudCollector<MsgTraits>::CloudCollector(
+   std::shared_ptr<CombineCloudHandler<typename MsgTraits::PointCloudMessage>> &
+     combine_cloud_handler,
+   int num_of_clouds, double timeout_sec, bool debug_mode)
+-: ros2_parent_node_(std::move(ros2_parent_node)),
++: ros2_parent_node_(ros2_parent_node),
+   combine_cloud_handler_(combine_cloud_handler),
+   core_(static_cast<std::size_t>(num_of_clouds), timeout_sec),
+   debug_mode_(debug_mode)
+@@ -45,8 +45,10 @@ CloudCollector<MsgTraits>::CloudCollector(
+   const auto period_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+     std::chrono::duration<double>(core_.timeout_sec()));
+ 
+-  timer_ =
+-    rclcpp::create_timer(ros2_parent_node_, ros2_parent_node_->get_clock(), period_ns, [this]() {
++  timer_ = rclcpp::create_timer(
++    ros2_parent_node, ros2_parent_node->get_clock(), period_ns, [this, weak = ros2_parent_node_]() {
++      auto parent = weak.lock();
++      if (!parent) return;
+       if (core_.status() == CollectorStatus::Finished) return;
+       concatenate_callback();
+     });
+@@ -83,10 +85,11 @@ void CloudCollector<MsgTraits>::process_pointcloud(
+     timer_->reset();
+   }
+   if (result.duplicate_topic) {
++    auto parent = ros2_parent_node_.lock();
++    if (!parent) return;
+     // Shouldn't happen if the parameter 'lidar_timestamp_noise_window' is set correctly.
+     RCLCPP_WARN_STREAM_THROTTLE(
+-      ros2_parent_node_->get_logger(), *ros2_parent_node_->get_clock(),
+-      std::chrono::milliseconds(10000).count(),
++      parent->get_logger(), *parent->get_clock(), std::chrono::milliseconds(10000).count(),
+       "Topic '" << topic_name
+                 << "' already exists in the collector. Check the timestamp of the pointcloud.");
+   }
+@@ -104,6 +107,8 @@ CollectorStatus CloudCollector<MsgTraits>::get_status() const
+ template <typename MsgTraits>
+ void CloudCollector<MsgTraits>::concatenate_callback()
+ {
++  auto parent = ros2_parent_node_.lock();
++  if (!parent) return;
+   if (debug_mode_) {
+     show_debug_message();
+   }
+@@ -114,7 +119,7 @@ void CloudCollector<MsgTraits>::concatenate_callback()
+ 
+   auto concatenated_cloud_result = concatenate_pointclouds(core_.topic_to_cloud_map());
+ 
+-  ros2_parent_node_->publish_clouds(std::move(concatenated_cloud_result), core_.get_info());
++  parent->publish_clouds(std::move(concatenated_cloud_result), core_.get_info());
+ 
+   // Optional allocation happens immediately after the publisher
+   // since it is one of th heavier operations.
+@@ -142,11 +147,13 @@ CloudCollector<MsgTraits>::get_topic_to_cloud_map()
+ template <typename MsgTraits>
+ void CloudCollector<MsgTraits>::show_debug_message()
+ {
++  auto parent = ros2_parent_node_.lock();
++  if (!parent) return;
+   auto time_until_trigger = timer_->time_until_trigger();
+   std::stringstream log_stream;
+   log_stream << std::fixed << std::setprecision(6);
+-  log_stream << "Collector's concatenate callback time: "
+-             << ros2_parent_node_->get_clock()->now().seconds() << " seconds\n";
++  log_stream << "Collector's concatenate callback time: " << parent->get_clock()->now().seconds()
++             << " seconds\n";
+ 
+   const auto collector_info = core_.get_info();
+   if (auto advanced_info = std::dynamic_pointer_cast<AdvancedCollectorInfo>(collector_info)) {
+@@ -172,7 +179,7 @@ void CloudCollector<MsgTraits>::show_debug_message()
+   log_stream << "]\n";
+ 
+   const std::string & str = log_stream.str();
+-  RCLCPP_INFO(ros2_parent_node_->get_logger(), "%s", str.c_str());
++  RCLCPP_INFO(parent->get_logger(), "%s", str.c_str());
+ }
+ 
+ template <typename MsgTraits>
+diff --git a/sensing/autoware_pointcloud_preprocessor/include/autoware/pointcloud_preprocessor/concatenate_data/concatenate_and_time_sync_node.hpp b/sensing/autoware_pointcloud_preprocessor/include/autoware/pointcloud_preprocessor/concatenate_data/concatenate_and_time_sync_node.hpp
+index 2c9191330..f59774150 100644
+--- a/sensing/autoware_pointcloud_preprocessor/include/autoware/pointcloud_preprocessor/concatenate_data/concatenate_and_time_sync_node.hpp
++++ b/sensing/autoware_pointcloud_preprocessor/include/autoware/pointcloud_preprocessor/concatenate_data/concatenate_and_time_sync_node.hpp
+@@ -45,12 +45,6 @@
+ #include <sensor_msgs/msg/point_cloud2.hpp>
+ #include <sensor_msgs/point_cloud2_iterator.hpp>
+ 
+-#include <message_filters/pass_through.h>
+-#include <message_filters/subscriber.h>
+-#include <message_filters/sync_policies/approximate_time.h>
+-#include <message_filters/sync_policies/exact_time.h>
+-#include <message_filters/synchronizer.h>
+-
+ namespace autoware::pointcloud_preprocessor
+ {
+ 
+diff --git a/sensing/autoware_pointcloud_preprocessor/include/autoware/pointcloud_preprocessor/filter.hpp b/sensing/autoware_pointcloud_preprocessor/include/autoware/pointcloud_preprocessor/filter.hpp
+index 6e31ecd95..2a8bbb19f 100644
+--- a/sensing/autoware_pointcloud_preprocessor/include/autoware/pointcloud_preprocessor/filter.hpp
++++ b/sensing/autoware_pointcloud_preprocessor/include/autoware/pointcloud_preprocessor/filter.hpp
+@@ -57,16 +57,17 @@
+ 
+ #include <boost/thread/mutex.hpp>
+ 
+-#include <message_filters/subscriber.h>
+-#include <message_filters/sync_policies/approximate_time.h>
+-#include <message_filters/sync_policies/exact_time.h>
+-#include <message_filters/synchronizer.h>
++#include <message_filters/subscriber.hpp>
++#include <message_filters/sync_policies/approximate_time.hpp>
++#include <message_filters/sync_policies/exact_time.hpp>
++#include <message_filters/synchronizer.hpp>
+ #include <pcl/filters/filter.h>
+ #include <pcl/pcl_base.h>
+ #include <pcl/point_types.h>
+ #include <pcl_conversions/pcl_conversions.h>
+ #include <pcl_msgs/msg/model_coefficients.h>
+ #include <pcl_msgs/msg/point_indices.h>
++#include <rclcpp/version.h>
+ #include <sensor_msgs/msg/point_cloud2.h>
+ 
+ #include <cstdint>
+@@ -143,7 +144,11 @@ public:
+   template <typename MessageT>
+   using MessageFiltersSubscriber = std::conditional_t<
+     kIsAgnocastNode, agnocast_mf::Subscriber<MessageT>,
++#if RCLCPP_VERSION_MAJOR >= 32
++    message_filters::Subscriber<MessageT>>;
++#else
+     message_filters::Subscriber<MessageT, NodeT>>;
++#endif
+ 
+   template <template <typename...> class Policy, template <typename...> class AgnocastPolicy>
+   using SyncPolicy = std::conditional_t<
+@@ -421,13 +426,18 @@ protected:
+     std::uint64_t expected_data_size =
+       static_cast<std::uint64_t>(cloud->height) * expected_row_step;
+ 
+-    if (expected_data_size != cloud->data.size()) {
++    // Native Agnocast shares the publisher's CPU allocation. Read the vector itself
++    // so validation does not dispatch through a publisher-local Buffer backend.
++    const auto actual_data_size = kIsAgnocastNode && autoware::agnocast_wrapper::use_agnocast()
++                                    ? static_cast<const std::vector<uint8_t> &>(cloud->data).size()
++                                    : cloud->data.size();
++    if (expected_data_size != actual_data_size) {
+       RCLCPP_WARN_THROTTLE(
+         logger, clock, throttle_duration_ms,
+         "Invalid PointCloud: data size mismatch. "
+         "Expected: %zu (height %u * row_step %u), Got: %zu. "
+         "Frame: '%s', Stamp: %d.%09u",
+-        expected_data_size, cloud->height, cloud->row_step, cloud->data.size(),
++        expected_data_size, cloud->height, cloud->row_step, actual_data_size,
+         cloud->header.frame_id.c_str(), cloud->header.stamp.sec, cloud->header.stamp.nanosec);
+       return false;
+     }
+diff --git a/sensing/autoware_pointcloud_preprocessor/src/crop_box_filter/crop_box_filter_node.cpp b/sensing/autoware_pointcloud_preprocessor/src/crop_box_filter/crop_box_filter_node.cpp
+index 5b0f509db..af31d5c85 100644
+--- a/sensing/autoware_pointcloud_preprocessor/src/crop_box_filter/crop_box_filter_node.cpp
++++ b/sensing/autoware_pointcloud_preprocessor/src/crop_box_filter/crop_box_filter_node.cpp
+@@ -141,17 +141,18 @@ void CropBoxFilterComponent::faster_filter(
+   int y_offset = input->fields[pcl::getFieldIndex(*input, "y")].offset;
+   int z_offset = input->fields[pcl::getFieldIndex(*input, "z")].offset;
+ 
+-  output.data.resize(input->data.size());
++  const std::vector<uint8_t> & input_data = input->data;
++  output.data.resize(input_data.size());
+   size_t output_size = 0;
+ 
+   int skipped_count = 0;
+ 
+-  for (size_t global_offset = 0; global_offset + input->point_step <= input->data.size();
++  for (size_t global_offset = 0; global_offset + input->point_step <= input_data.size();
+        global_offset += input->point_step) {
+     Eigen::Vector4f point;
+-    std::memcpy(&point[0], &input->data[global_offset + x_offset], sizeof(float));
+-    std::memcpy(&point[1], &input->data[global_offset + y_offset], sizeof(float));
+-    std::memcpy(&point[2], &input->data[global_offset + z_offset], sizeof(float));
++    std::memcpy(&point[0], &input_data[global_offset + x_offset], sizeof(float));
++    std::memcpy(&point[1], &input_data[global_offset + y_offset], sizeof(float));
++    std::memcpy(&point[2], &input_data[global_offset + z_offset], sizeof(float));
+     point[3] = 1;
+ 
+     if (!std::isfinite(point[0]) || !std::isfinite(point[1]) || !std::isfinite(point[2])) {
+@@ -167,7 +168,7 @@ void CropBoxFilterComponent::faster_filter(
+                            point[1] > param_.min_y && point[1] < param_.max_y &&
+                            point[0] > param_.min_x && point[0] < param_.max_x;
+     if ((!param_.negative && point_is_inside) || (param_.negative && !point_is_inside)) {
+-      memcpy(&output.data[output_size], &input->data[global_offset], input->point_step);
++      memcpy(&output.data[output_size], &input_data[global_offset], input->point_step);
+ 
+       if (transform_info.need_transform) {
+         std::memcpy(&output.data[output_size + x_offset], &point[0], sizeof(float));
+diff --git a/sensing/autoware_pointcloud_preprocessor/src/filter.cpp b/sensing/autoware_pointcloud_preprocessor/src/filter.cpp
+index 01204527e..f0bbd2baf 100644
+--- a/sensing/autoware_pointcloud_preprocessor/src/filter.cpp
++++ b/sensing/autoware_pointcloud_preprocessor/src/filter.cpp
+@@ -55,7 +55,7 @@
+ 
+ #include <pcl_ros/transforms.hpp>
+ 
+-#include <pcl/io/io.h>
++#include <pcl/common/io.h>
+ 
+ #include <memory>
+ #include <set>
+@@ -159,10 +159,17 @@ void autoware::pointcloud_preprocessor::FilterBase<NodeT>::subscribe(
+ 
+   if (use_indices_) {
+     // Subscribe to the input using a filter
+-    sub_input_filter_.subscribe(
+-      this, "input", rclcpp::SensorDataQoS().keep_last(max_queue_size_).get_rmw_qos_profile());
+-    sub_indices_filter_.subscribe(
+-      this, "indices", rclcpp::SensorDataQoS().keep_last(max_queue_size_).get_rmw_qos_profile());
++    const auto qos = rclcpp::SensorDataQoS().keep_last(max_queue_size_);
++#if RCLCPP_VERSION_MAJOR >= 32
++    if constexpr (!kIsAgnocastNode) {
++      sub_input_filter_.subscribe(this, "input", qos);
++      sub_indices_filter_.subscribe(this, "indices", qos);
++    } else
++#endif
++    {
++      sub_input_filter_.subscribe(this, "input", qos.get_rmw_qos_profile());
++      sub_indices_filter_.subscribe(this, "indices", qos.get_rmw_qos_profile());
++    }
+ 
+     if (approximate_sync_) {
+       sync_input_indices_a_ =

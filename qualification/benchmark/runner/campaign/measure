@@ -1,0 +1,13 @@
+set -eo pipefail
+test ! -e STOP
+test "$(cat /sys/module/agnocast/refcnt)" = 0
+test -z "${PYTHONOPTIMIZE:-}"
+python3 campaign/check.py smoke
+python3 campaign/seal.py
+test ! -e campaign/suite/measure.started
+date -Is >campaign/suite/measure.started
+date -d '+6 hours' +%s >deadline
+python3 shared/guard.py python3 -u campaign/run.py measure
+python3 campaign/seal.py
+python3 campaign/check.py measure
+date -Is >campaign/suite/measure.finished

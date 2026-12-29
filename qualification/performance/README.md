@@ -1,5 +1,8 @@
 # Check the reported timings
 
+See [benchmark sources and launch files](../benchmark/README.md) for the pinned Autoware
+revisions, source reconstruction, launch files and measurement code.
+
 From the checkout root, use Python 3 with its standard library.
 
 ```bash

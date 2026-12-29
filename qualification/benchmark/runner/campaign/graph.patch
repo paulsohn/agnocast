@@ -1,0 +1,45 @@
+--- a/bench/measure.py
++++ b/bench/measure.py
+@@ -5,10 +5,4 @@
+ loopback = Path('/sys/class/net/lo/statistics/tx_bytes')
+ start_bytes = int(loopback.read_text())
+-def udp():
+-    lines = Path('/proc/net/snmp').read_text().splitlines()
+-    keys, values = [line.split()[1:] for line in lines if line.startswith('Udp:')]
+-    counters = dict(zip(keys, map(int, values)))
+-    return [counters[k] for k in ('RcvbufErrors','SndbufErrors','InErrors','InDatagrams')]
+-initial_udp = udp()
+ process = subprocess.Popen(['timeout', '-k', '10', '110', 'bash', '/bench/work', arm, case, frames])
+ seen = {}
+@@ -35,5 +29,4 @@
+             pass
+     time.sleep(.15)
+-Path('/logs/udp.json').write_text(json.dumps([x-y for x,y in zip(udp(),initial_udp)]))
+ usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+ libs = {p for group in seen.values() for p in group if Path(p).is_file()}
+--- a/bench/work
++++ b/bench/work
+@@ -6,5 +6,5 @@
+ export BENCH_HEAPHOOK=$AGNOCAST_HOOK AGNOCAST_NO_DISCOVERY_AGENT=1 AGNOCAST_BRIDGE_MODE=OFF
+ export EXPECTED=libagnocast.so:libagnocast_heaphook.so ROS_DISABLE_LOANED_MESSAGES=1
+-export CYCLONEDDS_URI='<CycloneDDS><Domain><General><Interfaces><NetworkInterface name="lo"/></Interfaces><AllowMulticast>false</AllowMulticast></General><Internal><SocketReceiveBufferSize min="16MB"/></Internal></Domain></CycloneDDS>'
++export CYCLONEDDS_URI='<CycloneDDS><Domain><General><Interfaces><NetworkInterface name="lo"/></Interfaces><AllowMulticast>false</AllowMulticast></General></Domain></CycloneDDS>'
+ arm=$1
+ IFS=- read -r case mode rate extra <<<"$2"
+--- a/scripts/drive.py
++++ b/scripts/drive.py
+@@ -244,8 +244,4 @@
+     cluster_start = cluster_cpu()
+     initial = cpu()
+-    def read_bytes():
+-        lines = Path(f"/proc/{procs['road_lidar'].pid}/io").read_text().splitlines()
+-        return int(next(x.split()[1] for x in lines if x.startswith("read_bytes:")))
+-    initial_bytes = read_bytes()
+     (out/"go").touch()
+     spin_until(lambda: (out/"shift").exists() and (out/"shift").stat().st_size, 2)
+@@ -258,5 +254,4 @@
+     end = time.monotonic()+1
+     spin_until(lambda: time.monotonic() > end, 2)
+-    (out/"physical_bytes").write_text(str(read_bytes()-initial_bytes))
+     print(stats, "CPU us", used)
+     peak = int(Path("/sys/fs/cgroup/memory.peak").read_text())

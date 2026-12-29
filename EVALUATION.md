@@ -60,6 +60,11 @@ and the full workload.
 
 ## Fine-grid results
 
+[Inspect the measured application sources, launch files and patches](qualification/benchmark/README.md).
+The common baseline starts from Autoware 2.1.0's Universe 0.53.2 plus
+Lyrical and correctness fixes. Compare U → P → L → B to distinguish
+processing changes, standard publisher loans and Buffer-aware access.
+
 The application comparison uses standard loans where available. B requests
 shared capacity on publication and reads shared Buffer views on reception.
 The portable fallback runs the same component sources on other middleware.

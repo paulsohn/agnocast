@@ -1,0 +1,14 @@
+{
+  "full6": "campaign",
+  "resident6": "road-replay",
+  "focus6": "shared",
+  "design6-app": "application-build",
+  "design6-final": "candidate-build",
+  "design6-road": "application-road",
+  "design6-traced2": "instrumented-build",
+  "hx6": "previous-build",
+  "direct6-road": "native-road",
+  "portable6-p5": "previous-sync",
+  "honor6-app": "previous-crop",
+  "cold6-road": "startup-road"
+}

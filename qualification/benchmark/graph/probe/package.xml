@@ -1,0 +1,16 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>composition_probe</name>
+  <version>0.0.1</version>
+  <description>PointCloud2 delivery and ownership checks for Lyrical component containers.</description>
+  <maintainer email="noreply@example.com">Benchmark maintainers</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>rclcpp_components</depend>
+  <depend>rclcpp</depend>
+  <depend>sensor_msgs</depend>
+  <depend>rosbag2_cpp</depend>
+  <depend condition="$ENABLE_AGNOCAST == 1">agnocastlib</depend>
+  <depend condition="$ENABLE_AGNOCAST == 0">agnocast_buffer</depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

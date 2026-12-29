@@ -1,0 +1,72 @@
+umask 002
+set -eo pipefail
+source /opt/ros/lyrical/setup.bash
+source install/local_setup.bash
+if [[ "$1" != p5 && "$1" != native ]];then test ! -e /dev/agnocast;fi
+export AGNOCAST_HOOK=/ws/install/agnocastlib/lib/libagnocast_heaphook.so
+export BENCH_HEAPHOOK=$AGNOCAST_HOOK AGNOCAST_NO_DISCOVERY_AGENT=1 AGNOCAST_BRIDGE_MODE=OFF
+export EXPECTED=libagnocast.so:libagnocast_heaphook.so ROS_DISABLE_LOANED_MESSAGES=1
+export CYCLONEDDS_URI='<CycloneDDS><Domain><General><Interfaces><NetworkInterface name="lo"/></Interfaces><AllowMulticast>false</AllowMulticast></General><Internal><SocketReceiveBufferSize min="16MB"/></Internal></Domain></CycloneDDS>'
+arm=$1
+IFS=- read -r case mode rate extra <<<"$2"
+frames=$3
+stack=$arm
+crop=$arm
+sync=$arm
+micro=ros
+case $arm in
+ coupled) export ENABLE_AGNOCAST=1;stack=native;crop=agnocast;sync=native;;
+ native) export ENABLE_AGNOCAST=1 EXPECTED=$EXPECTED:libagnocast_client.so;crop=agnocast;micro=native;;
+ p4|p5) export RMW_IMPLEMENTATION=rmw_agnocast;stack=agnocast;crop=standalone;sync=cyclone;micro=cpp;;
+ zenoh) export RMW_IMPLEMENTATION=rmw_zenoh_cpp EXPECTED=librmw_zenoh_cpp.so;;
+ cyclone) export EXPECTED=librmw_cyclonedds_cpp.so;;
+esac
+if [[ $case == loader ]];then
+ for file in install/{composition_probe/lib/libprobe.so,universe_crop_benchmark/lib/libuniverse_crop.so,universe_sync_benchmark/lib/libuniverse_sync.so,road_edge/bin/edge};do
+  echo "$file"
+  deps=$(ldd "$file")
+  if grep 'not found' <<<"$deps";then exit 1;fi
+ done
+ if [[ $stack == agnocast ]];then LD_PRELOAD=$AGNOCAST_HOOK install/rmw_agnocast/lib/rmw_agnocast/check_runtime --require-deferred-history --json;fi
+ exit 0
+fi
+if [[ $arm == zenoh && ( $case == micro || $case == sync ) ]];then
+ /opt/ros/lyrical/lib/rmw_zenoh_cpp/rmw_zenohd >/logs/router.log 2>&1 &
+ pid=$!
+ trap 'kill -INT "$pid" || true;wait "$pid" || true' EXIT
+ sleep 1
+ kill -0 "$pid"
+fi
+case $case in
+ cloud)
+  export PERIOD=$((1000/rate)) RESULT=/logs/cloud
+  args=()
+  if [[ $stack == agnocast ]];then export LD_PRELOAD=$AGNOCAST_HOOK;fi
+  if [[ $extra == view || $extra == loan ]];then args+=(--view);fi
+  if [[ $extra == loan ]];then export ROS_DISABLE_LOANED_MESSAGES=0;args+=(--loan);fi
+  if [[ $extra == group ]];then args+=(--cases ipc fanout mixed);else args+=(--cases separate);fi
+  python3 /bench/compose.py "$stack" --executor "$mode" --frames "$frames" "${args[@]}";;
+ micro)
+  mkdir /logs/sweep
+  python3 /bench/sweep.py "$micro" 1 "$mode" "$extra" 1 "$rate";;
+ road) source /bench/road;;
+ crop)
+  export ROS_DISABLE_LOANED_MESSAGES=0
+  args=()
+  if [[ $stack != native ]];then args+=(--standalone-cie /ws/install/universe_crop_benchmark/lib/universe_crop_benchmark/crop_standalone_cie);fi
+  if [[ $arm == p5 && $P6_VIEWS == 1 ]];then export CROP_VIEW=1; args+=(--host-view);fi
+  if [[ $mode == branched ]];then args+=(--branched);fi
+  python3 /bench/run_case.py "$crop" /logs/output.csv --period-ms "$((1000/rate))" --resources /logs/resources.csv "${args[@]}";;
+ sync)
+  if [[ $stack != native ]];then export SYNC_CIE_EXECUTABLE=sync_standalone_cie;fi
+  export SYNC_SHORT_WAIT=1 ENABLE_AGNOCAST=0
+  if [[ $arm == p5 && $P6_VIEWS == 1 ]];then
+    export CROP_VIEW=1 SYNC_STANDALONE_OWNERSHIP=crop-view SYNC_CROP_COMPONENT_PREFIX=/ws/install/universe_crop_benchmark
+  fi
+  if [[ $stack == agnocast ]];then export LD_PRELOAD=$AGNOCAST_HOOK;fi
+  if [[ $mode != nominal && $mode != pressure ]];then export SYNC_REGIONS=1;fi
+  if [[ $mode == fast ]];then export SYNC_DOUBLE_RATE=1;fi
+  if [[ $mode == pressure ]];then export SYNC_SLOW_SINK=1;fi
+  ros2 launch universe_sync_benchmark three_lidar.launch.py mode:="$sync" fixture_directory:="$(mktemp -d)";;
+ *) exit 2;;
+esac
