@@ -17,7 +17,7 @@ do not acquire this guard.
 
 ## Why this version differs
 
-The [node handle](../../../vendor/rclcpp/rclcpp/vendor/rclcpp/rclcpp/node_interfaces/node_base.cpp)
+The [node handle](../../../vendor/rclcpp/rclcpp/src/rclcpp/node_interfaces/node_base.cpp)
 returned to callers aliases the NodeBase control block. Looking up the
 inner handle’s deleter through that alias failed for two independently
 created nodes. Both selected the fallback mutex. The pilot associates the

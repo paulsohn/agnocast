@@ -129,3 +129,19 @@ Lyrical at the pinned revision already includes shared subscription loan
 return and notification cleanup. Reviewers do not need to carry the earlier
 subscription backports. The extra `type_description_interfaces` dependency
 is test-only.
+
+## Check source identity
+
+The [manifest](source-trees.txt) maps the package trees from experimental
+commit `4c03599bdee52f64e3143d13cd1c1e69556f284b` to this layout. From a
+full Git checkout, compare the committed files with those tree IDs.
+
+```bash
+bash qualification/upstream/verify-source.bash
+```
+
+This checks the host runtime, every selected source package and the
+examples, including filenames, executable bits and symlink targets.
+The comparison excludes repository infrastructure, unused upstream
+packages, qualification scripts and documentation outside those trees.
+Matching sources do not establish that a new build has identical binaries.
