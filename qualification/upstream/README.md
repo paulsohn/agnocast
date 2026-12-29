@@ -55,7 +55,7 @@ git show HEAD:src/agnocast_transport/test/ipc.cpp
 
 Read **Pilot dependency** and **Upstream scope** independently. A fix can
 be essential to the pilot and still belong in upstream ROS. For example,
-returning a loan after shutdown matters to any middleware that lends messages.
+remembering which allocator owns a loan matters to any middleware that lends messages.
 
 - **Independent fix** addresses a failure in the pinned upstream implementation.
   It can be reviewed without adopting this RMW. Related fixes may need to land together.
@@ -108,6 +108,16 @@ be reviewed separately with `git show`.
 
 ## ROS 2 Lyrical
 
+The [publisher shutdown model](../loans/README.md#publisher-shutdown)
+checks two contracts. Pinned Lyrical passes when the application settles
+all loans before shutdown. Pilot 6 also allows a shutdown request to
+arrive while a loan is outstanding. Under that ordering, C++ must preserve
+the allocation source and the C layer must allow cleanup to reach the RMW.
+The existing [shutdown contract](../../vendor/rcl/rcl/include/rcl/init.h)
+allows calls on invalidated objects to fail. Rejecting a late return is
+therefore a lifecycle limitation. Passing middleware storage to the local
+allocator is an ownership error.
+
 The registry lifetime fix depends on the pilot’s cache design. The other
 client changes can be evaluated independently of Agnocast.
 A basic talker and listener can miss all the shutdown and concurrency cases.
@@ -116,8 +126,8 @@ merge status or exact equivalence to the bundled code.
 
 | Change | Pilot dependency | Upstream scope | What happens without it? |
 | --- | --- | --- | --- |
-| `rcl` publisher return, `631b81b71` · [#1394](https://github.com/ros2/rcl/pull/1394) | Return loans after shutdown | Independent fix | The only runtime delta allows returning a loan after context shutdown while the publisher is still valid. The original check rejects cleanup before it reaches the RMW. See [test_publisher.cpp](../../vendor/rcl/rcl/test/rcl/test_publisher.cpp). |
-| C++ publisher ownership, `fed97e6d4` · [#3551](https://github.com/ros2/rclcpp/pull/3551) | Return loans to the right owner | Independent fix | Remember the allocator or middleware origin through moves. Querying loan support again after shutdown can select the wrong deallocator. A publish rejected by rcl at shutdown also needs an explicit return before ownership is lost. This path needs the rcl fix above. See [test_loaned_message.cpp](../../vendor/rclcpp/rclcpp/test/rclcpp/test_loaned_message.cpp). |
+| `rcl` publisher return, `631b81b71` · [#1394](https://github.com/ros2/rcl/pull/1394) | Return loans after shutdown | Design proposal | Allow outstanding loans to reach the RMW after context shutdown and before publisher finalization. New borrows and publications remain blocked. The RMW can still reject the return. See [test_publisher.cpp](../../vendor/rcl/rcl/test/rcl/test_publisher.cpp). |
+| C++ publisher ownership, `fed97e6d4` · [#3551](https://github.com/ros2/rclcpp/pull/3551) | Return loans to the right owner | Independent fix for allocation origin | Preserve the original owner across moves and destruction. Current loan support cannot identify the original allocator. Recovery when shutdown prevents publication before RMW entry additionally depends on the lifecycle proposal above. See [test_loaned_message.cpp](../../vendor/rclcpp/rclcpp/test/rclcpp/test_loaned_message.cpp). |
 | Destructor diagnostics, `fed97e6d4` | Loan cleanup under allocation pressure | Independent fix | Constructing a logger before returning the loan adds a potentially throwing allocation to cleanup. Only log on failure. Allocation pressure reproduced termination in the upstream destructor with the pilot allocator. See the [isolated fix](https://github.com/paulsohn/rclcpp/commit/31d4d1ec). |
 | Node type cache, `4f65f862f` | Concurrent use of a node | Design proposal | Concurrent endpoint creation, finalization and description queries can race upstream. The per-node registry and ticket queue are one proposed solution. Guard all participants, including generic endpoints, action, lifecycle and the native service bridge. Removing the guard also requires adapting that bridge. Direct C callers remain responsible for synchronization. The pilot adds no mutex in rcl. |
 | Registry lifetime, `40a5f32fd` | Static teardown with this registry | Pilot only | A static TF provider released its subscription after registry teardown and aborted. Keep the registry and fallback lock alive for process lifetime. This refinement is specific to the chosen locking design. See [proposal, tradeoffs and tests](../reliability/concurrency/README.md). |

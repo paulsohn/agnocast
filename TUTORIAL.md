@@ -153,7 +153,17 @@ ldd "$(ros2 pkg prefix rmw_agnocast)/lib/librmw_agnocast.so"
 
 Expect fourteen packages finished and all five prefixes under your checkout’s install directory. Check ldd for missing libraries. The `rmw_agnocast` and transport libraries should load without `librclcpp`, `librcl`, `librmw_cyclonedds_cpp` or `libddsc`.
 
-Keep the whole client overlay in your build. The patched `rcl` permits returning a publisher loan after shutdown. Lyrical already keeps typed subscription loans alive until the last shared reference is released. This overlay also coordinates access to each node’s type cache and preserves publisher loan ownership during shutdown. See the [patch list](qualification/upstream/README.md#ros-2-lyrical). Build your C++ components and application against these headers. Client and service templates contain part of the synchronization, so changing only the runtime library can leave older callers unprotected.
+Build your C++ components and application against the whole client overlay.
+Client and service templates contain part of the synchronization for each
+node’s type cache. Replacing only the runtime library can leave older
+callers unprotected.
+
+Keep the publisher alive until its loans are settled. The C++ wrapper
+remembers whether the middleware or local allocator supplied the storage.
+If the context shuts down first, the patched `rcl` still lets the wrapper
+return an outstanding loan to the middleware before publisher finalization.
+Lyrical already keeps typed subscription loans alive until the last shared
+reference is released. See the [patch list](qualification/upstream/README.md#ros-2-lyrical).
 
 The cache guard covers C++ endpoint creation, destruction, introspection changes and type-description queries. If you call `rcl` directly on the same node, coordinate access with the C++ owner. The guard does not cover independent C or Python clients.
 

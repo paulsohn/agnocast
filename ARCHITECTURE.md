@@ -28,7 +28,7 @@ Optional topic gateway
 
 | Component | Responsibility |
 |---|---|
-| [rcl](vendor/rcl/rcl) and [rclcpp](vendor/rclcpp/rclcpp) | The C layer accepts outstanding publisher loan returns after shutdown. The C++ layer coordinates per-node type-cache access, retains subscription loans through final release and clears notification callbacks before destruction. |
+| [rcl](vendor/rcl/rcl) and [rclcpp](vendor/rclcpp/rclcpp) | The C layer permits outstanding publisher loan returns after context shutdown. The C++ layer remembers each loan’s original owner, coordinates per-node type-cache access, retains subscription loans through final release and clears notification callbacks before destruction. |
 | [rmw_agnocast](src/rmw_agnocast/src) | Own ROS handles, graph, QoS matching, message conversion, wait sets, services and events. |
 | [agnocast_transport](src/agnocast_transport) | Register endpoints, map publisher pools, acquire loans and report readiness. |
 | [agnocastlib](src/agnocastlib) | Provide the Agnocast C++ API, executors and bridge independently of the RMW. |

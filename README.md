@@ -88,7 +88,7 @@ first readable access from completion of a private copy.
 
 | Location | Contents and source |
 |---|---|
-| `vendor/rcl/rcl` | [Lyrical 10.4.7](https://github.com/ros2/rcl/tree/ca4e21909c8898e73d529dad04145e7736ffbe90/rcl) with the publisher loan return fix for shutdown. |
+| `vendor/rcl/rcl` | [Lyrical 10.4.7](https://github.com/ros2/rcl/tree/ca4e21909c8898e73d529dad04145e7736ffbe90/rcl) with a [lifecycle extension](qualification/loans/README.md#publisher-shutdown) for returning outstanding publisher loans after context shutdown. |
 | `vendor/rclcpp/rclcpp`, `rclcpp_action`, `rclcpp_lifecycle`, `rclcpp_components` | [Lyrical 32.0.8 branch snapshot](https://github.com/ros2/rclcpp/tree/53681ba39c7c0bd2f889108bad85793c0ab39828) with [client-side cache synchronization](qualification/reliability/concurrency/README.md), loan lifetime fixes and sequential wait changes. |
 | `agnocast_heaphook/`, `agnocast_kmod/` | Host runtime sources from [AWF Agnocast 3.0.0](https://github.com/autowarefoundation/agnocast/tree/cf62796f7b4953001584307b28033b1d982bccff). The pilot driver adds subscriber slot reuse and publisher history reclamation. Both host components sit outside the colcon overlay. |
 | `src/agnocast_transport` | Shared transport and heap hook entry point using 3.0.0 named pools and the ioctl header from agnocast_ioctl_wrapper. |

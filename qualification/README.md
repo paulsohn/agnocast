@@ -5,6 +5,9 @@ is for reviewers who want to repeat the checks in an isolated VM. Its
 COLCON_IGNORE keeps fixtures out of application builds. Select the
 fixture directories explicitly when building tests.
 
+For an offline check of loan ownership, see the [TLA+ models](loans/README.md).
+They cover reader retention, Buffer transfer and shutdown during publication.
+
 ## Shared transport
 
 The full test workspace includes **both** clients. Use a fresh checkout

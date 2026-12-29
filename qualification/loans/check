@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# Run the small model and verify the reason each negative control fails.
+set -euo pipefail
+jar=$(realpath "${TLA_JAR:-$(dirname "$0")/../../build/tla/tla2tools.jar}")
+cd "$(dirname "$0")"
+out=${TLA_OUT:-../../build/tla}
+mkdir -p "$out"
+echo "660e7b331afbf57249801377f8352d12d953c838bf94e1dedd6b4c42bc6766c8  $jar" | sha256sum --check --quiet
+run=$(mktemp -d "$out/check.XXXXXXXX")
+echo "Logs in $(realpath "$run")"
+
+check_case() {
+  local name=$1 expected=$2 message=$3 rc=0 module
+  local log="$run/$name.log" config="$run/$name.cfg"
+  case "$name" in
+    ros-strict)
+      module=PublisherShutdown
+      cp PublisherStrict.cfg "$config" ;;
+    ros-*)
+      module=PublisherShutdown
+      local change
+      case "$name" in
+        ros-pilot) change='' ;;
+        ros-lyrical) change='s/= TRUE/= FALSE/' ;;
+        ros-rcl-only) change='/RememberOrigin\|ReturnRejected/s/TRUE/FALSE/' ;;
+        ros-rclcpp-only) change='/AllowReturn/s/TRUE/FALSE/' ;;
+        ros-no-recovery) change='/ReturnRejected/s/TRUE/FALSE/' ;;
+        ros-retry) change='/RetryError/s/FALSE/TRUE/' ;;
+        *) return 2 ;;
+      esac
+      sed "$change" PublisherShutdown.cfg > "$config" ;;
+    buffer-*)
+      module=BufferHandoff
+      sed "s/Fault = \"none\"/Fault = \"${name#buffer-}\"/" BufferHandoff.cfg > "$config" ;;
+    pilot-*)
+      module=PilotLoans
+      local readers=1 slots=1 path=typed fault=none spec=Spec props=none invariants=all
+      case "$name" in
+        pilot-typed|pilot-view) readers=2; slots=2; path=${name#pilot-}; props=all ;;
+        pilot-fanout) readers=3; props=all ;;
+        pilot-overlap) slots=3; path=view; props=all ;;
+        pilot-grant|pilot-mutable|pilot-handoff|pilot-callback) fault=${name#pilot-} ;;
+        pilot-detach) path=view; fault=detach ;;
+        pilot-history) fault=history; props=Refines; invariants=TypeOK ;;
+        pilot-accounting) fault=leak ;;
+        pilot-leak) fault=leak; props=Drains; invariants=TypeOK ;;
+        pilot-reap) spec=NoReap; props=Reaped ;;
+        pilot-free) spec=NoFree; props=Reclaimed ;;
+        *) echo "unknown check: $name" >&2; exit 2 ;;
+      esac
+      awk -v readers="$readers" -v slots="$slots" -v path="$path" -v fault="$fault" \
+          -v spec="$spec" -v props="$props" -v invariants="$invariants" '
+        $1 == "SPECIFICATION" { $2 = spec }
+        $1 == "ReaderCount" { $3 = readers }
+        $1 == "SlotCount" { $3 = slots }
+        $1 == "Path" { $3 = "\"" path "\"" }
+        $1 == "Fault" { $3 = "\"" fault "\"" }
+        $1 == "INVARIANTS" && invariants != "all" { print "INVARIANT", invariants; next }
+        $1 == "PROPERTIES" && props != "all" { if (props != "none") print "PROPERTY", props; next }
+        { print }
+      ' PilotLoans.cfg > "$config" ;;
+  esac
+  nice -n 15 java -XX:ActiveProcessorCount=1 -XX:+UseSerialGC -Xms48m -Xmx384m \
+    -cp "$jar" tlc2.TLC -workers 1 -fpmem 0.1 -noGenerateSpecTE -fp 1 \
+    -metadir "$run/$name.states" -config "$config" "$module" > "$log" 2>&1 || rc=$?
+  if [[ $rc != "$expected" ]] || ! grep -Fq "$message" "$log"; then
+    tail -35 "$log" >&2
+    exit 1
+  fi
+  echo "$name ($rc) $message"
+  if [[ $rc == 0 ]]; then
+    grep 'distinct states found, 0 states left on queue' "$log" | tail -1
+  else
+    sed -nE 's/^State [0-9]+: (.*)$/\1/p; s/^Back to state ([0-9]+):.*/Loop(\1)/p' "$log" |
+      sed -E 's/ line .*//; s/[<>]//g' | paste -sd ' '
+  fi
+}
+
+check_case ros-pilot 0 'Model checking completed. No error has been found.'
+check_case ros-strict 0 'Model checking completed. No error has been found.'
+check_case ros-lyrical 12 'Invariant RightOwner is violated.'
+check_case ros-rcl-only 12 'Invariant RightOwner is violated.'
+check_case ros-rclcpp-only 12 'Invariant Settled is violated.'
+check_case ros-no-recovery 12 'Invariant Settled is violated.'
+check_case ros-retry 12 'Invariant AtMostOnce is violated.'
+
+check_case buffer-none 0 'Model checking completed. No error has been found.'
+check_case buffer-trustHint 13 'Action property Provenance is violated.'
+check_case buffer-charge 12 'Invariant Budget is violated.'
+check_case buffer-alias 12 'Invariant NoAlias is violated.'
+check_case buffer-ignoreHint 13 'Action property HonorsHint is violated.'
+
+check_case pilot-mutable 12 'Invariant Exclusive is violated.'
+for policy in grant handoff callback; do
+  check_case "pilot-$policy" 12 'Invariant Protected is violated.'
+done
+check_case pilot-detach 12 'Invariant Registered is violated.'
+check_case pilot-accounting 12 'Invariant Accounting is violated.'
+check_case pilot-history 13 'of module CpuOwnership is violated.'
+check_case pilot-leak 13 'Temporal property Drains was violated.'
+check_case pilot-reap 13 'Temporal property Reaped was violated.'
+check_case pilot-free 13 'Temporal property Reclaimed was violated.'
+for policy in fanout overlap typed view; do
+  check_case "pilot-$policy" 0 'Model checking completed. No error has been found.'
+done
