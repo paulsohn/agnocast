@@ -36,6 +36,7 @@
 
   <depend>agnocast_cie_config_msgs</depend>
   <depend>agnocast_cie_thread_configurator</depend>
+  <depend>agnocast_transport</depend>
   <depend>agnocast_ioctl_wrapper</depend>
   <depend>diagnostic_msgs</depend>
   <depend>diagnostic_updater</depend>

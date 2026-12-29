@@ -2,6 +2,7 @@
 
 #include "agnocast/agnocast_callback_info.hpp"
 #include "agnocast/agnocast_ioctl.hpp"
+#include "agnocast/ipc_utils.hpp"
 #include "agnocast/agnocast_public_api.hpp"
 #include "agnocast/agnocast_smart_pointer.hpp"
 #include "agnocast/agnocast_tracepoint_wrapper.h"
@@ -20,10 +21,6 @@
 namespace agnocast
 {
 class Node;
-
-extern std::mutex mmap_mtx;
-
-void map_read_only_area(const pid_t pid, const uint64_t shm_addr, const uint64_t shm_size);
 
 // Get the default callback group from an agnocast::Node for tracepoint use.
 // Defined in .cpp to avoid circular inclusion between agnocast_subscription.hpp and
@@ -430,33 +427,16 @@ public:
         "take(false) instead.");
     }
 
-    publisher_shm_info pub_shm_infos[MAX_PUBLISHER_NUM]{};
-
     union ioctl_take_msg_args take_args;
     take_args.topic_name = {topic_name_.c_str(), topic_name_.size()};
     take_args.subscriber_id = id_;
     take_args.allow_same_message = allow_same_message;
-    take_args.pub_shm_info_addr = reinterpret_cast<uint64_t>(pub_shm_infos);
-    take_args.pub_shm_info_size = MAX_PUBLISHER_NUM;
-
-    {
-      // Must cover the ioctl and the mapping below: it pairs the returned publisher info with the
-      // mmap that makes it usable, and it is what serializes same-subscriber takes for the kernel
-      // module, which holds only read locks. See mmap_mtx in agnocast.cpp.
-      std::lock_guard<std::mutex> lock(mmap_mtx);
-
-      if (ioctl(agnocast_fd, AGNOCAST_TAKE_MSG_CMD, &take_args) < 0) {
-        RCLCPP_ERROR(logger, "AGNOCAST_TAKE_MSG_CMD failed: %s", strerror(errno));
-        close(agnocast_fd);
-        exit(EXIT_FAILURE);
-      }
-
-      for (uint32_t i = 0; i < take_args.ret_pub_shm_num; i++) {
-        const pid_t pid = pub_shm_infos[i].pid;
-        const uint64_t addr = pub_shm_infos[i].shm_addr;
-        const uint64_t size = pub_shm_infos[i].shm_size;
-        map_read_only_area(pid, addr, size);
-      }
+    try {
+      take_and_map(take_args);
+    } catch (const std::system_error & error) {
+      RCLCPP_ERROR(logger, "AGNOCAST_TAKE_MSG_CMD failed: %s", error.what());
+      close(agnocast_fd);
+      exit(EXIT_FAILURE);
     }
 
     if (take_args.ret_addr == 0) {
