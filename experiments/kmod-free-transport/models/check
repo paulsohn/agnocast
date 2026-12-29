@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# All logs and generated configurations stay outside the checkout.
+set -euo pipefail
+jar=$(realpath "${TLA_JAR:?set TLA_JAR to the pinned tla2tools.jar}")
+here=$(cd "$(dirname "$0")" && pwd)
+out=$(mktemp -d "${TMPDIR:-/tmp}/descriptor-tlc.XXXXXXXX")
+echo "TLC logs in $out"
+echo "660e7b331afbf57249801377f8352d12d953c838bf94e1dedd6b4c42bc6766c8  $jar" | sha256sum --check --quiet
+cp "$here"/*.tla "$here/../../../qualification/loans/CpuOwnership.tla" "$out/"
+cd "$out"
+
+run_case() {
+  local module=$1 fault=$2 spec=$3 check=$4 expected=$5 diagnostic=$6 rc=0
+  local name="$module-$fault-$spec"
+  awk -v fault="$fault" -v spec="$spec" -v check="$check" '
+    /^SPECIFICATION/ { $2 = spec }
+    /Fault =/ { $NF = "\"" fault "\"" }
+    /^(INVARIANTS|PROPERTIES)/ && check != "all" {next}
+    {print}
+    END { if (check != "all") print check }
+  ' "$here/$module.cfg" > "$name.cfg"
+  nice -n 19 ionice -c3 java -XX:ActiveProcessorCount=1 -XX:+UseSerialGC -Xms32m -Xmx256m \
+    -cp "$jar" tlc2.TLC -workers 1 -fpmem 0.1 -noGenerateSpecTE -fp 1 \
+    -metadir "$name.states" -config "$name.cfg" "$module" > "$name.log" 2>&1 || rc=$?
+  if [[ $rc != "$expected" ]] || ! grep -Fq "$diagnostic" "$name.log"; then
+    tail -30 "$name.log" >&2
+    exit 1
+  fi
+  echo "$name $diagnostic"
+  if [[ $rc == 0 ]]; then
+    grep 'distinct states found, 0 states left on queue' "$name.log" | tail -1
+  else
+    sed -nE 's/^State [0-9]+: <([^ ]+).*/\1/p' "$name.log" | paste -sd ' '
+  fi
+}
+pass() { run_case "$@" 0 'Model checking completed. No error has been found.'; }
+unsafe_case() { run_case "$1" "$2" Safety "INVARIANT $3" 12 "Invariant $3 is violated."; }
+stuck_case() { run_case "$1" "$2" Spec "PROPERTY $3" 13 "Temporal property $3 was violated."; }
+
+pass DescriptorHandoff none Spec all
+pass DescriptorHandoff lostSocket Safety $'INVARIANTS Protected Accounting\nPROPERTY Refines'
+unsafe_case DescriptorHandoff early Protected
+unsafe_case DescriptorHandoff stale Protected
+unsafe_case DescriptorHandoff fanout Protected
+stuck_case DescriptorHandoff noExit Retired
+stuck_case DescriptorHandoff noReturn IdleReturn
+stuck_case DescriptorHandoff lostSocket LostAfterTake
+pass DescriptorHandoff lostSocket AfterExit all
+pass PoolLease none Spec all
+unsafe_case PoolLease dropLease MappingSafe
+unsafe_case PoolLease ignoreLease Exclusive
+unsafe_case PoolLease wrongPool MappingSafe
+stuck_case PoolLease noWake Delivered
+stuck_case PoolLease waitWriter Released

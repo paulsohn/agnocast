@@ -78,6 +78,8 @@ compare an independent userspace queue against the same contract.
 
 ## Validation sequence
 
+See the [bounded ownership checks](models/README.md) for the protocol assumptions, counterexamples and reproduction steps.
+
 1. Extend the [CPU ownership models](../../qualification/loans/README.md)
    with connection ownership, history, delayed returns and mapping reuse.
    Include negative controls for early reuse and a stale completion.
