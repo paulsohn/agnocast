@@ -54,7 +54,8 @@ SubscriptionBase::SubscriptionBase(
   type_support_(type_support_handle),
   delivered_message_kind_(delivered_message_kind)
 {
-  auto custom_deletor = [node_handle = this->node_handle_](rcl_subscription_t * rcl_subs)
+  auto custom_deletor =
+    [node_handle = this->node_handle_](rcl_subscription_t * rcl_subs) mutable
     {
       if (rcl_subscription_fini(rcl_subs, node_handle.get()) != RCL_RET_OK) {
         RCLCPP_ERROR(
@@ -64,6 +65,8 @@ SubscriptionBase::SubscriptionBase(
         rcl_reset_error();
       }
       delete rcl_subs;
+      // Weak subscription handles can keep the deleter alive after finalization.
+      node_handle.reset();
     };
 
   subscription_handle_ = std::shared_ptr<rcl_subscription_t>(
