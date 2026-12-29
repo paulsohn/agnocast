@@ -142,7 +142,7 @@ inherited anonymous shared mapping. It does not solve independent startup,
 same-address mapping, generation checks on stale releases, peer monitoring,
 concurrent shutdown, crash during a queue operation or allocator cleanup.
 The probe aborts on invariant failure. Its tiny masks and raw handles are
-test fixtures. The next gate is independent processes retaining a real
+test fixtures. The next probe below exercises independent processes retaining a real
 nested C++ allocation through writer replacement and address collisions.
 
 ### Reproduce
@@ -166,3 +166,59 @@ host with GCC 13 and Rust 1.99. Its executable ran directly under a ten
 second timeout in a separate container because CTest recorded the host
 build path. Both containers had private IPC, no network, half a CPU and a
 1 GiB memory limit. No latency measurements were taken.
+
+### Independent process replacement
+
+[replacement.py](replacement.py) starts separate executables in both orders.
+Each participant runs the unmodified 3.0.0 heap hook. Its dynamic dependency
+on libagnocast.so requires a shared library even when the executable exports
+the two callbacks. [pool.cpp](pool.cpp) supplies those callbacks in a private
+fixture library that is never installed. The fixture simulates the loan
+counter around construction. TLSF allocates the real C++ object, its vector
+of rows, long strings and nested vectors. The small frame string lives inline.
+
+Each process reserves one of three 1 MiB ranges before main. A file lock
+protects each address range. The writer sends a memfd, a duplicate of the
+lock descriptor and a pidfd over a Unix socket. Keeping the lock descriptor
+open preserves the reservation after the writer exits. All peers use the
+same temporary directory and never explicitly unlock a shared lease.
+
+[replacement.cpp](replacement.cpp) maps the incoming pool read-only at
+the writer's address. MAP_FIXED_NOREPLACE must reject a conflicting mapping
+and leave its sentinel intact. The fixture then removes its own sentinel
+and retries. A real conflict would require rejecting that connection or
+negotiating another address before allocating pointer-bearing data.
+
+The first writer dies by SIGKILL with a loan outstanding. The reader checks
+the pidfd before retiring the connection and reads the old message again
+while holding the replacement writer's message. With all three ranges
+occupied, another process must exit with code 71 before main. Once the
+old loan is released, a third writer reuses its address. A stale generation
+must fail before a return reaches the Rust connection. The surviving
+writers each collect one completion and destroy their own message.
+
+To include this test, configure B with an absolute path to the heap hook.
+Run in a disposable Linux IPC namespace without /dev/agnocast. The test
+requires pidfd_open, memfd_create and MAP_FIXED_NOREPLACE.
+
+```bash
+cmake -S . -B build-b -DIOX_ROOT="$IOX_ROOT" -DHEAPHOOK="$HEAPHOOK"
+cmake --build build-b
+ctest --test-dir build-b --repeat until-fail:3 --output-on-failure
+```
+
+All three repetitions passed. Across them, 48 writer deaths exercised
+144 nested messages, 144 rejected mapping collisions, 48 exhausted address
+tables and 48 rejected stale returns. The earlier lifetime test also passed
+three times. The container had no Agnocast device and /dev/shm was empty
+afterward. Heap hook SHA-256 was
+`2f3238e076266a3e498373fbf8ad1fcea10fd03c49fb31c27d20c3a32bc343e8`.
+
+This is a controlled Linux ABI experiment with matching C++ builds.
+Each writer sends one publication. Its generation and connection identity
+are assigned by the harness. The socket sequences the test. The next
+step is multiple publications per writer with independently progressing
+readers, delayed returns, and death during setup or handoff. Production
+discovery, generation rollover, ROS client integration and latency remain
+open. Dropping a dead writer's memfd reclaims storage without running C++
+destructors. Types that own external resources need a separate policy.

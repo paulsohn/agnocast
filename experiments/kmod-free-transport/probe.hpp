@@ -1,0 +1,30 @@
+#pragma once
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+
+extern "C" {
+struct Handle;
+Handle *probe_open(uint64_t, bool);
+int probe_send(Handle *, size_t);
+int probe_take(Handle *);
+int probe_release(Handle *, size_t);
+int probe_collect(Handle *);
+int probe_reap(Handle *);
+int probe_writer_died(Handle *);
+void probe_close(Handle *);
+}
+
+#define CHECK(expr)                                                                                \
+  do {                                                                                             \
+    if (!(expr)) {                                                                                 \
+      std::fprintf(stderr, "failed at %d: %s\n", __LINE__, #expr);                                 \
+      std::abort();                                                                                \
+    }                                                                                              \
+  } while (false)
+
+struct Descriptor {
+  uint64_t generation;
+  uint64_t offset;
+};
+static_assert(sizeof(Descriptor) == 16);

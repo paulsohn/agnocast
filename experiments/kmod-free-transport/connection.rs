@@ -151,7 +151,7 @@ pub unsafe extern "C" fn probe_close(h: *mut Handle) {
 }
 
 /// # Safety
-/// Caller has reaped the sole sender and excludes reconnect under this name.
+/// Caller has confirmed the sole sender exited and excludes reconnect under this name.
 /// The surviving reader still owns its mapping and may return the held slot.
 #[no_mangle]
 pub unsafe extern "C" fn probe_writer_died(h: &mut Handle) -> i32 {
