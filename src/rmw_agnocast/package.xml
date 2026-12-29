@@ -1,0 +1,40 @@
+<package format="3">
+  <name>rmw_agnocast</name>
+  <version>0.1.0</version>
+  <description>Experimental Lyrical whole-message RMW with native IPC.</description>
+  <maintainer email="paulsohn@users.noreply.github.com">Paul Sohn</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <depend>agnocast_buffer</depend>
+  <depend>agnocast_transport</depend>
+  <depend>ament_index_cpp</depend>
+  <depend>fastcdr</depend>
+  <depend>rcpputils</depend>
+  <depend>rcutils</depend>
+  <depend>rmw</depend>
+  <depend>rosidl_runtime_c</depend>
+  <depend>rosidl_typesupport_fastrtps_cpp</depend>
+  <depend>rosidl_typesupport_introspection_cpp</depend>
+
+  <!-- Install separately when using RMW_AGNOCAST_GATEWAY_CONFIG.
+       The gateway already depends on this package, so keep this dependency inactive. -->
+  <!-- <exec_depend>rmw_agnocast_gateway</exec_depend> -->
+
+  <test_depend>geometry_msgs</test_depend>
+  <test_depend>python3</test_depend>
+  <test_depend>rcl_interfaces</test_depend>
+  <test_depend>rclcpp</test_depend>
+  <test_depend>rclpy</test_depend>
+  <test_depend>sensor_msgs</test_depend>
+  <test_depend>std_msgs</test_depend>
+  <test_depend>std_srvs</test_depend>
+  <test_depend>visualization_msgs</test_depend>
+
+  <member_of_group>rmw_implementation_packages</member_of_group>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>
