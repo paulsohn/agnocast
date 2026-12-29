@@ -23,18 +23,24 @@ because some cases check exact endpoint counts. The domain isolation test
 also uses the next domain modulo 101.
 
 From the workspace root, source the ROS underlay and any dependency overlays.
-For the packaged 2.4.1 hook, run
+Use the [3.0.0 hook and extended driver](../../../TUTORIAL.md#3-prepare-the-runtime) prepared in the tutorial. Adjust the checkout path if needed.
 
 ```bash
 unset LD_PRELOAD
 export ROS_DOMAIN_ID=73
-export AGNOCAST_HOOK="$(dpkg-query -L agnocast-heaphook-v2.4.1 | grep '/libagnocast_heaphook[.]so$')"
+export AGNOCAST_HOOK="$HOME/rmw_agnocast/build/libagnocast_heaphook.so"
 test -f "$AGNOCAST_HOOK"
 test -r /dev/agnocast
 test -w /dev/agnocast
 export CMAKE_BUILD_PARALLEL_LEVEL=1
 colcon build --executor sequential --packages-up-to rmw_agnocast --cmake-args -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
 source install/local_setup.bash
+python3 src/rmw_agnocast/test/runtime_check.py "$(ros2 pkg prefix rmw_agnocast)/lib/rmw_agnocast/check_runtime" ready
+```
+
+Continue only if the diagnostic exits with status zero. Exit 77 means it skipped the check.
+
+```bash
 colcon test --packages-select rmw_agnocast --return-code-on-test-failure --ctest-args --output-on-failure
 colcon test-result --test-result-base build/rmw_agnocast --verbose
 ```
@@ -66,8 +72,7 @@ delivery stays disabled.
 The `topic_handoff` test moves fixed-size and String publisher loans to
 a worker for publication and cancellation. A separate process checks the
 long string allocated on the worker. Fixed-size loans use pool storage
-directly. Dynamic typed loans use local storage until publish copies the
-message into the pool. Byte Buffer loans have a separate transfer path.
+directly. The worker can allocate the string outside the borrowing thread’s shared allocation scope. Publishing then requires a copy of private storage. Other dynamic loans can already be shared. Byte Buffer loans have a separate transfer path.
 
 The `poll_default` test checks direct reception, descriptor lifetime and
 mixed wakeups. The `poll_events` test hands a queued message to an event
@@ -107,8 +112,8 @@ quota. An isolated test UID can avoid contention with desktop applications.
 
 Use a sourced build and set `AGNOCAST_HOOK` as above. Run the check once
 per environment. Choose the expected state independently of the tool's
-output. Use `ready` with the matching Pilot 4 driver or `missing` without the device.
-The older `compatibility` scenario does not apply to Pilot 4. An incompatible
+output. Use `ready` with the extended 3.0.0 driver or `missing` without the device.
+The `ready` check requires deferred history support. An incompatible
 driver can fail during preload before the diagnostic writes JSON.
 
 ```bash
