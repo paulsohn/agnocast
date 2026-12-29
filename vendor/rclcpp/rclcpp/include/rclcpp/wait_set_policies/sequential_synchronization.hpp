@@ -203,7 +203,7 @@ protected:
     std::shared_ptr<rclcpp::Waitable> && waitable,
     std::shared_ptr<void> && associated_entity,
     std::function<
-      void(std::shared_ptr<rclcpp::Waitable>&&, std::shared_ptr<void> &&)
+      void(std::shared_ptr<rclcpp::Waitable>&&, std::shared_ptr<void>&&)
     > add_waitable_function)
   {
     // Explicitly no thread synchronization.
@@ -235,67 +235,31 @@ protected:
   }
 
   /// Implements wait without any thread-safety.
-  template<class WaitResultT>
+  template<class WaitResultT, class Rebuild, class GetWaitSet, class MakeResult>
   WaitResultT
   sync_wait(
     std::chrono::nanoseconds time_to_wait_ns,
-    std::function<void()> rebuild_rcl_wait_set,
-    std::function<rcl_wait_set_t & ()> get_rcl_wait_set,
-    std::function<WaitResultT(WaitResultKind wait_result_kind)> create_wait_result)
+    Rebuild rebuild_rcl_wait_set,
+    GetWaitSet get_rcl_wait_set,
+    MakeResult create_wait_result)
   {
-    // Assumption: this function assumes that some measure has been taken to
-    // ensure none of the entities being waited on by the wait set are allowed
-    // to go out of scope and therefore be deleted.
-    // In the case of the StaticStorage policy, this is ensured because it
-    // retains shared ownership of all entites for the duration of its own life.
-    // In the case of the DynamicStorage policy, this is ensured by the function
-    // which calls this function, by acquiring shared ownership of the entites
-    // for the duration of this function.
-
-    // Setup looping predicate.
-    auto start = std::chrono::steady_clock::now();
-    std::function<bool()> should_loop = this->create_loop_predicate(time_to_wait_ns, start);
-
-    // Wait until exit condition is met.
-    do {
-      // Rebuild the wait set.
-      // This will resize the wait set if needed, due to e.g. adding or removing
-      // entities since the last wait, but this should never occur in static
-      // storage wait sets since they cannot be changed after construction.
-      // This will also clear the wait set and re-add all the entities, which
-      // prepares it to be waited on again.
-      rebuild_rcl_wait_set();
-
-      rcl_wait_set_t & rcl_wait_set = get_rcl_wait_set();
-
-      // Wait unconditionally until timeout condition occurs since we assume
-      // there are no conditions that would require the wait to stop and reset,
-      // like asynchronously adding or removing an entity, i.e. explicitly
-      // providing no thread-safety.
-
-      // Calculate how much time there is left to wait, unless blocking indefinitely.
-      auto time_left_to_wait_ns = this->calculate_time_left_to_wait(time_to_wait_ns, start);
-
-      // Then wait for entities to become ready.
-      rcl_ret_t ret = rcl_wait(&rcl_wait_set, time_left_to_wait_ns.count());
-      if (RCL_RET_OK == ret) {
-        // Something has become ready in the wait set, and since this class
-        // did not add anything to it, it is a user entity that is ready.
+    // The caller holds the entities throughout the wait. Unlike the thread-safe
+    // policy, this policy adds no interrupt guard and never needs to retry.
+    const auto start = std::chrono::steady_clock::now();
+    rebuild_rcl_wait_set();
+    auto & wait_set = get_rcl_wait_set();
+    const auto remaining = this->calculate_time_left_to_wait(time_to_wait_ns, start);
+    const auto ret = rcl_wait(&wait_set, remaining.count());
+    switch (ret) {
+      case RCL_RET_OK:
         return create_wait_result(WaitResultKind::Ready);
-      } else if (RCL_RET_TIMEOUT == ret) {
-        // The wait set timed out, exit the loop.
-        break;
-      } else if (RCL_RET_WAIT_SET_EMPTY == ret) {
-        // Wait set was empty, return Empty.
+      case RCL_RET_TIMEOUT:
+        return create_wait_result(WaitResultKind::Timeout);
+      case RCL_RET_WAIT_SET_EMPTY:
         return create_wait_result(WaitResultKind::Empty);
-      } else {
-        // Some other error case, throw.
+      default:
         rclcpp::exceptions::throw_from_rcl_error(ret, "rcl_wait() failed");
-      }
-    } while (should_loop());
-
-    // Wait did not result in ready items, return timeout.
-    return create_wait_result(WaitResultKind::Timeout);
+    }
   }
 
   void
