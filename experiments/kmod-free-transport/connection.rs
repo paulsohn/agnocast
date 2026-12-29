@@ -22,6 +22,7 @@ pub struct Handle {
     port: Port,
     // Writer tracks in-flight slots. Reader tracks loans taken and still held.
     slots: i32,
+    count: usize,
 }
 
 fn bit(p: PointerOffset) -> i32 {
@@ -30,21 +31,39 @@ fn bit(p: PointerOffset) -> i32 {
 
 #[no_mangle]
 pub extern "C" fn probe_open(id: u64, writer: bool) -> *mut Handle {
+    probe_open_sized(id, writer, COUNT, 1)
+}
+
+// Test-only sizes. Keep the sign bit free for errors in the mask ABI.
+#[no_mangle]
+pub extern "C" fn probe_open_sized(
+    id: u64,
+    writer: bool,
+    count: usize,
+    depth: usize,
+) -> *mut Handle {
+    if count == 0 || count > 31 || depth == 0 || depth > count {
+        return std::ptr::null_mut();
+    }
     let name = FileName::new(format!("experiment_{id}").as_bytes()).unwrap();
     let builder = <Ipc as ZeroCopyConnection>::Builder::new(&name)
-        .buffer_size(1)
+        .buffer_size(depth)
         .enable_safe_overflow(true)
         .receiver_max_borrowed_chunks_per_channel(2)
         .max_supported_shared_memory_segments(1)
         .number_of_channels(1)
-        .number_of_chunks_per_segment(COUNT);
+        .number_of_chunks_per_segment(count);
     let port = if writer {
         builder.create_sender().map(|tx| Port::Writer(tx, name))
     } else {
         builder.create_receiver().map(Port::Reader)
     };
     match port {
-        Ok(port) => Box::into_raw(Box::new(Handle { port, slots: 0 })),
+        Ok(port) => Box::into_raw(Box::new(Handle {
+            port,
+            slots: 0,
+            count,
+        })),
         Err(e) => {
             eprintln!("{e}");
             std::ptr::null_mut()
@@ -58,7 +77,7 @@ pub extern "C" fn probe_send(h: &mut Handle, slot: usize) -> i32 {
     let Port::Writer(tx, _) = &h.port else {
         return -1;
     };
-    if slot >= COUNT || h.slots & (1 << slot) != 0 {
+    if slot >= h.count || h.slots & (1 << slot) != 0 {
         return -1;
     }
     let Ok(old) = tx.try_send(PointerOffset::new(slot * STRIDE), STRIDE, CHANNEL) else {
@@ -83,7 +102,7 @@ pub extern "C" fn probe_take(h: &mut Handle) -> i32 {
 #[no_mangle]
 pub extern "C" fn probe_release(h: &mut Handle, slot: usize) -> i32 {
     let Port::Reader(rx) = &h.port else { return -1 };
-    if slot >= COUNT || h.slots & (1 << slot) == 0 {
+    if slot >= h.count || h.slots & (1 << slot) == 0 {
         return -1;
     }
     if rx

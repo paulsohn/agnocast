@@ -11,9 +11,11 @@ cd "$out"
 
 run_case() {
   local module=$1 fault=$2 spec=$3 check=$4 expected=$5 diagnostic=$6 rc=0
-  local name="$module-$fault-$spec"
-  awk -v fault="$fault" -v spec="$spec" -v check="$check" '
+  local name="$module-$fault-$spec" slots=${7:-4}
+  if [[ $module == ReaderProgress ]]; then name="$name-$slots"; fi
+  awk -v slots="$slots" -v fault="$fault" -v spec="$spec" -v check="$check" '
     /^SPECIFICATION/ { $2 = spec }
+    /^SlotCount =/ { $3 = slots }
     /Fault =/ { $NF = "\"" fault "\"" }
     /^(INVARIANTS|PROPERTIES)/ && check != "all" {next}
     {print}
@@ -36,6 +38,14 @@ run_case() {
 pass() { run_case "$@" 0 'Model checking completed. No error has been found.'; }
 unsafe_case() { run_case "$1" "$2" Safety "INVARIANT $3" 12 "Invariant $3 is violated."; }
 stuck_case() { run_case "$1" "$2" Spec "PROPERTY $3" 13 "Temporal property $3 was violated."; }
+
+pass ReaderProgress none Spec all
+pass ReaderProgress none Reverse 'PROPERTY SecondProgress'
+run_case ReaderProgress none Spec 'PROPERTY Progress' 13 'Temporal property Progress was violated.' 3
+unsafe_case ReaderProgress evictAll Protected
+unsafe_case ReaderProgress leak Accounting
+stuck_case ReaderProgress block Progress
+stuck_case ReaderProgress noCollect Progress
 
 pass DescriptorHandoff none Spec all
 pass DescriptorHandoff lostSocket Safety $'INVARIANTS Protected Accounting\nPROPERTY Refines'

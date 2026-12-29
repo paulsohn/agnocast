@@ -78,6 +78,8 @@ compare an independent userspace queue against the same contract.
 
 ## Validation sequence
 
+See [capacity and overflow](CAPACITY.md) for reader-count and depth limits.
+
 See the [bounded ownership checks](models/README.md) for the protocol assumptions, counterexamples and reproduction steps.
 
 1. Extend the [CPU ownership models](../../qualification/loans/README.md)

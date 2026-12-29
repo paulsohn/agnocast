@@ -21,13 +21,15 @@ directory printed at startup to inspect full traces.
 
 | Configuration | Distinct states | Result |
 | --- | ---: | --- |
+| Four slots, cooperative reader first | 56,116 | Safety and progress passed |
+| Four slots, cooperative reader second | 56,116 | Progress passed |
 | Descriptor handoff, cooperative endpoints | 7,065 | Safety and progress passed |
 | Lost control socket, no fairness | 11,989 | Safety passed |
 | Lost control socket, abandoned peers eventually exit | 11,989 | Safety and progress passed |
 | Address leases and writer exit | 869 | Safety and progress passed |
 
 The two socket configurations explore the same reachable states with
-different constraints on infinite executions. Eleven additional checks
+different constraints on infinite executions. Sixteen additional checks
 reproduced the expected counterexamples. The silent-reader counterexample
 below is a limitation of the protocol even when implemented correctly.
 
@@ -81,13 +83,65 @@ releasing the current mapping for an old return breaks safety. Missing
 the exit wakeup strands a committed sample. Waiting for a dead writer to
 collect a return prevents local release.
 
+## How much headroom lets a reader keep receiving?
+
+[ReaderProgress](ReaderProgress.tla) uses the [adapter's](../connection.rs)
+depth-one queue, two simultaneous loans per reader and four reusable slots.
+One writer offers each publication to two connections in sequence. A reader
+can take a queued sample and return any held sample while fan-out is in
+progress. The writer keeps the current slot reserved until both submissions
+finish. Overflow displaces only that connection's unread sample.
+
+**Four slots suffice for progress in this model.** A stalled reader may
+hold two loans and leave a third sample unread. The writer needs a fourth
+slot to construct the publication that displaces that unread sample. With
+three slots, TLC reaches the following state even after the cooperative
+reader returns everything.
+
+| Reader | Held | Queued | Awaiting collection |
+| --- | --- | --- | --- |
+| Cooperative | None | None | None |
+| Stalled | 1, 2 | 3 | None |
+
+The writer cannot borrow, so it never reaches the overwrite operation.
+This is a capacity limit specific to these bounds. Extra readers, deeper
+queues, history, multiple simultaneous writers or lack of payload memory
+can change it.
+
+The two positive runs place the cooperative reader first and second in
+the send order. Neither run requires the other reader to take or return
+anything. Both assume continuous demand and weak fairness for the writer,
+the cooperative reader's takes and returns, and collection of completed
+returns from **both** connections. An enabled action that stays enabled
+must eventually run. Queue replacement preserves a nonempty queue. Only
+a take empties it. Repeated transitions between empty and nonempty thus
+establish infinitely many successful takes, with no latency bound or
+promise to deliver every publication.
+
+The projection onto CpuOwnership counts held loans as abstract claims.
+The separate Protected invariant checks both held and queued references.
+Accounting checks that every slot on a connection has exactly one reason
+to remain reserved. Returned slots are modeled as a set until collected.
+This abstracts completion order and notifications. The
+[underlying completion queue](https://github.com/eclipse-iceoryx/iceoryx2/blob/600b2d80c2d44e3a7d938e15689a7e222ca6ac8d/iceoryx2-cal/src/zero_copy_connection/common.rs#L388-L390)
+holds four entries at these bounds.
+
+Five counterexamples distinguish capacity, safety and progress.
+
+- Three slots permit the stall above.
+- Removing every reader's claim on overflow violates protection.
+- Keeping the displaced claim violates accounting.
+- Blocking on a full queue lets the stalled reader stop publication.
+- Failing to collect reader 2's returns can occupy all four slots even
+  when neither reader holds a message. The earlier handoff model examines
+  the wakeups required to collect those returns.
+
 ## Limits
 
-These bounded projections share design rules with the probes. Only the
-descriptor model checks refinement of the CPU contract. Neither checks the
-composition of both projections or proves the C++ and Rust code correct.
-The models assume atomic queue operations, fresh identities and reliable
-exit observation. They omit allocator internals, address negotiation,
-generation wraparound, multiple outstanding slots per connection, overflow
-and OS scheduling. In particular, the single-slot model cannot establish
-continued throughput for another reader while a loan is retained.
+DescriptorHandoff and ReaderProgress both check refinement of the CPU
+contract. The projections are separate. They do not prove the C++ and
+Rust implementation or their composition correct. The multi-slot model
+keeps connections fixed and assumes atomic queue operations. The other
+models examine replacement and death separately. Allocator internals,
+address negotiation, generation wraparound and OS scheduling remain
+outside these checks.
