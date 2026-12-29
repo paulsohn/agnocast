@@ -17,7 +17,7 @@ are first built together, declare the build order in the message package.
 <buildtool_depend>rosidl_storage_cpp</buildtool_depend>
 ```
 
-The [clean workspace test](../../qualification/v3/nested/storage/smoke)
+The [clean workspace test](../../qualification/reliability/storage/smoke)
 generates a library during the same colcon build. There is no type list
 to maintain or second generation command. A package already installed
 without visitors continues to work through its consumer's fallback.
