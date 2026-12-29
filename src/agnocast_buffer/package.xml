@@ -1,0 +1,14 @@
+<package format="3">
+  <name>agnocast_buffer</name>
+  <version>0.1.0</version>
+  <description>Read-only host access to Agnocast-backed ROS buffers.</description>
+  <maintainer email="paulsohn@users.noreply.github.com">Paul Sohn</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>rosidl_buffer</depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>
