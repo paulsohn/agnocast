@@ -1,0 +1,15 @@
+{
+  "dynamic_discovery": false,
+  "network_rmw": "rmw_zenoh_cpp",
+  "heaphook": "/absolute/path/to/libagnocast_heaphook.so",
+  "exports": [
+    {
+      "topic": "/topic",
+      "remap_to": "/from_robot/topic",
+      "type": "std_msgs/msg/String"
+    }
+  ],
+  "imports": [
+    {"topic": "/commands", "remap_from": "/to_robot/commands"}
+  ]
+}
