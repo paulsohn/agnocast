@@ -12,7 +12,7 @@ void write_one(int sock, const sockaddr_un &addr, uint64_t generation)
   int fds[]{backing, lease, static_cast<int>(syscall(SYS_pidfd_open, getpid(), 0))};
   CHECK(fds[2] >= 0);
   Offer offer{reinterpret_cast<uintptr_t>(local.address), generation};
-  transfer(sock, offer, fds, true);
+  CHECK(transfer(sock, offer, fds, true));
   close(fds[2]);
   wait_peer(sock);
   auto m = construct(generation, 0);
@@ -35,7 +35,7 @@ struct Loan {
   {
     sock = accept(listener, nullptr, nullptr);
     CHECK(sock >= 0);
-    transfer(sock, offer, fds, false);
+    CHECK(transfer(sock, offer, fds, false));
     CHECK(offer.generation == expected && offer.address >= base &&
           offer.address < base + slots * bytes && (offer.address - base) % bytes == 0);
     auto wanted = reinterpret_cast<void *>(offer.address);

@@ -49,7 +49,7 @@ struct Offer {
   uint64_t generation;
 };
 // Transfer the backing file, address lease and proof of writer identity together.
-void transfer(int sock, Offer &offer, int (&fds)[3], bool sending)
+template <size_t N> bool transfer(int sock, Offer &offer, int (&fds)[N], bool sending)
 {
   iovec io{&offer, sizeof offer};
   alignas(cmsghdr) char control[CMSG_SPACE(sizeof fds)]{};
@@ -64,14 +64,21 @@ void transfer(int sock, Offer &offer, int (&fds)[3], bool sending)
     c->cmsg_type = SCM_RIGHTS;
     c->cmsg_len = CMSG_LEN(sizeof fds);
     memcpy(CMSG_DATA(c), fds, sizeof fds);
-    CHECK(sendmsg(sock, &msg, 0) == sizeof offer);
+    auto n = sendmsg(sock, &msg, MSG_NOSIGNAL);
+    if (n < 0 && (errno == EPIPE || errno == ECONNRESET))
+      return false;
+    CHECK(n == sizeof offer);
   } else {
-    CHECK(recvmsg(sock, &msg, MSG_CMSG_CLOEXEC) == sizeof offer);
+    auto n = recvmsg(sock, &msg, MSG_CMSG_CLOEXEC);
+    if (n == 0 || (n < 0 && errno == ECONNRESET))
+      return false;
+    CHECK(n == sizeof offer);
     auto c = CMSG_FIRSTHDR(&msg);
     CHECK(!(msg.msg_flags & (MSG_CTRUNC | MSG_TRUNC)) && c && c->cmsg_level == SOL_SOCKET &&
           c->cmsg_type == SCM_RIGHTS && c->cmsg_len == CMSG_LEN(sizeof fds));
     memcpy(fds, CMSG_DATA(c), sizeof fds);
   }
+  return true;
 }
 
 void signal_peer(int fd) { CHECK(write(fd, "!", 1) == 1); }
@@ -93,4 +100,46 @@ Message *construct(uint64_t generation, unsigned slot)
   validate(local.address, generation, slot);
   return m;
 }
+// The writer alone updates the ledger. Each connection owns its own bit.
+// A slot remains live until all queued and borrowed references are gone.
+struct Ledger {
+  Message *messages[4]{};
+  unsigned owners[4]{};
+  unsigned freed = 0;
+
+  unsigned create(uint64_t seq)
+  {
+    for (unsigned i = 0; i < 4; ++i) {
+      if (!messages[i]) {
+        messages[i] = construct(seq, i);
+        return i;
+      }
+    }
+    std::abort();
+  }
+  void release(unsigned reader, int mask)
+  {
+    CHECK(mask >= 0 && mask < 16);
+    for (unsigned i = 0; i < 4; ++i) {
+      if (!(mask & (1 << i)))
+        continue;
+      CHECK(owners[i] & reader);
+      owners[i] &= ~reader;
+      if (!owners[i]) {
+        delete messages[i];
+        messages[i] = nullptr;
+        ++freed;
+      }
+    }
+  }
+  int send(Handle *tx, unsigned reader, unsigned slot)
+  {
+    CHECK(!(owners[slot] & reader));
+    owners[slot] |= reader;
+    int displaced = probe_send(tx, slot);
+    release(reader, displaced);
+    return displaced;
+  }
+};
+
 } // namespace

@@ -258,3 +258,57 @@ and the container's /dev/shm was empty afterward. No throughput inference
 is possible from the socket acknowledgements. Death points are between
 operations. Mid-operation failure, detection without scripted handshakes,
 reconnection during publication and blocking readiness remain open.
+
+### Autonomous connections and blocking notification
+
+[autonomous.cpp](autonomous.cpp) accepts two concurrent readers on a known
+Unix socket. Each connection gets a new identity, queue and pair of eventfds.
+The writer polls the listener, control sockets, peer pidfds, return eventfds
+and a timerfd that generates test publications. Readers block in poll with
+no timeout. Each side clears the relevant event counter before draining the
+queue. Counters can coalesce. The queue determines which slots changed.
+
+The writer sends only after the mapping and receiver are ready. On a clean
+disconnect the writer stops sending to that reader, the reader drains and
+closes its end, and the writer collects returns before confirming retirement.
+This last acknowledgement lets a still-running process reconnect without
+racing cleanup. An unexpected socket closure suspends sends. Only confirmed
+process exit permits forced recovery. This can pin resources if a live peer
+abandons the protocol. A full slot table skips a publication opportunity.
+Neither behavior has been qualified for a production QoS policy.
+
+[autonomous.py](autonomous.py) launches the processes and requests progress
+reports. No publication waits for a reader acknowledgement. One reader
+continues across these changes in the second connection.
+
+- Stop a reader during setup, verify progress on the first and kill the
+  stopped reader. Also kill a reader after opening but before announcing
+  readiness, after take and after release before notification.
+- Stop a reader holding a loan. The first reader advances by at least 12
+  sequence numbers. Resume the stopped reader and revalidate the original
+  nested payload before returning it.
+- Connect the same live reader process six times with increasing identities.
+  Each session validates at least eight samples and drains cleanly.
+
+Two single-publication controls disarm the publisher timer. The normal
+return notification must release the object while the reader is still
+connected. If the reader dies after release before notification, its pidfd
+must trigger retirement with no subsequent publication. In a third case
+the writer dies after enqueue before notification. The blocked reader
+drains and validates the committed message on the exit wakeup.
+
+Run with the build-b configuration above.
+
+```bash
+ctest --test-dir build-b -R autonomous --repeat until-fail:12 --output-on-failure
+ctest --test-dir build-b --output-on-failure
+```
+
+The 12 repeats passed, followed by all four tests passing together. The
+private container had no Agnocast device and /dev/shm was empty at exit.
+The surviving writers checked that every constructed object was destroyed.
+This covers failures between handoff steps. It does not inject failures
+inside an iceoryx2 atomic operation. The harness starts the listener first,
+uses a private directory and assigns a fresh test identity range. Automatic
+rediscovery after writer restart, arbitrary process identity reuse and ROS
+integration are still open. These are functional checks, not timings.

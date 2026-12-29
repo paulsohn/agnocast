@@ -8,48 +8,6 @@ namespace
 constexpr unsigned count = 256;
 constexpr unsigned tail = 32;
 
-// The writer alone updates the ledger. Each connection owns its own bit.
-// A slot remains live until all queued and borrowed references are gone.
-struct Ledger {
-  Message *messages[4]{};
-  unsigned owners[4]{};
-  unsigned freed = 0;
-
-  unsigned create(uint64_t seq)
-  {
-    for (unsigned i = 0; i < 4; ++i) {
-      if (!messages[i]) {
-        messages[i] = construct(seq, i);
-        return i;
-      }
-    }
-    std::abort();
-  }
-  void release(unsigned reader, int mask)
-  {
-    CHECK(mask >= 0 && mask < 16);
-    for (unsigned i = 0; i < 4; ++i) {
-      if (!(mask & (1 << i)))
-        continue;
-      CHECK(owners[i] & reader);
-      owners[i] &= ~reader;
-      if (!owners[i]) {
-        delete messages[i];
-        messages[i] = nullptr;
-        ++freed;
-      }
-    }
-  }
-  int send(Handle *tx, unsigned reader, unsigned slot)
-  {
-    CHECK(!(owners[slot] & reader));
-    owners[slot] |= reader;
-    int displaced = probe_send(tx, slot);
-    release(reader, displaced);
-    return displaced;
-  }
-};
-
 struct Peer {
   int sock, pidfd;
   Handle *tx;
@@ -64,7 +22,7 @@ struct Peer {
     Offer offer{reinterpret_cast<uintptr_t>(local.address), id};
     int fds[]{backing, lease, static_cast<int>(syscall(SYS_pidfd_open, getpid(), 0))};
     CHECK(fds[2] >= 0);
-    transfer(sock, offer, fds, true);
+    CHECK(transfer(sock, offer, fds, true));
     close(fds[2]);
     char c;
     auto n = read(sock, &c, 1);
@@ -164,7 +122,7 @@ void consume(int sock, std::string_view mode)
 {
   Offer offer;
   int fds[3];
-  transfer(sock, offer, fds, false);
+  CHECK(transfer(sock, offer, fds, false));
   auto pool = map_pool(fds[0], reinterpret_cast<void *>(offer.address), PROT_READ);
   CHECK(pool != MAP_FAILED);
   if (mode == "mapped")
