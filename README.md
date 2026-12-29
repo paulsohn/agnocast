@@ -15,9 +15,10 @@ safety qualification. It is unaffiliated with the upstream ROS and Autoware
 projects. The branch starts at AWF Agnocast 3.0.0. The first two merges
 import the pinned Lyrical repositories with their histories.
 
-**Evaluation status.** The [benchmark](EVALUATION.md) covers the experimental
-source tree. The reconstructed checkout still needs its build rehearsal
-and the eight-hour endurance result is pending.
+**Evaluation status.** The reconstructed checkout passed a [clean overlay
+build and launch rehearsal](EVALUATION.md#fresh-installation-rehearsal).
+The [benchmark](EVALUATION.md) used the same package sources in the
+experimental checkout. The eight-hour endurance result is pending.
 
 ## Where to start
 

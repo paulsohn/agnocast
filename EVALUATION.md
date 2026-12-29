@@ -10,10 +10,30 @@ questions. No single ratio describes all three.
 
 The benchmark used the experimental checkout at `4c03599bdee52f64e3143d13cd1c1e69556f284b`
 on an AMD Ryzen 9 8940HX laptop with Linux 7.0.0-44-generic, a Lyrical
-container and the extended Agnocast 3.0.0 driver. The reconstructed layout
-has passed package discovery. A clean build and launch rehearsal is
-pending. The [eight-hour endurance test](qualification/endurance/README.md)
-is a separate check on the experimental binaries. Its result is pending.
+container and the extended Agnocast 3.0.0 driver.
+
+On 30 December 2026, the [tutorial](TUTORIAL.md) overlay built from a clean
+archive of `0a7508c67`. All 14 packages finished in Release mode with
+Clang 21. The five package prefixes resolved to the new install tree and
+`librmw_agnocast.so` had no missing dependencies. This used an existing
+Ubuntu 26.04.1 Lyrical environment in Docker. OS installation and dependency
+provisioning were outside this rehearsal.
+
+Two disposable KVM guests ran the new overlay with a separately built
+driver (`EC5AE9753A89A370697274E`) and the checksum-verified Resolute
+heap hook from option B. The first driver link failed with a missing
+`agnocast_main.o`. Repeating the same build succeeded without source changes.
+
+- The [smoke test](qualification/environment/vm/smoke.bash) verified
+  deferred history, example message delivery and a parameter service call.
+- The second guest recorded eight local messages and eight exported through
+  the Cyclone DDS gateway. Both MCAP files decoded with consecutive sequence
+  numbers. All five messages sent in the reverse direction arrived. The
+  same example nodes also exchanged messages after switching to Cyclone DDS.
+  Both gateway endpoints ran on guest loopback. Physical hosts remain untested.
+
+The [eight-hour endurance test](qualification/endurance/README.md) runs
+separately on the experimental binaries. Its result is pending.
 
 ## One-hop delivery
 
