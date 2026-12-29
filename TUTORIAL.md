@@ -26,7 +26,7 @@ completion acknowledgment, and `KEEP_ALL` histories have explicit limits.
 
 ## 1. Choose where to run the example
 
-Choose one setup. The [installation record](EVALUATION.md#fresh-installation-rehearsal) lists the tested kernels and results.
+Choose one setup. See the [rehearsal status](EVALUATION.md#fresh-installation-rehearsal) before starting.
 
 | Setup | Where to build and load the driver | Where to build the overlay and hook |
 |---|---|---|
@@ -46,7 +46,7 @@ pilot driver is acceptable. If the matching extended driver is already running,
 keep it loaded. Otherwise follow
 [the driver procedure](#build-and-load-the-pilot-driver) on the **host**
 before creating the container. The host needs kernel build tools and Git.
-The rehearsal used an Ubuntu 24.04 host. ROS 2 Lyrical runs inside the container.
+The earlier Pilot 5 rehearsal used an Ubuntu 24.04 host. ROS 2 Lyrical runs inside the container.
 
 On the host, verify that the device exists and create one container.
 

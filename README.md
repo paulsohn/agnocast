@@ -24,7 +24,7 @@ and the eight-hour endurance result is pending.
 | Goal | First step |
 |---|---|
 | Understand how a message travels | [Follow a sample](ARCHITECTURE.md#follow-a-sample) from the publisher to the callback. |
-| Compare latency with the Original Agnocast client | [Median and p95 by workload, middleware and process layout](EVALUATION.md#fine-grid-results) |
+| Compare latency with both Agnocast clients | [Median and p95 by workload, middleware and process layout](EVALUATION.md#fine-grid-results) |
 | Check the published results without installing ROS | [Run the offline Python check](qualification/performance/README.md) or read the [evaluation](EVALUATION.md). |
 | Try an existing ROS project | [Run two nodes and a service call](TUTORIAL.md) and [switch back to Cyclone DDS](TUTORIAL.md#9-check-your-migration-and-roll-back). |
 | Read shared image bytes | [Compare the Buffer view with CPU fallback](TUTORIAL.md#optional-read-only-access-to-shared-buffer-fields) in your application. |
