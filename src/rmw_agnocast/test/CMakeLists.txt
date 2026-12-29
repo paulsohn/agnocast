@@ -25,10 +25,10 @@ contract(deadline std_msgs::std_msgs__rosidl_typesupport_cpp geometry_msgs::geom
 contract(poll std_msgs::std_msgs__rosidl_typesupport_cpp std_srvs::std_srvs__rosidl_typesupport_cpp)
 contract(qos_contract std_msgs::std_msgs__rosidl_typesupport_cpp std_srvs::std_srvs__rosidl_typesupport_cpp)
 contract(queue std_msgs::std_msgs__rosidl_typesupport_cpp)
-contract(reader_failure std_msgs::std_msgs__rosidl_typesupport_cpp agnocast_transport::agnocast_transport
+contract(reader_failure agnocast_buffer::agnocast_buffer std_msgs::std_msgs__rosidl_typesupport_cpp agnocast_transport::agnocast_transport
   rosidl_typesupport_introspection_cpp::rosidl_typesupport_introspection_cpp)
 target_include_directories(reader_failure_check PRIVATE "${PROJECT_SOURCE_DIR}/src")
-contract(retirement std_msgs::std_msgs__rosidl_typesupport_cpp)
+contract(retirement agnocast_buffer::agnocast_buffer std_msgs::std_msgs__rosidl_typesupport_cpp)
 target_include_directories(retirement_check PRIVATE "${PROJECT_SOURCE_DIR}/src")
 contract(rosout rcl_interfaces::rcl_interfaces__rosidl_typesupport_cpp)
 contract(service std_srvs::std_srvs__rosidl_typesupport_cpp)
@@ -92,3 +92,6 @@ add_executable(unsupported_check unsupported_check.cpp)
 target_link_libraries(unsupported_check PRIVATE rmw_agnocast rmw::rmw rcutils::rcutils)
 add_test(NAME unsupported COMMAND unsupported_check)
 set_tests_properties(unsupported PROPERTIES LABELS driverless)
+
+add_executable(reservation_policy_check reservation_policy_check.cpp)
+add_test(NAME reservation_policy COMMAND reservation_policy_check)

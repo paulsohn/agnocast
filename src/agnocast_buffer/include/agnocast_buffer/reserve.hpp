@@ -12,6 +12,19 @@ namespace detail
 using Bytes = rosidl::Buffer<uint8_t>;
 using Request = std::function<bool(Bytes &, size_t)>;
 
+/// Bind the request to the field, not the movable implementation. Even if a
+/// detached Buffer locks the weak reference during retirement, it cannot
+/// enter the writer. Keep this check inside the request so LoanBuffer keeps
+/// its original layout across separately built components.
+template<class Callback>
+std::shared_ptr<Request> bind_request(const Bytes & field, Callback callback)
+{
+  return std::make_shared<Request>(
+    [original = &field, callback](Bytes & data, size_t n) {
+      return &data == original && callback(data, n);
+    });
+}
+
 /// Preserve CPU operations. The inherited clone() deliberately drops the capability.
 // Keep this non-final. Clang can otherwise compare vtable addresses across
 // independently loaded RMW and component libraries instead of using RTTI.

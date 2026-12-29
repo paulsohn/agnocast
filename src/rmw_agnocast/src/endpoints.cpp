@@ -317,15 +317,19 @@ void LocalPublisherLoan::reserve(rosidl::Buffer<uint8_t> & buffer, size_t reques
   capacity = buffer.capacity();
 }
 
+bool LocalPublisherLoan::owns_storage(const std::vector<uint8_t> & storage) const
+{
+  return address && capacity == storage.capacity() &&
+         address == reinterpret_cast<uintptr_t>(storage.data());
+}
+
 bool LocalPublisherLoan::can_transfer(rosidl::Buffer<uint8_t> & buffer) const
 {
   // Bound excess capacity for automatic predictions. An explicit reservation
   // lets the application choose an upper bound before filtering its data.
   auto * cpu = dynamic_cast<rosidl::CpuBufferImpl<uint8_t> *>(buffer.get_impl());
-  return address && cpu &&
-    (hinted || cpu->get_storage().size() >= (capacity + 1) / 2) &&
-    cpu->get_storage().capacity() == capacity &&
-    reinterpret_cast<uintptr_t>(cpu->get_storage().data()) == address;
+  return cpu && owns_storage(cpu->get_storage()) &&
+         (hinted || cpu->get_storage().size() >= (capacity + 1) / 2);
 }
 
 void Writer::destroy(void * p)

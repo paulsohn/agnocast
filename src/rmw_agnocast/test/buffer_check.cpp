@@ -186,9 +186,11 @@ bool check_buffer_loans(rclcpp::Node & node, const std::string & topic)
   auto limited = node.create_publisher<Cloud>(
     topic + "/bounded", rclcpp::QoS(rclcpp::KeepAll()).reliable().transient_local());
   auto first = limited->borrow_loaned_message();
-  first.get().data.resize(16);
+  first.get().data.resize(large);
   limited->publish(std::move(first));
   auto rejected = limited->borrow_loaned_message();
+  if (rejected.get().data.capacity() < large ||
+    !agnocast_buffer::try_reserve(rejected.get().data, large)) return false;
   rejected.get().data.resize(16);
   try {
     limited->publish(std::move(rejected));
@@ -196,6 +198,10 @@ bool check_buffer_loans(rclcpp::Node & node, const std::string & topic)
   } catch (const rclcpp::exceptions::RCLError & error) {
     if (std::string(error.what()).find("exhausted") == std::string::npos) throw;
   }
+
+  // A failed hinted publish must neither defer prediction nor keep the
+  // reservation charged. Either mistake prevents a second 5 MiB prediction.
+  if (limited->borrow_loaned_message().get().data.capacity() < large) return false;
 
   // Teardown must destroy a loan that was handed out but never returned.
   auto marker = std::make_shared<const std::vector<uint8_t>>(1, 1);
@@ -365,6 +371,48 @@ bool check_explicit_reservation(rclcpp::Node & node, const std::string & topic)
   return check(n, false) && check(n / 16, false) && check(n, true);
 }
 
+/// A detached field must decline before entering a live publisher callback.
+bool check_detached_reservation(rclcpp::Node & node, const std::string & topic)
+{
+  using namespace agnocast_buffer;
+  using Cloud = sensor_msgs::msg::PointCloud2;
+  using Bytes = agnocast_buffer::detail::Bytes;
+  size_t calls = 0;
+  Bytes attached;
+  auto request = agnocast_buffer::detail::bind_request(
+    attached, [&](Bytes &, size_t) { ++calls; return false; });
+  attached = Bytes(std::make_unique<agnocast_buffer::detail::LoanBuffer>(request));
+  if (!try_reserve(attached, 32) || calls != 1) return false;
+  auto copy = attached;
+  auto detached = std::move(attached);
+  if (!try_reserve(copy, 64) || !try_reserve(detached, 64) || calls != 1) return false;
+
+  // Only the detached object is touched by the worker. The main thread
+  // independently cancels the original loan and releases the publisher.
+  auto pub = node.create_publisher<Cloud>(topic, 1);
+  Bytes escaped;
+  std::promise<void> started, retired;
+  auto done = retired.get_future();
+  std::future<bool> worker;
+  {
+    auto loan = pub->borrow_loaned_message();
+    escaped = std::move(loan.get().data);
+    worker = std::async(std::launch::async, [&] {
+      bool ok = try_reserve(escaped, 128);
+      started.set_value();
+      while (done.wait_for(0ms) != std::future_status::ready) {
+        ok &= try_reserve(escaped, 256);
+        std::this_thread::yield();
+      }
+      return ok && try_reserve(escaped, 512) && escaped.capacity() >= 512;
+    });
+    started.get_future().wait();
+  }
+  pub.reset();
+  retired.set_value();
+  return worker.get();
+}
+
 int main(int argc, char ** argv)
 {
   if (argc != 2 && argc != 3) return 1;
@@ -390,6 +438,7 @@ int main(int argc, char ** argv)
   if (!roundtrip(*node, std::string(argv[1]) + "/image", image)) return 3;
   if (!check_reuse(*node, std::string(argv[1]) + "/reuse")) return 7;
   if (!check_explicit_reservation(*node, std::string(argv[1]) + "/reserve")) return 8;
+  if (!check_detached_reservation(*node, std::string(argv[1]) + "/detach")) return 9;
   if (!check_buffer_loans(*node, std::string(argv[1]) + "/loans")) return 4;
   node.reset();
   rclcpp::shutdown();

@@ -2,9 +2,11 @@
 
 #include "filter.hpp"
 #include "graph.hpp"
+#include "reservation_policy.hpp"
 #include "sample_queue.hpp"
 
 #include <agnocast/ipc_publisher.hpp>
+#include <agnocast_buffer/reserve.hpp>
 #include <rosidl_buffer/buffer.hpp>
 #include <rcpputils/shared_library.hpp>
 
@@ -99,11 +101,13 @@ struct LocalPublisherLoan
 {
   explicit LocalPublisherLoan(const MessageMembers & members) : message(members) {}
   LocalMessage message;
-  /// Only the publisher knows the callback type. Dropping it revokes reservation.
-  std::shared_ptr<void> request;
+  /// The attached field holds only a weak reference to this capability.
+  std::shared_ptr<agnocast_buffer::detail::Request> request;
   bool hinted{};
   /// Try a bounded shared allocation without changing the generated field length.
   void reserve(rosidl::Buffer<uint8_t> & buffer, size_t requested, size_t available);
+  /// Both explicit reuse and final transfer require the same allocation.
+  bool owns_storage(const std::vector<uint8_t> & storage) const;
   /// Check that the original pool allocation survived resizing or backend replacement.
   bool can_transfer(rosidl::Buffer<uint8_t> & buffer) const;
   uintptr_t address{};
@@ -143,14 +147,10 @@ private:
   };
   std::map<void *, SharedLoan> borrowed;
 
-  // Bound speculative pool reservations across outstanding application loans.
-  static constexpr size_t reservation_budget = 8 * 1024 * 1024;
   std::optional<size_t> buffer_offset;
-  size_t next_capacity{};
-  size_t recent_sizes[4]{};
-  size_t recent_index{};
-  bool defer_reservation{};
-  size_t predict_capacity(size_t bytes) const;
+  ReservationPolicy reservations;
+  bool request_reservation(void * message, rosidl::Buffer<uint8_t> & field, size_t bytes);
+  size_t remaining_budget() const { return ReservationPolicy::budget - reserved_bytes; }
   size_t reserved_bytes{};  // Includes extracted loans until publish or cancellation completes.
   std::map<void *, std::unique_ptr<LocalPublisherLoan>> local_loans;
   /// Locate the direct byte field selected by C++ introspection.
