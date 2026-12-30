@@ -2,6 +2,8 @@
 #include "rmw_agnocast.hpp"
 
 #include <chrono>
+#include <cstdlib>
+#include <string_view>
 #include <new>
 #include <optional>
 
@@ -69,11 +71,65 @@ struct WaitInputs
   }
 };
 
+// Experimental wait-set-local scheduling hints. They never postpone route
+// readiness or replace the worker. Only actual subscriber readiness trains them.
+struct ArrivalWindow
+{
+  using Clock = std::chrono::steady_clock;
+  using Time = Clock::time_point;
+  using Duration = Clock::duration;
+  enum Mode {blocking, fixed, recent, predicted};
+  static Mode select()
+  {
+    const char * value = std::getenv("D6_WAIT");
+    if (!value) return blocking;
+    const std::string_view mode(value);
+    if (mode == "fixed") return fixed;
+    if (mode == "recent") return recent;
+    if (mode == "predicted") return predicted;
+    return blocking;
+  }
+
+  Mode mode = select();
+  Time last{}, begin{}, end{};
+  Duration period{};
+
+  void observe(Time now)
+  {
+    using namespace std::chrono_literals;
+    if (mode == blocking || mode == fixed) return;
+    auto elapsed = now - last;
+    last = now;
+    if (elapsed > 250ms || elapsed < 1ms) {
+      period = Duration{};
+      end = now;
+      return;
+    }
+    // Reset on a rate change. Filter modest jitter over recent arrivals.
+    if (elapsed < period / 2 || elapsed > period * 2)
+      period = elapsed;
+    else
+      period += (elapsed - period) / 4;
+    begin = mode == recent ? now : now + period - 4ms;
+    end = now + period + 4ms;
+  }
+
+  Time next(Time now) const
+  {
+    using namespace std::chrono_literals;
+    if (mode == fixed) return now + 1ms;
+    if (now >= end) return Time::max();
+    if (now < begin) return begin;
+    return std::min(end, now + 1ms);
+  }
+};
+
 struct LocalWaitSet : rmw_wait_set_t
 {
   std::condition_variable changed;
   WaitRegistry::WaitSignal signal;
   int worker_fd = -1;
+  ArrivalWindow window;
   ~LocalWaitSet()
   {
     if (worker_fd >= 0) close(worker_fd);
@@ -172,8 +228,11 @@ rmw_ret_t rmw_wait(
       while (true) {
         const bool already_ready = active();
         timespec ts{};
-        if (!already_ready && timeout) {
-          auto remaining = std::max(Clock::duration::zero(), end - Clock::now());
+        const auto now = Clock::now();
+        const auto until = competing ? std::min(end, local.window.next(now)) : end;
+        const bool bounded = already_ready || until != Clock::time_point::max();
+        if (!already_ready && bounded) {
+          auto remaining = std::max(Clock::duration::zero(), until - now);
           auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(remaining).count();
           ts = {ns / 1000000000, ns % 1000000000};
         }
@@ -181,7 +240,7 @@ rmw_ret_t rmw_wait(
         // before polling and reacquire it before inspecting the queues.
         lock.unlock();
         int n = ppoll(
-          descriptors.data(), descriptors.size(), timeout || already_ready ? &ts : nullptr,
+          descriptors.data(), descriptors.size(), bounded ? &ts : nullptr,
           nullptr);
         if (n < 0 && errno != EINTR) {
           RMW_SET_ERROR_MSG("native ppoll failed");
@@ -224,6 +283,8 @@ rmw_ret_t rmw_wait(
         awake = active();
         if (awake || (timeout && Clock::now() >= end)) break;
       }
+      if (competing && awake && ready(starts.front().second))
+        local.window.observe(Clock::now());
     } else if (!active()) {
       auto & changed = local.changed;
       WaitRegistry::ScopedWaiter registration(s->waits, subs, changed);
