@@ -23,7 +23,7 @@ namespace endpoints __attribute__((visibility("hidden")))
 {
 using rosidl_typesupport_introspection_cpp::MessageMembers;
 
-/// A prepared frame stores primitive spans followed by length-prefixed string bytes.
+/// A prepared frame stores primitive spans followed by counted strings and message sequences.
 /// Other writers keep the original CDR representation. Only the sender owns the vectors.
 struct BufferFrame
 {
@@ -40,7 +40,7 @@ struct RpcFrame
 };
 
 struct BufferPlan;
-/// Resolve fixed field locations once. Variable-layout messages keep the recursive conversion.
+/// Prepare metadata access once. Runtime-dependent Buffer locations use generic conversion.
 std::shared_ptr<const BufferPlan> make_buffer_plan(const MessageMembers & members);
 
 struct Endpoint

@@ -37,9 +37,30 @@ bool roundtrip(rclcpp::Node & node, const std::string & topic, Message message)
     if (std::chrono::steady_clock::now() >= deadline) return false;
     std::this_thread::sleep_for(1ms);
   }
+  if (received.data.get_backend_type() != "cpu") return false;
+  message.data[0] = 81;
+  if (received != message) return false;
+
+  // A recorder must see ordinary CDR, and serialized publishers must still
+  // reach the typed reader after its endpoint has prepared a metadata plan.
+  pub->publish(message);
+  rclcpp::SerializedMessage wire;
+  while (!sub->take_serialized(wire, info)) {
+    if (std::chrono::steady_clock::now() >= deadline) return false;
+    std::this_thread::sleep_for(1ms);
+  }
+  Message decoded;
+  rclcpp::Serialization<Message> codec;
+  codec.deserialize_message(&wire, &decoded);
+  if (decoded != message) return false;
+  pub->publish(wire);
+  received = Message{};
+  while (!sub->take(received, info)) {
+    if (std::chrono::steady_clock::now() >= deadline) return false;
+    std::this_thread::sleep_for(1ms);
+  }
   sub.reset();
   pub.reset();
-  message.data[0] = 81;
   return received.data.get_backend_type() == "cpu" && received == message;
 }
 
@@ -69,6 +90,10 @@ bool check_reuse(rclcpp::Node & node, const std::string & topic)
       std::shared_ptr<const Bytes>(new Bytes(128), release)));
     Cloud source;
     source.data.resize(128, i);
+    if (i == 1) {
+      source.fields.resize(3);
+      source.fields[2].name.assign(80, 'x');
+    }
     pub->publish(source);
     const auto deadline = std::chrono::steady_clock::now() + 3s;
     size_t count = 0;
@@ -82,6 +107,7 @@ bool check_reuse(rclcpp::Node & node, const std::string & topic)
       }
       if (!count) std::this_thread::sleep_for(1ms);
     }
+    if (destination.fields != source.fields) return false;
     if (releases != i || destination.data.size() != 128 || destination.data[0] != i) return false;
   }
   return true;
@@ -104,6 +130,10 @@ bool check_buffer_loans(rclcpp::Node & node, const std::string & topic)
     const bool transfer = size && size <= data.capacity() && data.capacity() <= 2 * size;
     previous_size = size;
     data.resize(size, 42);
+    auto & fields = loan.get().fields;
+    fields.resize(size % 5);
+    for (auto & field : fields) field.name.assign(64, 'a');
+    const auto expected_fields = fields;
     auto address = reinterpret_cast<uintptr_t>(data.data());
     // The extra loan goes out of scope on a different thread without publishing.
     auto unused = pub->borrow_loaned_message();
@@ -116,6 +146,7 @@ bool check_buffer_loans(rclcpp::Node & node, const std::string & topic)
       if (std::chrono::steady_clock::now() >= until) return false;
       std::this_thread::sleep_for(1ms);
     }
+    if (received.fields != expected_fields) return false;
     auto view = agnocast_buffer::try_share(received.data);
     if (!view || view->size() != size || (size && view->back() != 42)) return false;
     if (size && (reinterpret_cast<uintptr_t>(view->data()) == address) != transfer) return false;
@@ -429,6 +460,10 @@ int main(int argc, char ** argv)
       !check_codec_lookup(*node, std::string(argv[1]) + "/retry", false))
     return 6;
   sensor_msgs::msg::PointCloud2 cloud;
+  cloud.fields.resize(1);
+  cloud.fields.front().name.assign(64, 'x');
+  cloud.fields.front().count = 1;
+  cloud.fields.front().datatype = sensor_msgs::msg::PointField::UINT8;
   cloud.point_step = 1;
   cloud.row_step = 4096;
   sensor_msgs::msg::Image image;

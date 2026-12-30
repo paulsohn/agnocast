@@ -1,4 +1,5 @@
 #include "message_codec.hpp"
+#include "metadata_plan.hpp"
 #include "serialized_message.hpp"
 
 #include <agnocast_buffer/agnocast_buffer.hpp>
@@ -11,158 +12,10 @@ namespace rmw_agnocast::endpoints
 {
 using namespace rosidl_typesupport_introspection_cpp;
 
-struct BufferFields
-{
-  std::vector<size_t> buffers;
-  std::vector<size_t> strings;
-};
-
-// Build the copy schedule once. Only primitive subobjects are copied, never
-// message padding, container control blocks or C++ object headers.
-struct CopyPlan
-{
-  const MessageMembers * type;
-  struct Span
-  {
-    size_t offset, bytes;
-  };
-  std::vector<Span> spans;
-  /// Extend the copy plan with the fixed-size fields at the supplied base offset.
-  bool append(const MessageMembers & members, size_t base, BufferFields * fields = nullptr)
-  {
-    for (size_t i = 0; i < members.member_count_; ++i) {
-      const auto & f = members.members_[i];
-      if (fields && f.is_rosidl_buffer_ && f.type_id_ == ROS_TYPE_UINT8) {
-        fields->buffers.push_back(base + f.offset_);
-        continue;
-      }
-      if (fields && f.type_id_ == ROS_TYPE_STRING && !f.is_array_) {
-        fields->strings.push_back(base + f.offset_);
-        continue;
-      }
-      if (f.is_rosidl_buffer_ || (f.is_array_ && (!f.array_size_ || f.is_upper_bound_)))
-        return false;
-      size_t offset = base + f.offset_, count = f.is_array_ ? f.array_size_ : 1;
-      if (f.type_id_ == ROS_TYPE_MESSAGE) {
-        const auto & nested = *static_cast<const MessageMembers *>(f.members_->data);
-        for (size_t n = 0; n < count; ++n)
-          if (!append(nested, offset + n * nested.size_of_, fields)) return false;
-        continue;
-      }
-      size_t width;
-      switch (f.type_id_) {
-        case ROS_TYPE_BOOLEAN:
-          width = sizeof(bool);
-          break;
-        case ROS_TYPE_CHAR:
-        case ROS_TYPE_OCTET:
-        case ROS_TYPE_INT8:
-        case ROS_TYPE_UINT8:
-          width = 1;
-          break;
-        case ROS_TYPE_WCHAR:
-        case ROS_TYPE_INT16:
-        case ROS_TYPE_UINT16:
-          width = 2;
-          break;
-        case ROS_TYPE_FLOAT:
-        case ROS_TYPE_INT32:
-        case ROS_TYPE_UINT32:
-          width = 4;
-          break;
-        case ROS_TYPE_DOUBLE:
-        case ROS_TYPE_INT64:
-        case ROS_TYPE_UINT64:
-          width = 8;
-          break;
-        case ROS_TYPE_LONG_DOUBLE:
-          width = sizeof(long double);
-          break;
-        default:
-          return false;
-      }
-      spans.push_back({offset, count * width});
-    }
-    return true;
-  }
-  /// Apply the prepared byte ranges to an initialized destination message.
-  void copy(const void * source, void * dest) const
-  {
-    for (auto span : spans)
-      std::memcpy(
-        static_cast<char *>(dest) + span.offset, static_cast<const char *>(source) + span.offset,
-        span.bytes);
-  }
-};
-
-/// Offsets are relative to an initialized C++ object. No message addresses are cached.
-struct BufferPlan
-{
-  CopyPlan primitives;
-  BufferFields fields;
-
-  size_t bytes{};
-
-  /// Encode fixed spans and counted strings into one shared allocation.
-  void store(const void * source, std::vector<uint8_t> & out) const
-  {
-    const auto * base = static_cast<const char *>(source);
-    auto field = [&](size_t offset) -> const std::string & {
-      return *reinterpret_cast<const std::string *>(base + offset);
-    };
-    size_t total = bytes;
-    for (auto offset : fields.strings) {
-      const size_t n = field(offset).size();
-      if (out.max_size() - total < sizeof(n) || n > out.max_size() - total - sizeof(n))
-        throw std::length_error("shared string metadata too large");
-      total += sizeof(n) + n;
-    }
-    out.resize(total);
-    size_t pos = 0;
-    for (const auto & span : primitives.spans) {
-      std::memcpy(out.data() + pos, base + span.offset, span.bytes);
-      pos += span.bytes;
-    }
-    for (auto offset : fields.strings) {
-      const auto & value = field(offset);
-      const size_t n = value.size();
-      std::memcpy(out.data() + pos, &n, sizeof(n));
-      pos += sizeof(n);
-      std::memcpy(out.data() + pos, value.data(), n);
-      pos += n;
-    }
-  }
-
-  /// Check each length before copying into the initialized destination.
-  void restore(const std::vector<uint8_t> & in, void * target) const
-  {
-    auto * base = static_cast<char *>(target);
-    size_t pos = 0;
-    auto consume = [&](size_t n) {
-      if (n > in.size() - pos) throw std::runtime_error("short shared metadata");
-      const auto * data = in.data() + pos;
-      pos += n;
-      return data;
-    };
-    for (const auto & span : primitives.spans)
-      std::memcpy(base + span.offset, consume(span.bytes), span.bytes);
-    for (auto offset : fields.strings) {
-      size_t n;
-      std::memcpy(&n, consume(sizeof(n)), sizeof(n));
-      reinterpret_cast<std::string *>(base + offset)->assign(
-        reinterpret_cast<const char *>(consume(n)), n);
-    }
-    if (pos != in.size()) throw std::runtime_error("trailing shared metadata");
-  }
-};
-
 std::shared_ptr<const BufferPlan> make_buffer_plan(const MessageMembers & members)
 {
   auto plan = std::make_shared<BufferPlan>();
-  plan->primitives.type = &members;
-  if (!plan->primitives.append(members, 0, &plan->fields)) return {};
-  if (plan->fields.buffers.empty()) return {};
-  for (const auto & span : plan->primitives.spans) plan->bytes += span.bytes;
+  if (!plan->build(members)) return {};
   return plan;
 }
 

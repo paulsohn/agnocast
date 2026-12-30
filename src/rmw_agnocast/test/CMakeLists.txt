@@ -95,3 +95,12 @@ set_tests_properties(unsupported PROPERTIES LABELS driverless)
 
 add_executable(reservation_policy_check reservation_policy_check.cpp)
 add_test(NAME reservation_policy COMMAND reservation_policy_check)
+
+add_executable(metadata_plan_check metadata_plan_check.cpp)
+target_compile_features(metadata_plan_check PRIVATE cxx_std_17)
+target_include_directories(metadata_plan_check PRIVATE "${PROJECT_SOURCE_DIR}/src")
+target_link_libraries(metadata_plan_check PRIVATE
+  sensor_msgs::sensor_msgs__rosidl_typesupport_introspection_cpp
+  rosidl_typesupport_introspection_cpp::rosidl_typesupport_introspection_cpp)
+add_test(NAME metadata_plan COMMAND metadata_plan_check)
+set_tests_properties(metadata_plan PROPERTIES LABELS driverless)
