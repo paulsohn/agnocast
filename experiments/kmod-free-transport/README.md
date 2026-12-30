@@ -469,8 +469,9 @@ remain in the Agnocast allocator.
 The transport implements IpcPublisher, IpcSubscription and the final
 ipc_shared_ptr return. The RMW keeps its usual message construction,
 admission, loan registry, Buffer handling and deferred destructor paths.
-Its experimental build uses endpoint readiness for matched counts and
-enables the userspace retirement ledger without a driver ioctl. ROS graph
+Its experimental build caps compatible graph counts by connected peer
+counts and enables the userspace retirement ledger without a driver ioctl.
+ROS graph
 registration alone allowed a first publication before the reader had
 mapped its descriptor page. The runtime diagnostic reports the selected
 protocol and device absence.
@@ -617,8 +618,11 @@ The transport uses safe overflow for unread entries. Application loans
 can still consume all receiver credits and stall that connection.
 Unbounded KEEP_ALL, general reliable delivery, simultaneous loss of both
 peers and recovery from failed mappings remain outside qualification.
-The ROS tests disable rosout and parameter services. Full node defaults,
-native client graph operations, gateways, full-graph latency and endurance are open.
+The focused mesh tests disable rosout and parameter services. The
+[broader qualification](application/README.md) covers RMW contracts,
+component loading, crop, synchronization and road replay. Durable history
+and immediate rosout matching remain open, along with native client graph
+operations, gateways and endurance.
 Normal builds still select the driver.
 
 
