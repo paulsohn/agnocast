@@ -11,6 +11,54 @@ adds single-threaded loan and shared-view controls. Its
 [latency ratios](qualification/performance/matched/pilot6-native-latency.csv)
 are separate from the earlier measurements below.
 
+## What Pilot 6 achieved
+
+The [matched replay](qualification/performance/matched/pilot6-native-latency.csv)
+compares latency on one laptop. Each ratio divides the Pilot 6 result by
+the native result for the same statistic, using the median across launches.
+The 1.20× engineering target held for **time from starting preparation to a
+readable combined cloud** in the optimized three-LiDAR cases below. It did
+not hold across all applications or isolated deliveries.
+
+| Application and start condition | Median | p95 |
+|---|---:|---:|
+| Coarse grid, fresh | 1.08× | 1.14× |
+| Fine grid, fresh | 1.10× | 1.18× |
+| Fine grid, after traffic | 1.10× | 1.15× |
+| Motion compensation, fresh | 1.06× | 1.19× |
+| Motion compensation, after traffic | 1.05× | 1.09× |
+
+These cases compare Buffer-aware Pilot 6 applications using publisher loans
+with the split native client constructing outputs directly in loans. The
+baseline fine-grid application without those optimizations took 3.41× median
+and 1.83× p95 against native direct construction on a fresh start. Even a
+shorter straight crop pipeline at 10 Hz took 1.35× median and 1.01× p95
+against the Original (coupled) Agnocast client.
+
+For **one-hop delivery**, the original client used its bundled executor.
+Pilot 6 used standalone CIE for the payload suite. Across 13 configurations
+the median of the median ratios was **1.28×** and the median of the p95
+ratios was **1.40×**. Each configuration counts once. This selection uses
+shared Image views and excludes all three ordinary CPU Image rows. Across
+all 16 configurations the corresponding figures were 1.29× and 1.43×.
+All 16 exceeded 1.20× at p95.
+
+| One-hop case | Median | p95 |
+|---|---:|---:|
+| Path, 512 poses, 50 Hz | 1.25× | 1.37× |
+| Shared Image, 4 MiB, 10 Hz | 1.31× | 1.43× |
+| Private CPU Image, 4 MiB, 10 Hz | 5.35× | 5.56× |
+| Separate cloud processes, CIE, 1 MiB, 50 Hz | 2.90× | 1.64× |
+| Separate cloud processes, single-threaded, 1 MiB, 50 Hz | 3.04× | 2.05× |
+
+The separate cloud fixture measures time to a readable view before a private
+copy. Pilot 6 used a publisher loan and shared view. Both native cloud
+executors used a 1 ms wait timeout. Pilot 6 retained its ordinary blocking
+wait. At 50 Hz the CIE medians were 53.13 and 18.31 µs respectively.
+These comparisons include wakeup policy and executor work. The cloud
+fixture is outside the 16 payload configurations. The earlier campaign
+below used different native timeout settings.
+
 ## Fresh installation rehearsal
 
 The benchmark used the experimental checkout at `4c03599bdee52f64e3143d13cd1c1e69556f284b`
