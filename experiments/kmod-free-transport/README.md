@@ -602,8 +602,8 @@ process pools of 32 MiB each. The queue guard accepts reader and retained
 history depths through 65,536. Payload space, shared memory, file
 descriptors and threads can limit capacity much earlier. Each route still
 has a worker, and each connection needs descriptors and table storage.
-The writer still visits every active reader and scans its outstanding
-payload list on publication. A live peer that stays suspended can delay
+The writer visits every active reader. Its [reclamation queue](PUBLICATION.md)
+eliminates the history scan and retains reusable metadata at peak capacity. A live peer that stays suspended can delay
 shutdown. A closed control socket alone cannot establish process death.
 
 The transport uses safe overflow for unread entries. Application loans

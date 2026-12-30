@@ -14,7 +14,6 @@
 #include <algorithm>
 #include <deque>
 #include <fstream>
-#include <list>
 #include <map>
 #include <memory>
 #include <set>
@@ -228,12 +227,66 @@ struct Request
   char topic[TOPIC_NAME_BUFFER_SIZE];
 };
 
-// A publication has a single destructor, regardless of the number of
-// connections or their independent slot indices.
+// The writer mutex serializes publication, eviction, peer death and returns.
+// The initial claim keeps a message alive until fan-out is complete, even
+// when a publication has neither readers nor transient-local history.
 struct Payload
 {
   uint64_t ptr, serial;
-  size_t owners = 0;
+  size_t owners;
+  Payload * next;
+};
+
+class Ledger
+{
+  // End insertion preserves references. Recycle metadata only after the
+  // RMW has been given the old address for typed destruction.
+  std::deque<Payload> storage;
+  Payload * unused = nullptr;
+  Payload * first = nullptr;
+  Payload * last = nullptr;
+  size_t live = 0;
+
+public:
+  Payload & acquire(uint64_t ptr, uint64_t serial)
+  {
+    Payload * p = unused;
+    if (p)
+      unused = p->next;
+    else
+      p = &storage.emplace_back();
+    ++live;
+    *p = {ptr, serial, 1, nullptr};
+    return *p;
+  }
+  void release(Payload & p)
+  {
+    CHECK(p.owners);
+    if (--p.owners) return;
+    --live;
+    if (last)
+      last->next = &p;
+    else
+      first = &p;
+    last = &p;
+  }
+  template <class Batch>
+  void collect(Batch & batch)
+  {
+    while (first && batch.ret_released_num < MAX_RELEASE_NUM) {
+      auto * p = first;
+      first = p->next;
+      if (!first) last = nullptr;
+      batch.ret_released_addrs[batch.ret_released_num++] = p->ptr;
+      p->next = unused;
+      unused = p;
+    }
+  }
+  bool more_after_disconnect() const
+  {
+    CHECK(!live);
+    return first != nullptr;
+  }
 };
 
 // Each endpoint has one blocking event loop. A registration
@@ -267,6 +320,7 @@ void dispatch_ready(int loop, Visit visit)
 
 struct Outgoing
 {
+  Ledger & ledger;
   File sock, death;
   File data{eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)};
   File returns{eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)};
@@ -278,7 +332,7 @@ struct Outgoing
   std::vector<Payload *> slots;
   std::vector<size_t> free_slots;
 
-  explicit Outgoing(int fd) : sock(fd), death(peer_pidfd(fd)) {}
+  Outgoing(int fd, Ledger & owner) : ledger(owner), sock(fd), death(peer_pidfd(fd)) {}
   bool setup(const std::string & topic)
   {
     Request request{};
@@ -307,8 +361,8 @@ struct Outgoing
   void release(size_t i)
   {
     auto & p = slots.at(i);
-    CHECK(p && p->owners);
-    --p->owners;
+    CHECK(p);
+    ledger.release(*p);
     p = nullptr;
     free_slots.push_back(i);
   }
@@ -403,7 +457,7 @@ struct Writer
   File loop{epoll_create1(EPOLL_CLOEXEC)};
   uint64_t next = 0;
   std::map<uint64_t, Outgoing> peers;
-  std::list<Payload> objects;
+  Ledger ledger;
   std::deque<Payload *> history;
   uint64_t serial = 0;
   bool retiring = false, done = false;
@@ -445,7 +499,7 @@ struct Writer
           if (retiring || done) return;
           int fd = accept4(listener, nullptr, nullptr, SOCK_CLOEXEC);
           if (fd < 0) return;
-          auto & peer = peers.try_emplace(++next, fd).first->second;
+          auto & peer = peers.try_emplace(++next, fd, ledger).first->second;
           watch(loop, peer.death, next, Death);
           watch(loop, peer.sock, next, Socket);
           watch(loop, peer.returns, next, ReturnsReady);
@@ -464,36 +518,38 @@ struct Writer
       if (done) return;
     }
   }
-  template <class Batch>
-  void collect(Batch & batch)
-  {
-    for (auto it = objects.begin(); it != objects.end();) {
-      if (it->owners) {
-        ++it;
-        continue;
-      }
-      if (batch.ret_released_num == MAX_RELEASE_NUM) break;
-      batch.ret_released_addrs[batch.ret_released_num++] = it->ptr;
-      it = objects.erase(it);
-    }
-  }
   ioctl_publish_msg_args publish(uint64_t ptr)
   {
     std::lock_guard guard(mutex);
     CHECK(!retiring && is_in_local_mempool(reinterpret_cast<void *>(ptr), 1));
     ioctl_publish_msg_args batch{};
-    collect(batch);
-    auto & p = objects.emplace_back(Payload{ptr, ++serial});
+    // Complete all potentially allocating work before the first submission
+    // and before removing any address from the reclamation queue.
+    Payload * claim;
+    bool reserved = false;
+    try {
+      if (depth) {
+        history.push_back(nullptr);
+        reserved = true;
+      }
+      claim = &ledger.acquire(ptr, ++serial);
+    } catch (const std::bad_alloc &) {
+      if (reserved) history.pop_back();
+      throw PublishRejected{};
+    }
+    if (depth) history.back() = claim;
+    auto & p = *claim;
+    ledger.collect(batch);
     if (depth) {
-      history.push_back(&p);
       ++p.owners;
       if (history.size() > depth) {
-        --history.front()->owners;
+        ledger.release(*history.front());
         history.pop_front();
       }
     }
     for (auto & [key, peer] : peers)
       if (peer.state == State::Active) peer.submit(p);
+    ledger.release(p);
     return batch;
   }
 };
@@ -532,14 +588,14 @@ bool IpcPublisher::remove_publisher_batch(ioctl_retire_publisher_args & request)
     std::lock_guard guard(w.mutex);
     if (!w.retiring) {
       w.retiring = true;
-      for (auto * p : w.history) --p->owners;
+      for (auto * p : w.history) w.ledger.release(*p);
       w.history.clear();
       notify(w.wake);
     }
-    w.collect(request.batch);
+    w.ledger.collect(request.batch);
     if (!w.peers.empty())
       request.ret_pending = 1;
-    else if (!w.objects.empty())
+    else if (w.ledger.more_after_disconnect())
       request.batch.ret_more = 1;
     if (request.ret_pending || request.batch.ret_more) return true;
   }

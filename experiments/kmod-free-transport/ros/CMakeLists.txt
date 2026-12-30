@@ -15,3 +15,10 @@ target_link_libraries(mesh PRIVATE rclcpp::rclcpp std_msgs::std_msgs__rosidl_typ
 add_executable(local_history local.cpp)
 target_link_libraries(local_history PRIVATE rclcpp::rclcpp std_msgs::std_msgs__rosidl_typesupport_cpp)
 install(TARGETS loan_check topic_check mesh local_history DESTINATION bin)
+find_package(callback_isolated_executor REQUIRED)
+add_executable(publication publication.cpp)
+target_compile_features(publication PRIVATE cxx_std_20)
+target_link_libraries(publication PRIVATE callback_isolated_executor::callback_isolated_executor
+  rclcpp::rclcpp agnocast_buffer::agnocast_buffer std_msgs::std_msgs__rosidl_typesupport_cpp
+  nav_msgs::nav_msgs__rosidl_typesupport_cpp sensor_msgs::sensor_msgs__rosidl_typesupport_cpp)
+install(TARGETS publication DESTINATION bin)
