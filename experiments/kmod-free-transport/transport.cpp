@@ -12,6 +12,7 @@
 #include <sys/un.h>
 
 #include <algorithm>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <fstream>
@@ -54,9 +55,8 @@ sockaddr_un address(uint32_t domain, uint64_t key, char kind)
 // in the private network namespace, then verify the full route on connect.
 std::string prefix(const std::string & name)
 {
-  // Readers of the earlier protocol drained their eventfd, which would
-  // consume the signal shared by every subscriber of a broadcast writer.
-  return "agnocast6.join." + std::to_string(get_registered_domain_id()) + "." +
+  // Durable connections require a replay acknowledgement on this protocol.
+  return "agnocast6.replay." + std::to_string(get_registered_domain_id()) + "." +
          std::to_string(std::hash<std::string>{}(name)) + ".";
 }
 
@@ -257,13 +257,19 @@ struct Registry
 // Each connection has a descriptor table sized for the requested unread
 // history, the RMW queue plus two retained loans, and the next submission.
 // The mapping grows physically on first touch. Offsets never migrate.
+struct DeliverySlot
+{
+  uint64_t published_ns;
+  uint64_t offset;
+};
+
 struct Layout
 {
   size_t depth;
   size_t credits() const { return depth + 2; }
   // Keep this bounded by the CAL completion capacity (see give_back).
   size_t count() const { return depth + credits() + 1; }
-  size_t bytes() const { return count() * sizeof(Descriptor); }
+  size_t bytes() const { return count() * sizeof(DeliverySlot); }
   Handle * open(uint64_t id, bool writer) const
   {
     auto * p = stream_open(id, writer, count(), depth, credits());
@@ -275,14 +281,14 @@ struct Layout
 struct Table
 {
   Layout layout;
-  Descriptor * entries;
+  DeliverySlot * entries;
   Table(Layout l, int fd, bool writer) : layout(l)
   {
     if (writer) CHECK(ftruncate(fd, l.bytes()) == 0);
     auto p =
       mmap(nullptr, l.bytes(), writer ? PROT_WRITE | PROT_READ : PROT_READ, MAP_SHARED, fd, 0);
     CHECK(p != MAP_FAILED);
-    entries = static_cast<Descriptor *>(p);
+    entries = static_cast<DeliverySlot *>(p);
   }
   ~Table() { munmap(entries, layout.bytes()); }
   Table(const Table &) = delete;
@@ -301,7 +307,7 @@ struct Request
 // when a publication has neither readers nor transient-local history.
 struct Payload
 {
-  uint64_t ptr, serial;
+  uint64_t ptr, published_ns;
   size_t owners;
   Payload * next;
 };
@@ -317,7 +323,7 @@ class Ledger
   size_t live = 0;
 
 public:
-  Payload & acquire(uint64_t ptr, uint64_t serial)
+  Payload & acquire(uint64_t ptr, uint64_t published_ns)
   {
     Payload * p = unused;
     if (p)
@@ -325,7 +331,7 @@ public:
     else
       p = &storage.emplace_back();
     ++live;
-    *p = {ptr, serial, 1, nullptr};
+    *p = {ptr, published_ns, 1, nullptr};
     return *p;
   }
   void release(Payload & p)
@@ -458,7 +464,7 @@ struct Outgoing
     free_slots.pop_back();
     slots[i] = &p;
     ++p.owners;
-    table->entries[i] = {p.serial, p.ptr - pool_begin};
+    table->entries[i] = {p.published_ns, p.ptr - pool_begin};
     auto old = stream_send(tx, i);
     CHECK(old >= 0);
     if (old) release(old - 1);
@@ -500,6 +506,8 @@ struct Outgoing
           for (auto i = history.size() - n; i < history.size(); ++i)
             submit(*history[i], pool.begin);
           if (n) broadcast(data);
+          // The reader may now compare heads across its initial writers.
+          if (!control(sock, 'H')) state = State::AwaitExit;
         }
         break;
       case 'S':
@@ -537,7 +545,7 @@ struct Writer
   std::map<uint64_t, Outgoing> peers;
   Ledger ledger;
   std::deque<Payload *> history;
-  uint64_t serial = 0;
+
   bool retiring = false, done = false;
   std::thread worker;
   Writer(const std::string & name, const rmw_qos_profile_t & qos)
@@ -616,7 +624,12 @@ struct Writer
         history.push_back(nullptr);
         reserved = true;
       }
-      claim = &ledger.acquire(ptr, ++serial);
+      // Durable queues need a common ordering key across processes.
+      auto stamp = depth ? std::chrono::duration_cast<std::chrono::nanoseconds>(
+                             std::chrono::steady_clock::now().time_since_epoch())
+                             .count()
+                         : 0;
+      claim = &ledger.acquire(ptr, stamp);
     } catch (const std::bad_alloc &) {
       if (reserved) history.pop_back();
       throw PublishRejected{};
@@ -779,10 +792,17 @@ struct Incoming
   Handle * rx = nullptr;
   bool paused = false;
   size_t outstanding = 0;
+  Sample head{};
+  bool replay_pending = false;
   bool counted = false, closing = false, finished = false, dead = false, awaiting_ack = false;
 
   Incoming(Inbox & owner, int ep, uint64_t key, std::string name, const Request & request)
-  : inbox(owner), loop(ep), id(key), path(std::move(name)), layout{request.depth}
+  : inbox(owner),
+    loop(ep),
+    id(key),
+    path(std::move(name)),
+    layout{request.depth},
+    replay_pending(request.replay)
   {
   }
 
@@ -851,6 +871,7 @@ struct Incoming
   void disconnect()
   {
     unmatched();
+    replay_pending = false;
     sock.reset();
   }
 
@@ -875,7 +896,9 @@ struct Incoming
     return false;
   }
 
-  Sample take()
+  // Hold at most one CAL credit while comparing durable writers. The
+  // connection stays alive until the head is admitted or returned on close.
+  Sample pull()
   {
     // An edge can cover a burst or a different reader's history replay.
     // Check the queue itself and rearm this reader only for a backlog.
@@ -886,12 +909,28 @@ struct Incoming
     CHECK(i < layout.count());
     auto offset = table->entries[i].offset;
     CHECK(offset < pool->size);
-    if (++outstanding == layout.credits()) {
+    ++outstanding;
+    return {this, i, static_cast<char *>(pool->base) + offset};
+  }
+
+  bool peek()
+  {
+    if (!head.connection && rx && !paused && !awaiting_ack) head = pull();
+    return head.connection != nullptr;
+  }
+
+  uint64_t stamp() const { return table->entries[head.slot].published_ns; }
+
+  Sample take()
+  {
+    auto sample = head.connection ? std::exchange(head, Sample{}) : pull();
+    if (!sample.connection) return {};
+    if (outstanding == layout.credits()) {
       CHECK(epoll_ctl(inbox.ready, EPOLL_CTL_DEL, data, nullptr) == 0);
       paused = true;
     } else if (stream_ready(rx))
       arm(EPOLL_CTL_MOD);
-    return {this, i, static_cast<char *>(pool->base) + offset};
+    return sample;
   }
 
   // The pinned CAL completion queue holds depth + credits + 1 offsets,
@@ -924,7 +963,10 @@ struct Incoming
       char op = command(sock);
       if (!op)
         disconnect();
-      else if (op == 'D') {
+      else if (op == 'H') {
+        CHECK(replay_pending);
+        replay_pending = false;
+      } else if (op == 'D') {
         CHECK(awaiting_ack);
         return retire();
       } else if (op == 'E')
@@ -935,7 +977,10 @@ struct Incoming
       }
     }
     if (awaiting_ack) return true;
-    if (stopping) begin_close();
+    if (stopping) {
+      begin_close();
+      if (head.connection) give_back(std::exchange(head, Sample{}).slot);
+    }
 
     // After the RMW stops, this thread is the only possible consumer.
     // Discard unadmitted offsets, respecting the same credit bound.
@@ -970,6 +1015,10 @@ struct Subscriber
 {
   LocalJoin local;
   Inbox inbox;
+  std::condition_variable initial;
+  bool scanned = false;
+  uint64_t last_initial = 0;
+  bool durable = false;
   File loop{epoll_create1(EPOLL_CLOEXEC)};
   File wake{eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)};
   File changes{socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0)};
@@ -984,7 +1033,8 @@ struct Subscriber
     Request request{};
     request.reader = local.id;
     request.depth = history_depth(qos);
-    request.replay = qos.durability == RMW_QOS_POLICY_DURABILITY_TRANSIENT_LOCAL;
+    durable = qos.durability == RMW_QOS_POLICY_DURABILITY_TRANSIENT_LOCAL;
+    request.replay = durable;
     if (topic.size() >= sizeof request.topic) throw std::invalid_argument("oversized route");
     memcpy(request.topic, topic.c_str(), topic.size() + 1);
     auto key = prefix(topic);
@@ -1007,6 +1057,12 @@ struct Subscriber
         });
       };
       discover();
+      if (durable) {
+        std::lock_guard guard(inbox.mutex);
+        last_initial = next;
+        scanned = true;
+        initial.notify_one();
+      }
       bool stopping = false;
       while (!stopping || !writers.empty()) {
         dispatch_ready(loop, [&](Event kind, uint64_t id) {
@@ -1030,10 +1086,22 @@ struct Subscriber
               known.erase(it->second->path);
               writers.erase(it);
             }
+            if (id <= last_initial) initial.notify_one();
           }
         });
       }
     });
+    if (durable) {
+      // Wait once for already advertised histories, never per writer. A
+      // paused remote writer stays eligible to join after this deadline.
+      std::unique_lock guard(inbox.mutex);
+      initial.wait_for(guard, std::chrono::milliseconds(100), [&] {
+        if (!scanned) return false;
+        for (const auto & [id, writer] : writers)
+          if (id <= last_initial && writer->replay_pending) return false;
+        return true;
+      });
+    }
   }
   ~Subscriber()
   {
@@ -1084,7 +1152,16 @@ void IpcSubscription::receive(const std::function<void(Loan)> & admit)
   CHECK(n >= 0);
   if (!n) return;
   auto & connection = subscriber.writers.at(e.data.u64 >> event_bits);
-  auto sample = connection->take();
+  auto * selected = connection.get();
+  if (subscriber.durable && subscriber.writers.size() > 1) {
+    // Merge available FIFO heads. Only the signaled writer lost its
+    // epoll edge. Restore it if another writer wins this admission.
+    if (!selected->peek()) return;
+    for (const auto & [id, peer] : subscriber.writers)
+      if (peer->peek() && peer->stamp() < selected->stamp()) selected = peer.get();
+    if (selected != connection.get()) connection->arm(EPOLL_CTL_MOD);
+  }
+  auto sample = selected->take();
   if (!sample.connection) return;
   auto token = ++s.next;
   s.held.emplace(token, sample);

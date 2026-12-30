@@ -84,7 +84,7 @@ def trial(writers, depths, count, replay=0, stall=False, crash=False, measure=Fa
                 touch("return_pressure")
             if not replay:
                 readers()
-            if burst or blocked:
+            if burst or (blocked and not replay):
                 wait("boundr0")
             if burst:
                 pause("r0")
@@ -178,4 +178,5 @@ if __name__ == "__main__":
     trial(1, [1, 4, 64, 128], 120, replay=64)
     trial(3, [64] * 4, 45, replay=16)
     trial(2, [128, 128], 64, blocked=True)
+    trial(2, [64, 64], 32, replay=16, blocked=True)
     trial(16, [64], 4, burst=True)

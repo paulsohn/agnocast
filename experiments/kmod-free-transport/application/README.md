@@ -1,5 +1,9 @@
 # Kernel-free transport on Autoware
 
+The [replay follow-up](../REPLAY.md) fixes the two contract failures
+reported below. All timings and failure analyses here describe the
+earlier build at b07c5aafd.
+
 Keep the iceoryx2 adapter experimental. All 56 timed launches met their
 application checks, but the wider ROS tests still expose differences in
 durable replay and graph readiness. Kernel-backed Pilot 6 is the control
@@ -128,7 +132,7 @@ clients. Only the kernel-free build ran the full 47 here.
   mixed graph an incompatible connected peer and a still-connecting
   compatible peer can still yield a premature match.
 
-### Open contracts
+### Open contracts at measurement time
 
 1. **history** failed in all twelve focused repeats. With a two-sample
    total budget a late reader must retain the first writer's first and

@@ -551,8 +551,9 @@ The writer [validates its pool once](submission/README.md) for all readers.
 The [RMW handoff](HANDOFF.md) now uses [one broadcast per writer
 publication](BROADCAST.md). Each reader watches the shared eventfd through
 its own edge-triggered epoll registration and leaves the counter unread.
-Each admission consumes at most one sample from one
-ready writer. A writer with exhausted credits leaves this set until a
+Each admission delivers one sample at most. A durable reader may hold
+one additional queue head per writer within its existing credit budget.
+A writer with exhausted credits leaves this set until a
 return succeeds. The control thread keeps handling other events.
 
 Each writer-reader pair has a separate iceoryx2 queue and independent
@@ -569,7 +570,8 @@ different connections. The writer holds a single payload until all those
 claims and any transient-local history claim have gone. The reader gives
 each admitted sample a local token identifying its connection and slot.
 Its RMW queue enforces the depth across all writers in admission order.
-There is no global publication order across independent writers.
+[Durable replay](REPLAY.md) merges available heads by publication time.
+This does not establish a total order across concurrent writers.
 A transient-local reader joining late receives up to the smaller of its
 depth and each writer's retained history before live delivery on that
 connection. Volatile readers skip that replay.
@@ -595,6 +597,7 @@ per-writer order and return loans in reverse order.
 | Late join with one writer | Publish 120 messages with retained depth 64. Readers at depths 1, 4, 64 and 128 receive 1, 4, 64 and 64. |
 | Late join with three writers | Each of four readers gets 16 retained messages from each writer. |
 | Writer paused before handshake | Two other writers deliver 128 messages to each of two readers before the paused writer is killed. |
+| Suspended durable writer | Two readers receive 16 samples each from both responsive writers before the suspended writer exits. |
 | Discovery paused | Suspend the reader while 16 writers start. Resume and verify all 64 messages. |
 
 The [same-process check](ros/local.cpp) alternates two writers sharing one
@@ -620,9 +623,10 @@ Unbounded KEEP_ALL, general reliable delivery, simultaneous loss of both
 peers and recovery from failed mappings remain outside qualification.
 The focused mesh tests disable rosout and parameter services. The
 [broader qualification](application/README.md) covers RMW contracts,
-component loading, crop, synchronization and road replay. Durable history
-and immediate rosout matching remain open, along with native client graph
-operations, gateways and endurance.
+component loading, crop, synchronization and road replay.
+The [durable replay follow-up](REPLAY.md)
+covers history and immediate rosout matching. Native client graph
+operations, gateways and endurance remain open.
 Normal builds still select the driver.
 
 

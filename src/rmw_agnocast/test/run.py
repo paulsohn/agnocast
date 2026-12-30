@@ -127,6 +127,8 @@ def run(probe, case, library_dir, *, kernel_free=False):
             check(writer)
         elif case.startswith("queue_"):
             check(start(case, RMW_AGNOCAST_TRANSIENT_HISTORY_LIMIT="2"))
+        elif case == "interleaved":
+            check(start(case, RMW_AGNOCAST_TRANSIENT_HISTORY_LIMIT="6"))
         elif case == "history":
             env["RMW_AGNOCAST_TRANSIENT_HISTORY_LIMIT"] = "2"
             check(start(case))

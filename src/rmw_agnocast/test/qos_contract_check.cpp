@@ -31,6 +31,30 @@ static void wait_until(Predicate predicate, const char * message)
 }
 
 // The history scenario sets a two-sample budget before starting this process.
+// Ordering by connection, writer creation or round robin loses at least
+// one of these six samples. Drop the first reader after a single take.
+static void interleaved(rclcpp::Node & node)
+{
+  auto qos = rclcpp::QoS(rclcpp::KeepAll()).reliable().transient_local();
+  auto a = node.create_publisher<Msg>("/interleaved", qos);
+  auto b = node.create_publisher<Msg>("/interleaved", qos);
+  auto c = node.create_publisher<Msg>("/interleaved", qos);
+  Msg msg;
+  int index = 0;
+  for (const auto & writer : {b, a, a, c, b, c}) {
+    msg.data = std::to_string(++index);
+    writer->publish(msg);
+  }
+  for (int n : {1, 6, 6}) {
+    auto sub = node.create_subscription<Msg>("/interleaved", qos, [](Msg::ConstSharedPtr) {});
+    rclcpp::MessageInfo info;
+    for (int i = 1; i <= n; ++i) {
+      wait_until([&] { return sub->take(msg, info); }, "missing retained publication");
+      require(msg.data == std::to_string(i), "interleaved replay order");
+    }
+  }
+}
+
 static void history(rclcpp::Node & node)
 {
   auto qos = rclcpp::QoS(rclcpp::KeepAll()).reliable().transient_local();
@@ -300,6 +324,8 @@ int main(int argc, char ** argv)
     auto node = std::make_shared<rclcpp::Node>("qos_" + role);
     if (role == "topics")
       topics(*node);
+    else if (role == "interleaved")
+      interleaved(*node);
     else if (role == "history")
       history(*node);
     else if (role == "best_available")
