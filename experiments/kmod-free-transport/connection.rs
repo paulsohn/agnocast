@@ -21,15 +21,16 @@ enum Port {
 pub struct Handle {
     port: Port,
     // Writer tracks in-flight slots. Reader tracks loans taken and still held.
-    slots: i32,
+    slots: Vec<bool>,
+    released: Vec<usize>,
     count: usize,
     width: usize,
 }
 
 // The fixture mask flattens (segment, offset) only at the C++ boundary.
-fn bit(p: PointerOffset, width: usize) -> i32 {
+fn index(p: PointerOffset, width: usize) -> usize {
     assert!(p.offset() % STRIDE == 0 && p.offset() / STRIDE < width);
-    1 << (p.segment_id().value() as usize * width + p.offset() / STRIDE)
+    p.segment_id().value() as usize * width + p.offset() / STRIDE
 }
 
 fn pointer(slot: usize, width: usize) -> PointerOffset {
@@ -67,11 +68,34 @@ pub extern "C" fn probe_open_segments(
     if count == 0 || count > 31 || depth == 0 || depth > count {
         return std::ptr::null_mut();
     }
+    open(id, writer, width, depth, segments, 2)
+}
+
+#[no_mangle]
+pub extern "C" fn stream_open(
+    id: u64,
+    writer: bool,
+    count: usize,
+    depth: usize,
+    credits: usize,
+) -> *mut Handle {
+    open(id, writer, count, depth, 1, credits)
+}
+
+fn open(
+    id: u64,
+    writer: bool,
+    width: usize,
+    depth: usize,
+    segments: u8,
+    credits: usize,
+) -> *mut Handle {
+    let count = width * segments as usize;
     let name = FileName::new(format!("experiment_{id}").as_bytes()).unwrap();
     let builder = <Ipc as ZeroCopyConnection>::Builder::new(&name)
         .buffer_size(depth)
         .enable_safe_overflow(true)
-        .receiver_max_borrowed_chunks_per_channel(2)
+        .receiver_max_borrowed_chunks_per_channel(credits)
         .max_supported_shared_memory_segments(segments)
         .number_of_channels(1)
         .number_of_chunks_per_segment(width);
@@ -83,7 +107,8 @@ pub extern "C" fn probe_open_segments(
     match port {
         Ok(port) => Box::into_raw(Box::new(Handle {
             port,
-            slots: 0,
+            slots: vec![false; count],
+            released: Vec::with_capacity(count),
             count,
             width,
         })),
@@ -94,32 +119,54 @@ pub extern "C" fn probe_open_segments(
     }
 }
 
-// Returns a bit mask of evicted or received slots, zero for none, -1 on error.
+// Returns the one-based index of an evicted or received slot, zero for none, -1 on error.
 #[no_mangle]
-pub extern "C" fn probe_send(h: &mut Handle, slot: usize) -> i32 {
+pub extern "C" fn stream_send(h: &mut Handle, slot: usize) -> i32 {
     let Port::Writer(tx, _) = &h.port else {
         return -1;
     };
-    if slot >= h.count || h.slots & (1 << slot) != 0 {
+    if slot >= h.count || h.slots[slot] {
         return -1;
     }
     let Ok(old) = tx.try_send(pointer(slot, h.width), STRIDE, CHANNEL) else {
         return -1;
     };
-    let displaced = old.map_or(0, |p| bit(p, h.width));
-    h.slots = (h.slots | (1 << slot)) & !displaced;
-    displaced
+    h.slots[slot] = true;
+    old.map_or(0, |p| {
+        let i = index(p, h.width);
+        assert!(std::mem::take(&mut h.slots[i]));
+        (i + 1) as i32
+    })
 }
 
 #[no_mangle]
-pub extern "C" fn probe_take(h: &mut Handle) -> i32 {
+pub extern "C" fn stream_take(h: &mut Handle) -> i32 {
     let Port::Reader(rx) = &h.port else { return -1 };
     let Ok(next) = rx.receive(CHANNEL) else {
         return -1;
     };
-    let taken = next.map_or(0, |p| bit(p, h.width));
-    h.slots |= taken;
-    taken
+    next.map_or(0, |p| {
+        let i = index(p, h.width);
+        assert!(!std::mem::replace(&mut h.slots[i], true));
+        (i + 1) as i32
+    })
+}
+
+// Preserve the small-mask ABI for the bounded protocol fixtures.
+fn mask(code: i32) -> i32 {
+    if code <= 0 {
+        code
+    } else {
+        1 << (code - 1)
+    }
+}
+#[no_mangle]
+pub extern "C" fn probe_send(h: &mut Handle, slot: usize) -> i32 {
+    mask(stream_send(h, slot))
+}
+#[no_mangle]
+pub extern "C" fn probe_take(h: &mut Handle) -> i32 {
+    mask(stream_take(h))
 }
 
 #[no_mangle]
@@ -134,41 +181,40 @@ pub extern "C" fn probe_release(h: &mut Handle, slot: usize) -> i32 {
 #[no_mangle]
 pub extern "C" fn probe_try_release(h: &mut Handle, slot: usize) -> i32 {
     let Port::Reader(rx) = &h.port else { return -1 };
-    if slot >= h.count || h.slots & (1 << slot) == 0 {
+    if slot >= h.count || !h.slots[slot] {
         return -1;
     }
     match rx.release(pointer(slot, h.width), CHANNEL) {
         Ok(()) => (),
         Err(ZeroCopyReleaseError::RetrieveBufferFull) => return 1,
     }
-    h.slots &= !(1 << slot);
+    h.slots[slot] = false;
     0
 }
 
 #[no_mangle]
-pub extern "C" fn probe_collect(h: &mut Handle) -> i32 {
+pub extern "C" fn stream_collect(h: &mut Handle) -> i32 {
     let Port::Writer(tx, _) = &h.port else {
         return -1;
     };
-    let mut mask = 0;
+    assert!(h.released.is_empty());
     if tx
         .reclaim(CHANNEL, |p| {
-            assert_eq!(mask & bit(p, h.width), 0);
-            mask |= bit(p, h.width)
+            let i = index(p, h.width);
+            assert!(std::mem::take(&mut h.slots[i]));
+            h.released.push(i);
         })
         .is_err()
     {
         return -1;
     }
-    assert_eq!(mask & h.slots, mask);
-    h.slots &= !mask;
-    mask
+    h.released.len() as i32
 }
 
 /// # Safety
 /// Caller has confirmed exit of the sole receiver and excludes any reconnect under this name.
 #[no_mangle]
-pub unsafe extern "C" fn probe_reap(h: &mut Handle) -> i32 {
+pub unsafe extern "C" fn stream_reap(h: &mut Handle) -> i32 {
     if !matches!(h.port, Port::Writer(..)) {
         return -1;
     }
@@ -179,16 +225,43 @@ pub unsafe extern "C" fn probe_reap(h: &mut Handle) -> i32 {
     if unsafe { Ipc::remove_receiver(&name, &Default::default()) }.is_err() {
         return -1;
     }
-    let mut mask = 0;
+    assert!(h.released.is_empty());
     unsafe {
         tx.acquire_used_offsets(|p| {
-            assert_eq!(mask & bit(p, h.width), 0);
-            mask |= bit(p, h.width)
+            let i = index(p, h.width);
+            assert!(std::mem::take(&mut h.slots[i]));
+            h.released.push(i);
         })
     };
-    assert_eq!(mask, h.slots);
-    h.slots = 0;
-    mask
+    assert!(!h.slots.contains(&true));
+    h.released.len() as i32
+}
+
+#[no_mangle]
+pub extern "C" fn stream_pop(h: &mut Handle) -> usize {
+    h.released.pop().unwrap()
+}
+
+fn released_mask(h: &mut Handle) -> i32 {
+    h.released.drain(..).fold(0, |m, i| m | (1 << i))
+}
+#[no_mangle]
+pub extern "C" fn probe_collect(h: &mut Handle) -> i32 {
+    if stream_collect(h) < 0 {
+        -1
+    } else {
+        released_mask(h)
+    }
+}
+/// # Safety
+/// Same peer exit precondition as stream_reap.
+#[no_mangle]
+pub unsafe extern "C" fn probe_reap(h: &mut Handle) -> i32 {
+    if unsafe { stream_reap(h) } < 0 {
+        -1
+    } else {
+        released_mask(h)
+    }
 }
 
 /// # Safety
@@ -196,7 +269,7 @@ pub unsafe extern "C" fn probe_reap(h: &mut Handle) -> i32 {
 #[no_mangle]
 pub unsafe extern "C" fn probe_close(h: *mut Handle) {
     let h = unsafe { Box::from_raw(h) };
-    assert_eq!(h.slots, 0);
+    assert!(!h.slots.contains(&true) && h.released.is_empty());
 }
 
 /// # Safety
@@ -219,13 +292,18 @@ pub unsafe extern "C" fn probe_writer_died(h: &mut Handle) -> i32 {
 #[no_mangle]
 pub unsafe extern "C" fn probe_retire_orphan(h: &mut Handle, pending: i32) -> i32 {
     let Port::Reader(rx) = &h.port else { return -1 };
-    if h.slots != pending || rx.has_data(CHANNEL) {
+    if h.slots
+        .iter()
+        .enumerate()
+        .any(|(i, &active)| active != (pending != 0 && pending & (1 << i) != 0))
+        || rx.has_data(CHANNEL)
+    {
         return -1;
     }
     if unsafe { probe_writer_died(h) } != 0 {
         return -1;
     }
     h.port = Port::Retired;
-    h.slots = 0;
+    h.slots.fill(false);
     0
 }

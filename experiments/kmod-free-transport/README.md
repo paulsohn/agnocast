@@ -512,7 +512,7 @@ driver implementation. The two builds share a library name.
   addresses for a Path, its 32 poses and a long nested frame string. They
   verify every pose after delivery and keep the final loan across writer
   exit. A replacement can start before that loan returns. The same
-  subscription reconnects once the old session drains.
+  subscription accepts the replacement without reusing the old connection.
 - A PointCloud2 writer reserves 512 KiB per sample. The shared-view reader
   checks byte identity and the original payload address. A simultaneous
   CPU reader requires a separate copy. The first view survives eleven
@@ -530,28 +530,83 @@ the sender's completion acknowledgement or pidfd exit before closing.
 Each trial checks for remaining iceoryx2 experiment names in /dev/shm.
 The separate ROS graph and LTTng files can persist across trials.
 
+### Multiple endpoints and history
+
+Each writer listens on a unique abstract Unix socket. A subscriber scans
+`/proc/net/unix` in its network namespace every 50 ms for its domain and
+route hash. The writer checks the complete route string before sending
+the pool and descriptor file handles. Closing a listener stops new matches
+while readers of retired generations can still return their loans.
+
+Each writer-reader pair has a separate iceoryx2 queue and independent
+completion accounting. The reader requests its ROS `KEEP_LAST` depth D.
+One table maps D unread positions, D + 2 borrowed positions and one spare
+for a submission that can evict an unread entry. Each connection maps its
+table once. Linux backs the pages on demand. This replaces incremental
+three-slot page offers in the ROS path. The original segmented protocol
+remains a standalone fixture. The Rust adapter tracks individual offsets
+and exposes the old small-mask API only for the bounded fixtures.
+
+One application publication can occupy different descriptor slots on
+different connections. The writer holds a single payload until all those
+claims and any transient-local history claim have gone. The reader gives
+each admitted sample a local token identifying its connection and slot.
+Its RMW queue enforces the depth across all writers in admission order.
+There is no global publication order across independent writers.
+A transient-local reader joining late receives up to the smaller of its
+depth and each writer's retained history before live delivery on that
+connection. Volatile readers skip that replay.
+
+Run the following checks in the same isolated environment as above.
+
+```bash
+python3 "$EXP/ros/mesh.py" install/iox_ros_checks/bin
+LD_PRELOAD="$HEAPHOOK" install/iox_ros_checks/bin/local_history
+```
+
+[Process tests](ros/mesh.py) exchange loaned Strings with dynamically
+allocated contents. Readers retain the entire expected sequence, verify
+per-writer order and return loans in reverse order after writer exit.
+
+| Exercise | Check |
+| --- | --- |
+| Three writers and eight readers | Each reader gets all 60 messages. |
+| Three writers and four readers | Kill one reader holding 120 loans, wait for its removal, kill one writer and verify every survivor's match count and payloads. |
+| Stopped reader at depths 1 and 7 | Other readers finish 128 and 512 messages respectively before the stopped process resumes and checks the newest suffix. |
+| Depth 5,000 | Hold 5,000 loans simultaneously and verify them after publisher exit. |
+| Late join with one writer | Publish 120 messages with retained depth 64. Readers at depths 1, 4, 64 and 128 receive 1, 4, 64 and 64. |
+| Late join with three writers | Each of four readers gets 16 retained messages from each writer. |
+
+The [same-process check](ros/local.cpp) alternates two writers sharing one
+pool. A single depth-five reader must observe the last five admissions
+across both writers. The test retains two loans per round across ten
+publisher replacements, verifies all 20 old values and then returns them.
+
 ### Limits
 
-Use only cooperating processes with matching binaries in a private
-namespace. Routing uses a domain and a hash of the resolved route. This
-prototype assumes collision-free names, one writer per route, at most two
-readers, 64 fixed pool locations of 32 MiB each, three pages of three
-descriptors and two outstanding receiver credits. Each connected route
-has a worker. Discovery retries every 20 ms. The latest-sample queue can
-overwrite unread samples. Tests acknowledge each publication and establish
-no general history, reliability or throughput guarantee. A retained loan
-can delay reconnection indefinitely. Mapping and protocol failures can
-terminate the process. Simultaneous peer death has no external reaper.
+Use cooperating processes in a private network and IPC namespace. This
+experiment requires Linux procfs, pidfds, matching binaries and up to 64
+process pools of 32 MiB each. The queue guard accepts reader and retained
+history depths through 65,536. Payload space, shared memory, file
+descriptors and threads can limit capacity much earlier. A discovery
+thread per route and a pump per incoming connection are significant
+scaling costs. Each writer also scans its outstanding payload list on
+publication. Measure these costs before making performance claims.
 
-The ROS nodes disable rosout and parameter services. Native client graph
-operations, gateways, full node defaults, latency and endurance remain open.
-The normal transport build still selects the driver by default.
+The transport uses safe overflow for unread entries. Application loans
+can still consume all receiver credits and stall that connection.
+Unbounded KEEP_ALL, general reliable delivery, simultaneous loss of both
+peers and recovery from failed mappings remain outside qualification.
+The ROS tests disable rosout and parameter services. Full node defaults,
+native client graph operations, gateways, latency and endurance are open.
+Normal builds still select the driver.
+
 
 ### Integration results
 
-On the Lyrical overlay, all 26 scenarios passed ten times each in a
-device-free container with a private IPC namespace and no external
-network. No iceoryx2 experiment names remained after any of those 260
-trials. The six standalone CTest cases also passed five consecutive
-times each. The default transport and RMW compiled in a separate clean
-overlay with no iceoryx2 archive. That control was compile-only.
+On the Lyrical overlay, ten repetitions passed in private containers
+without /dev/agnocast. The 340 trials comprise 260 original ROS cases,
+70 multi-process history cases and ten same-process replacement runs.
+No iceoryx2 experiment names remained after the checks. All six
+standalone CTest cases passed five times each. The Rust archive used
+the development profile. These are functional checks only.
