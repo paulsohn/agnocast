@@ -9,14 +9,17 @@ import tempfile
 import time
 
 
-def run(probe, case, library_dir):
+def run(probe, case, library_dir, *, kernel_free=False):
     hook = os.environ.get("AGNOCAST_HOOK")
     if not hook:
         print("Set AGNOCAST_HOOK to the absolute path of libagnocast_heaphook.so")
         return 77
     if not Path(hook).is_absolute() or not Path(hook).is_file():
         raise ValueError(f"Invalid AGNOCAST_HOOK: {hook}")
-    if not os.access("/dev/agnocast", os.R_OK | os.W_OK):
+    if kernel_free:
+        if Path("/dev/agnocast").exists():
+            raise RuntimeError("Kernel-free tests require a container without /dev/agnocast")
+    elif not os.access("/dev/agnocast", os.R_OK | os.W_OK):
         raise RuntimeError("Tests require access to /dev/agnocast")
 
     env = {k: v for k, v in os.environ.items()
@@ -162,6 +165,9 @@ def run(probe, case, library_dir):
 
 
 if __name__ == "__main__":
+    kernel_free = sys.argv[-1] == "--kernel-free"
+    if kernel_free:
+        sys.argv.pop()
     with tempfile.TemporaryDirectory() as directory:
         os.chdir(directory)
-        sys.exit(run(*sys.argv[1:]))
+        sys.exit(run(*sys.argv[1:], kernel_free=kernel_free))

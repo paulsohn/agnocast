@@ -3,6 +3,7 @@
 #include <rmw/features.h>
 #include <rmw/get_network_flow_endpoints.h>
 
+#include <algorithm>
 #include <type_traits>
 
 using namespace rmw_agnocast;
@@ -132,9 +133,16 @@ rmw_ret_t rmw_publisher_count_matched_subscriptions(const rmw_publisher_t * p, s
   if (auto ret = check_initialized_handle(p); ret != RMW_RET_OK) return ret;
   if (!count) return RMW_RET_INVALID_ARGUMENT;
   auto & w = *static_cast<Writer *>(p->data);
-#ifndef AGNOCAST_IOX_EXPERIMENT
-  if (!w.internal) return count_compatible(w.owner_node, w.topic, w.type, w.qos, true, count);
+  if (!w.internal) {
+    auto ret = count_compatible(w.owner_node, w.topic, w.type, w.qos, true, count);
+#ifdef AGNOCAST_IOX_EXPERIMENT
+    // The public graph accounts for deadline and lease compatibility.
+    // A volatile writer must also wait for transport setup before sending.
+    if (ret == RMW_RET_OK && *count)
+      *count = std::min<size_t>(*count, w.publisher.get_subscription_count());
 #endif
+    return ret;
+  }
   *count = w.publisher.get_subscription_count();
   return RMW_RET_OK;
 }
@@ -145,9 +153,15 @@ rmw_ret_t rmw_subscription_count_matched_publishers(const rmw_subscription_t * s
   if (!count) return RMW_RET_INVALID_ARGUMENT;
   *count = 0;
   auto & r = *static_cast<Reader *>(s->data);
-#ifndef AGNOCAST_IOX_EXPERIMENT
-  if (!r.internal) return count_compatible(r.owner_node, r.topic, r.type, r.qos, false, count);
+  if (!r.internal) {
+    auto ret = count_compatible(r.owner_node, r.topic, r.type, r.qos, false, count);
+#ifdef AGNOCAST_IOX_EXPERIMENT
+    // A paused writer may be advertised but unable to answer the handshake.
+    if (ret == RMW_RET_OK && *count)
+      *count = std::min<size_t>(*count, r.transport.publisher_count());
 #endif
+    return ret;
+  }
   *count = r.transport.publisher_count();
   return RMW_RET_OK;
 }

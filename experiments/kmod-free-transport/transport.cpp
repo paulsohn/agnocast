@@ -12,6 +12,7 @@
 #include <sys/un.h>
 
 #include <algorithm>
+#include <condition_variable>
 #include <deque>
 #include <fstream>
 #include <map>
@@ -55,7 +56,7 @@ std::string prefix(const std::string & name)
 {
   // Readers of the earlier protocol drained their eventfd, which would
   // consume the signal shared by every subscriber of a broadcast writer.
-  return "agnocast6.edge." + std::to_string(get_registered_domain_id()) + "." +
+  return "agnocast6.join." + std::to_string(get_registered_domain_id()) + "." +
          std::to_string(std::hash<std::string>{}(name)) + ".";
 }
 
@@ -154,6 +155,69 @@ void * open_iox_pool(int & backing, size_t bytes)
 
 namespace
 {
+// A local peer can publish as soon as endpoint construction returns.
+// Register before announcing or discovering. Only the later constructor
+// waits, and only for already registered peers in this process. Neither
+// constructor holds a port lock while the control threads connect.
+class LocalJoin
+{
+  struct Registry
+  {
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::map<uint64_t, LocalJoin *> endpoints;
+  };
+  static Registry & registry()
+  {
+    static auto * all = new Registry;
+    return *all;
+  }
+  const std::string topic;
+  const bool writer;
+  std::set<uint64_t> pending;
+
+public:
+  const uint64_t id = identity();
+
+  LocalJoin(const std::string & name, bool sending, bool ignore = false)
+  : topic(name), writer(sending)
+  {
+    if (ignore) return;
+    auto & all = registry();
+    std::lock_guard lock(all.mutex);
+    for (const auto & [key, endpoint] : all.endpoints)
+      if (writer != endpoint->writer && topic == endpoint->topic) pending.insert(key);
+    CHECK(all.endpoints.emplace(id, this).second);
+  }
+  LocalJoin(const LocalJoin &) = delete;
+  void wait()
+  {
+    auto & all = registry();
+    std::unique_lock lock(all.mutex);
+    if (!all.changed.wait_for(lock, std::chrono::seconds(2), [&] { return pending.empty(); }))
+      throw std::runtime_error("local iceoryx2 handshake timed out");
+  }
+  void connected(uint64_t reader)
+  {
+    auto & all = registry();
+    std::lock_guard lock(all.mutex);
+    auto it = all.endpoints.find(reader);
+    if (it == all.endpoints.end()) return;
+    pending.erase(reader);
+    it->second->pending.erase(id);
+    all.changed.notify_all();
+  }
+  void leave()
+  {
+    auto & all = registry();
+    std::lock_guard lock(all.mutex);
+    if (!all.endpoints.erase(id)) return;
+    for (auto & [key, endpoint] : all.endpoints) endpoint->pending.erase(id);
+    all.changed.notify_all();
+  }
+  ~LocalJoin() { leave(); }
+};
+
 // Keep endpoint lifetimes independent of handle moves and ROS shutdown.
 // The subscription registration outlives its last reader-local loan.
 template <class T>
@@ -169,6 +233,7 @@ struct Registry
   }
   int add(std::unique_ptr<T> port)
   {
+    port->local.wait();
     std::lock_guard guard(mutex);
     ports.emplace(++next, std::move(port));
     return next;
@@ -225,6 +290,7 @@ struct Table
 
 struct Request
 {
+  uint64_t reader;
   uint32_t depth;
   bool replay;
   char topic[TOPIC_NAME_BUFFER_SIZE];
@@ -334,6 +400,7 @@ struct Outgoing
   File sock, death;
   const int data;  // Borrowed from Writer for this connection and its replay.
   State state = State::Opening;
+  uint64_t reader = 0;
   bool replay = false, stop = false;
   std::unique_ptr<Table> table;
   Handle * tx = nullptr;
@@ -352,6 +419,7 @@ struct Outgoing
       request.depth > max_depth || strnlen(request.topic, sizeof request.topic) != topic.size() ||
       topic != request.topic)
       return false;
+    reader = request.reader;
     replay = request.replay;
     Layout l{request.depth};
     File file(memfd_create("agnocast-iox-offsets", MFD_CLOEXEC));
@@ -454,6 +522,7 @@ struct Outgoing
 
 struct Writer
 {
+  LocalJoin local;
   // One nonzero eventfd per writer. Each reader has its own edge-triggered
   // epoll registration. No reader consumes the shared counter.
   File signal{eventfd(1, EFD_NONBLOCK | EFD_CLOEXEC)};
@@ -464,6 +533,7 @@ struct Writer
   size_t depth;
   File loop{epoll_create1(EPOLL_CLOEXEC)};
   uint64_t next = 0;
+  std::condition_variable connected;
   std::map<uint64_t, Outgoing> peers;
   Ledger ledger;
   std::deque<Payload *> history;
@@ -471,7 +541,8 @@ struct Writer
   bool retiring = false, done = false;
   std::thread worker;
   Writer(const std::string & name, const rmw_qos_profile_t & qos)
-  : topic(name),
+  : local(name, true),
+    topic(name),
     depth(qos.durability == RMW_QOS_POLICY_DURABILITY_TRANSIENT_LOCAL ? history_depth(qos) : 0)
   {
     auto path = prefix(name) + std::to_string(identity());
@@ -514,10 +585,15 @@ struct Writer
           auto it = peers.find(id);
           if (it == peers.end()) return;
           auto & peer = it->second;
+          const bool opening = peer.state == State::Opening;
           if (!peer.dispatch(kind, topic, history)) {
             peers.erase(it);
-          } else if (retiring)
+          } else if (retiring) {
             peer.request_stop();
+          } else if (opening && peer.state == State::Active) {
+            local.connected(peer.reader);
+            connected.notify_all();
+          }
         }
       });
       std::lock_guard guard(mutex);
@@ -584,6 +660,23 @@ IpcPublisher::~IpcPublisher()
   if (id_ >= 0) Writers::instance().erase(id_);
 }
 
+bool IpcPublisher::wait_for_announced_reader() const
+{
+  auto & w = Writers::instance().get(id_);
+  std::unique_lock lock(w.mutex);
+  auto connected = [&] {
+    return std::any_of(w.peers.begin(), w.peers.end(), [](const auto & entry) {
+      return entry.second.state == State::Active;
+    });
+  };
+  if (connected()) return true;
+  // A server may be absent, or a client may have dropped its request.
+  // Only wait for a reader already registered on this route.
+  bool announced = false;
+  enumerate_routes(prefix(w.topic) + "reader.", [&](const auto &) { announced = true; });
+  return !announced || w.connected.wait_for(lock, std::chrono::seconds(1), connected);
+}
+
 uint32_t IpcPublisher::get_subscription_count() const
 {
   auto & w = Writers::instance().get(id_);
@@ -604,6 +697,7 @@ bool IpcPublisher::remove_publisher_batch(ioctl_retire_publisher_args & request)
   {
     std::lock_guard guard(w.mutex);
     if (!w.retiring) {
+      w.local.leave();
       w.retiring = true;
       for (auto * p : w.history) w.ledger.release(*p);
       w.history.clear();
@@ -874,6 +968,7 @@ struct Incoming
 
 struct Subscriber
 {
+  LocalJoin local;
   Inbox inbox;
   File loop{epoll_create1(EPOLL_CLOEXEC)};
   File wake{eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)};
@@ -884,8 +979,10 @@ struct Subscriber
   std::thread worker;
 
   Subscriber(const std::string & topic, const rmw_qos_profile_t & qos, bool ignore)
+  : local(topic, false, ignore)
   {
     Request request{};
+    request.reader = local.id;
     request.depth = history_depth(qos);
     request.replay = qos.durability == RMW_QOS_POLICY_DURABILITY_TRANSIENT_LOCAL;
     if (topic.size() >= sizeof request.topic) throw std::invalid_argument("oversized route");
@@ -940,6 +1037,7 @@ struct Subscriber
   }
   ~Subscriber()
   {
+    local.leave();
     notify(wake);
     worker.join();
   }

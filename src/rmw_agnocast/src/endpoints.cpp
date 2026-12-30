@@ -269,7 +269,13 @@ rmw_qos_profile_t Endpoint::transport_qos(bool reader) const
     native.history = RMW_QOS_POLICY_HISTORY_KEEP_LAST;
     // The driver selects the newest entries across writers. Let Reader::admit see
     // every retained sample so it can keep the oldest and report excess replay.
+#ifdef AGNOCAST_IOX_EXPERIMENT
+    // A separate bounded queue per writer must fit the largest supported
+    // retained history, including a writer with a larger limit than ours.
+    native.depth = reader && durable ? 65536 : history_limit;
+#else
     native.depth = reader && durable ? UINT32_MAX : history_limit;
+#endif
   }
   native.avoid_ros_namespace_conventions = false;  // Already applied to the route.
   native.liveliness_lease_duration = {};  // Native automatic liveliness has no lease timer.

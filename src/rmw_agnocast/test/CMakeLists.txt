@@ -35,9 +35,16 @@ contract(rosout rcl_interfaces::rcl_interfaces__rosidl_typesupport_cpp)
 contract(service std_srvs::std_srvs__rosidl_typesupport_cpp)
 contract(topic std_msgs::std_msgs__rosidl_typesupport_cpp)
 
+get_target_property(transport_definitions agnocast_transport::agnocast_transport
+  INTERFACE_COMPILE_DEFINITIONS)
+set(scenario_device "")
+if("AGNOCAST_IOX_EXPERIMENT" IN_LIST transport_definitions)
+  set(scenario_device "--kernel-free")
+endif()
+
 function(scenario name probe)
   add_test(NAME ${name} COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/run.py"
-    "$<TARGET_FILE:${probe}_check>" ${name} "$<TARGET_FILE_DIR:rmw_agnocast>")
+    "$<TARGET_FILE:${probe}_check>" ${name} "$<TARGET_FILE_DIR:rmw_agnocast>" ${scenario_device})
   # Some probes share literal service names and exercise graph-wide endpoint counts.
   set_tests_properties(${name} PROPERTIES RUN_SERIAL TRUE SKIP_RETURN_CODE 77 TIMEOUT 50)
 endfunction()

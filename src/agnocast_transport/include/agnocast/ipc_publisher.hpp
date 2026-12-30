@@ -48,6 +48,10 @@ public:
 
   /// Count local kernel subscriptions to this route.
   uint32_t get_subscription_count() const;
+#ifdef AGNOCAST_IOX_EXPERIMENT
+  /// For RPC, allow an already announced reader to complete its handshake.
+  bool wait_for_announced_reader() const;
+#endif
   /// Allocate raw payload storage and keep nested allocations in the same pool.
   ipc_shared_ptr<void> borrow_loaned_message(size_t size);
 

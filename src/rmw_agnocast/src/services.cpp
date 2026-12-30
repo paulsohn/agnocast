@@ -242,6 +242,14 @@ rmw_ret_t send(
       return RMW_RET_ERROR;
     }
     auto & writer = *static_cast<endpoints::Writer *>(pub->data);
+#ifdef AGNOCAST_IOX_EXPERIMENT
+    // Reply writers are created on demand. An existing client can still
+    // be connecting when the server sends its first volatile response.
+    if (!writer.publisher.wait_for_announced_reader()) {
+      RMW_SET_ERROR_MSG("RPC reader handshake timed out");
+      return RMW_RET_ERROR;
+    }
+#endif
     auto loan = writer.publisher.borrow_loaned_message(payload_offset + data.buffer_length);
     new (loan.get()) RpcFrame{id, data.buffer_length};
     std::memcpy(static_cast<uint8_t *>(loan.get()) + payload_offset, data.buffer, data.buffer_length);
