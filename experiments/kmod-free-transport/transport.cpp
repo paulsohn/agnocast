@@ -383,14 +383,14 @@ struct Outgoing
     CHECK(n >= 0);
     while (n--) release(stream_pop(tx));
   }
-  void submit(Payload & p)
+  void submit(Payload & p, uintptr_t pool_begin)
   {
     CHECK(!free_slots.empty());
     auto i = free_slots.back();
     free_slots.pop_back();
     slots[i] = &p;
     ++p.owners;
-    table->entries[i] = {p.serial, p.ptr - local_pool_range().begin};
+    table->entries[i] = {p.serial, p.ptr - pool_begin};
     auto old = stream_send(tx, i);
     CHECK(old >= 0);
     if (old) release(old - 1);
@@ -427,7 +427,10 @@ struct Outgoing
         state = State::Active;
         if (replay) {
           auto n = std::min(history.size(), table->layout.depth);
-          for (auto i = history.size() - n; i < history.size(); ++i) submit(*history[i]);
+          const auto pool = local_pool_range();
+          CHECK(pool.begin);
+          for (auto i = history.size() - n; i < history.size(); ++i)
+            submit(*history[i], pool.begin);
           if (n) broadcast(data);
         }
         break;
@@ -524,7 +527,9 @@ struct Writer
   ioctl_publish_msg_args publish(uint64_t ptr)
   {
     std::lock_guard guard(mutex);
-    CHECK(!retiring && is_in_local_mempool(reinterpret_cast<void *>(ptr), 1));
+    // Validate the current process once per publication, never across calls.
+    const auto pool = local_pool_range();
+    CHECK(!retiring && pool.contains(reinterpret_cast<void *>(ptr), 1));
     ioctl_publish_msg_args batch{};
     // Complete all potentially allocating work before the first submission
     // and before removing any address from the reclamation queue.
@@ -557,7 +562,7 @@ struct Writer
     bool submitted = false;
     for (auto & [key, peer] : peers) {
       if (peer.state != State::Active) continue;
-      peer.submit(p);
+      peer.submit(p, pool.begin);
       submitted = true;
     }
     if (submitted) broadcast(signal);
