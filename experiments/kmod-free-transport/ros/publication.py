@@ -52,6 +52,43 @@ def measure(binary, label, kind, readers, depth, period, warm, count):
             return [round(statistics.median(values), 3),
                     round(statistics.quantiles(values, n=100, method="inclusive")[94], 3)]
 
+        if readers:
+            delays = []
+            for i in range(warm, warm + count):
+                callbacks = [t[i][2] for t in times[1:]]
+                delays.append(((min(callbacks) - times[0][i][1]) / 1000,
+                               (max(callbacks) - min(callbacks)) / 1000))
+            first, spread = zip(*delays)
+            print("arrival", label, count, *stats(first), *stats(spread), sep=",", flush=True)
+
+        if sys.argv[2] in ("pulse", "pulse16"):
+            pulses = [list(map(int, line.split())) for line in
+                      (root / "pulses").read_text().splitlines()]
+            width = readers if pulses[0][2] else 1
+            if len(pulses) != width * (warm + count):
+                raise RuntimeError("incomplete notification trace")
+            by_pid = {children[readers - r].pid: times[r] for r in range(1, readers + 1)}
+            marks = []
+            last_wins = first_wins = 0
+            for i in range(warm, warm + count):
+                writes = pulses[i * width:(i + 1) * width]
+                send, end = times[0][i][1:3]
+                if not send <= writes[0][0] <= writes[-1][1] <= end:
+                    raise RuntimeError("invalid notification interval")
+                if width == readers:
+                    if {w[2] for w in writes} != set(by_pid):
+                        raise RuntimeError("missing reader")
+                    ordered = [by_pid[w[2]][i][2] for w in writes]
+                    last_wins += ordered[-1] == max(ordered)
+                    first_wins += ordered[0] == min(ordered)
+                marks.append(((writes[0][0] - send) / 1000,
+                              (writes[-1][0] - writes[0][0]) / 1000,
+                              (writes[-1][1] - writes[0][0]) / 1000,
+                              sum(b - a for a, b, _ in writes) / 1000))
+            setup, gap, window, busy = zip(*marks)
+            print("pulse", label, count, width, *stats(setup), *stats(gap),
+                  *stats(window), *stats(busy), first_wins, last_wins, sep=",", flush=True)
+
         if sys.argv[2] == "trace":
             # Each process admits and takes the verified sequence in order.
             # For fan-out, follow the reader that received this sample last.
@@ -95,3 +132,16 @@ if sys.argv[2] == "deep":
 if sys.argv[2] in ("pairs", "scale"):
     for readers in ((1, 4) if sys.argv[2] == "pairs" else (2, 8)):
         measure(binary, f"scalar-{readers}", "scalar", readers, 8, 2000, 20, 1000)
+
+if sys.argv[2] in ("pulse", "wide"):
+    for readers in (4, 8):
+        measure(binary, f"scalar-{readers}", "scalar", readers, 8, 2000, 20, 1000)
+
+if sys.argv[2] == "fanout":
+    for readers in (1, 4, 8, 16):
+        measure(binary, f"scalar-{readers}", "scalar", readers, 8, 2000, 20, 1000)
+    measure(binary, "path-1", "path", 1, 8, 5000, 20, 400)
+    measure(binary, "cloud-1", "cloud", 1, 8, 10000, 20, 200)
+
+if sys.argv[2] == "pulse16":
+    measure(binary, "scalar-16", "scalar", 16, 8, 2000, 20, 1000)

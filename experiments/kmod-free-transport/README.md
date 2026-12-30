@@ -546,8 +546,10 @@ publisher also dispatches ready events through epoll. A session ID lets
 the loop ignore stale events after a file descriptor has been reused.
 Readers [return slots inline](FANOUT.md). The next publication or
 retirement drains completed slots without a per-loan notification.
-A second, pollable epoll descriptor exposes [writer notifications](HANDOFF.md)
-directly to the RMW. Each admission consumes at most one sample from one
+The [RMW handoff](HANDOFF.md) now uses [one broadcast per writer
+publication](BROADCAST.md). Each reader watches the shared eventfd through
+its own edge-triggered epoll registration and leaves the counter unread.
+Each admission consumes at most one sample from one
 ready writer. A writer with exhausted credits leaves this set until a
 return succeeds. The control thread keeps handling other events.
 

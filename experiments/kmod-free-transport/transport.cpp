@@ -53,7 +53,9 @@ sockaddr_un address(uint32_t domain, uint64_t key, char kind)
 // in the private network namespace, then verify the full route on connect.
 std::string prefix(const std::string & name)
 {
-  return "agnocast6." + std::to_string(get_registered_domain_id()) + "." +
+  // Readers of the earlier protocol drained their eventfd, which would
+  // consume the signal shared by every subscriber of a broadcast writer.
+  return "agnocast6.edge." + std::to_string(get_registered_domain_id()) + "." +
          std::to_string(std::hash<std::string>{}(name)) + ".";
 }
 
@@ -319,11 +321,18 @@ void dispatch_ready(int loop, Visit visit)
   }
 }
 
+// Unlike a level-triggered stop signal, an already readable counter
+// cannot substitute for another edge. A failed write must not go unnoticed.
+void broadcast(int fd)
+{
+  while (eventfd_write(fd, 1) < 0) CHECK(errno == EINTR);
+}
+
 struct Outgoing
 {
   Ledger & ledger;
   File sock, death;
-  File data{eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)};
+  const int data;  // Borrowed from Writer for this connection and its replay.
   State state = State::Opening;
   bool replay = false, stop = false;
   std::unique_ptr<Table> table;
@@ -331,7 +340,10 @@ struct Outgoing
   std::vector<Payload *> slots;
   std::vector<size_t> free_slots;
 
-  Outgoing(int fd, Ledger & owner) : ledger(owner), sock(fd), death(peer_pidfd(fd)) {}
+  Outgoing(int fd, Ledger & owner, int signal)
+  : ledger(owner), sock(fd), death(peer_pidfd(fd)), data(signal)
+  {
+  }
   bool setup(const std::string & topic)
   {
     Request request{};
@@ -382,7 +394,6 @@ struct Outgoing
     auto old = stream_send(tx, i);
     CHECK(old >= 0);
     if (old) release(old - 1);
-    notify(data);
   }
   void request_stop()
   {
@@ -417,6 +428,7 @@ struct Outgoing
         if (replay) {
           auto n = std::min(history.size(), table->layout.depth);
           for (auto i = history.size() - n; i < history.size(); ++i) submit(*history[i]);
+          if (n) broadcast(data);
         }
         break;
       case 'S':
@@ -439,6 +451,9 @@ struct Outgoing
 
 struct Writer
 {
+  // One nonzero eventfd per writer. Each reader has its own edge-triggered
+  // epoll registration. No reader consumes the shared counter.
+  File signal{eventfd(1, EFD_NONBLOCK | EFD_CLOEXEC)};
   File listener{socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0)};
   File wake{eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)};
   std::mutex mutex;
@@ -489,7 +504,7 @@ struct Writer
           if (retiring || done) return;
           int fd = accept4(listener, nullptr, nullptr, SOCK_CLOEXEC);
           if (fd < 0) return;
-          auto & peer = peers.try_emplace(++next, fd, ledger).first->second;
+          auto & peer = peers.try_emplace(++next, fd, ledger, signal).first->second;
           watch(loop, peer.death, next, Death);
           watch(loop, peer.sock, next, Socket);
         } else {
@@ -539,8 +554,13 @@ struct Writer
         history.pop_front();
       }
     }
-    for (auto & [key, peer] : peers)
-      if (peer.state == State::Active) peer.submit(p);
+    bool submitted = false;
+    for (auto & [key, peer] : peers) {
+      if (peer.state != State::Active) continue;
+      peer.submit(p);
+      submitted = true;
+    }
+    if (submitted) broadcast(signal);
     ledger.release(p);
     return batch;
   }
@@ -685,6 +705,16 @@ struct Incoming
     return true;
   }
 
+  // A local MOD rechecks the permanently readable descriptor for this
+  // reader only. ADD does the same after a pause for exhausted credits.
+  void arm(int op)
+  {
+    epoll_event event{};
+    event.events = EPOLLIN | EPOLLET;
+    event.data.u64 = (id << event_bits) | Data;
+    CHECK(epoll_ctl(inbox.ready, op, data, &event) == 0);
+  }
+
   bool accept_offer()
   {
     Offer offer{};
@@ -701,7 +731,7 @@ struct Incoming
     }
     rx = layout.open(offer.generation, false);
     watch(loop, death, id, Death);
-    watch(inbox.ready, data, id, Data);
+    arm(EPOLL_CTL_ADD);
 
     if (control(sock, 'R')) {
       counted = true;
@@ -748,9 +778,8 @@ struct Incoming
 
   Sample take()
   {
-    // Clear before inspecting the queue. A publish racing the take either
-    // appears in the snapshot or leaves another notification behind.
-    clear(data);
+    // An edge can cover a burst or a different reader's history replay.
+    // Check the queue itself and rearm this reader only for a backlog.
     int code = stream_take(rx);
     CHECK(code >= 0);
     if (!code) return {};
@@ -761,8 +790,8 @@ struct Incoming
     if (++outstanding == layout.credits()) {
       CHECK(epoll_ctl(inbox.ready, EPOLL_CTL_DEL, data, nullptr) == 0);
       paused = true;
-    }
-    if (stream_ready(rx)) notify(data);
+    } else if (stream_ready(rx))
+      arm(EPOLL_CTL_MOD);
     return {this, i, static_cast<char *>(pool->base) + offset};
   }
 
@@ -774,7 +803,7 @@ struct Incoming
     CHECK(outstanding && probe_try_release(rx, slot) == 0);
     --outstanding;
     if (paused) {
-      watch(inbox.ready, data, id, Data);
+      arm(EPOLL_CTL_ADD);
       paused = false;
     }
     // Only the control thread may retire the mapping.
@@ -824,15 +853,15 @@ struct Incoming
         // A writer can die between committing a slot and signaling it.
         if (stopping)
           notify(wake);
-        else
-          notify(data);
+        else if (!paused)
+          arm(EPOLL_CTL_MOD);
       } else {
         if (dead) return retire();
         awaiting_ack = true;
         if (sock >= 0 && !control(sock, 'C')) disconnect();
       }
-    } else if (finished && !stopping && stream_ready(rx)) {
-      notify(data);
+    } else if (finished && !stopping && !paused && stream_ready(rx)) {
+      arm(EPOLL_CTL_MOD);
     }
     return true;
   }
