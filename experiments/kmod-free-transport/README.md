@@ -545,8 +545,10 @@ including setup, returns, final acknowledgements and process exit. Each
 publisher also dispatches ready events through epoll. A session ID lets
 the loop ignore stale events after a file descriptor has been reused.
 The loop watches completion space only while a return is blocked.
-A connection holds at most one sample in the ready queue. After admission
-it rejoins at the back so another ready writer can make progress.
+A second, pollable epoll descriptor exposes [writer notifications](HANDOFF.md)
+directly to the RMW. Each admission consumes at most one sample from one
+ready writer. A writer with exhausted credits leaves this set until a
+return succeeds. The control thread keeps handling other events.
 
 Each writer-reader pair has a separate iceoryx2 queue and independent
 completion accounting. The reader requests its ROS `KEEP_LAST` depth D.
@@ -603,15 +605,15 @@ history depths through 65,536. Payload space, shared memory, file
 descriptors and threads can limit capacity much earlier. Each route still
 has a worker, and each connection needs descriptors and table storage.
 The writer visits every active reader. Its [reclamation queue](PUBLICATION.md)
-eliminates the history scan and retains reusable metadata at peak capacity. A live peer that stays suspended can delay
-shutdown. A closed control socket alone cannot establish process death.
+eliminates the history scan and retains reusable metadata at peak capacity.
+A live peer that stays suspended can delay shutdown. A closed control socket alone cannot establish process death.
 
 The transport uses safe overflow for unread entries. Application loans
 can still consume all receiver credits and stall that connection.
 Unbounded KEEP_ALL, general reliable delivery, simultaneous loss of both
 peers and recovery from failed mappings remain outside qualification.
 The ROS tests disable rosout and parameter services. Full node defaults,
-native client graph operations, gateways, latency and endurance are open.
+native client graph operations, gateways, full-graph latency and endurance are open.
 Normal builds still select the driver.
 
 

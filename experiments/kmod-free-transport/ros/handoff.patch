@@ -1,0 +1,86 @@
+--- a/src/rmw_agnocast/src/reader.cpp
++++ b/src/rmw_agnocast/src/reader.cpp
+@@ -1,9 +1,37 @@
++#include <fstream>
++#include <thread>
++#include <unistd.h>
+ #include "endpoints.hpp"
+
+ #include <agnocast_buffer/agnocast_buffer.hpp>
+
+ namespace rmw_agnocast::endpoints
+ {
++// Diagnostic probe only. One reader per process, with ordered admission
++// and ordered takes. Save both series after the worker has stopped.
++namespace
++{
++struct Marks
++{
++  struct Entry
++  {
++    int64_t ns;
++    std::thread::id thread;
++  };
++  Entry entries[8192]{};
++  size_t count = 0;
++  void record()
++  {
++    if (count >= std::size(entries)) std::abort();
++    entries[count++] = {std::chrono::duration_cast<std::chrono::nanoseconds>(
++      std::chrono::steady_clock::now().time_since_epoch()).count(), std::this_thread::get_id()};
++  }
++};
++Marks admissions, selections;
++}  // namespace
++
++void trace_selection() { selections.record(); }
++
+ Reader::Reader(
+   const rmw_node_t * owner, const rosidl_message_type_support_t * ts, const char * name,
+   const rmw_qos_profile_t & q, const rmw_subscription_options_t & options, bool rpc)
+@@ -52,6 +80,7 @@
+
+ void Reader::admit(Loan sample)
+ {
++  if (topic == "/publication") admissions.record();
+   bool rejected = false;
+   {
+     std::lock_guard lock(context->mutex);
+@@ -146,6 +175,15 @@
+ Reader::~Reader()
+ {
+   transport.stop();
++  if (topic == "/publication") {
++    if (admissions.count != selections.count) std::abort();
++    std::ofstream out("phase" + std::to_string(getpid()));
++    for (size_t i = 0; i < admissions.count; ++i) {
++      auto & a = admissions.entries[i];
++      auto & t = selections.entries[i];
++      out << a.ns << ' ' << t.ns << ' ' << (a.thread == t.thread) << '\n';
++    }
++  }
+ }
+ }  // namespace rmw_agnocast::endpoints
+
+--- a/src/rmw_agnocast/src/subscription_take.cpp
++++ b/src/rmw_agnocast/src/subscription_take.cpp
+@@ -2,6 +2,11 @@
+
+ using namespace rmw_agnocast;
+ using namespace rmw_agnocast::endpoints;
++
++namespace rmw_agnocast::endpoints
++{
++void trace_selection();
++}
+
+ /// Keep selection and transfer atomic. Release displaced backends after unlocking.
+ static rmw_ret_t take_locked(
+@@ -17,6 +22,7 @@
+   if (r.failure) return r.report_failure();
+   const auto * next = r.samples.front();
+   if (!next) return RMW_RET_OK;
++  if (r.topic == "/publication") trace_selection();
+   if (msg) {
+     const auto result = read_message(r, next->loan, msg, plan, retired);
+     if (result != RMW_RET_OK) return result;

@@ -307,3 +307,13 @@ pub unsafe extern "C" fn probe_retire_orphan(h: &mut Handle, pending: i32) -> i3
     h.slots.fill(false);
     0
 }
+
+/// Snapshot after consuming a coalesced event. New publishes also signal
+/// the connection, so a negative result cannot lose a later notification.
+#[no_mangle]
+pub extern "C" fn stream_ready(h: &Handle) -> bool {
+    let Port::Reader(rx) = &h.port else {
+        unreachable!()
+    };
+    rx.has_data(CHANNEL)
+}

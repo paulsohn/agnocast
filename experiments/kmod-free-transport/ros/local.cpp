@@ -82,6 +82,46 @@ int main(int argc, char ** argv)
     }
     sub->clear_on_new_message_callback();
     sub.reset();
+
+    // Exhaust one connection's three credits at depth one. The other
+    // writer must still progress, and returning a single loan must admit
+    // the newest waiting sample without a subsequent publication.
+    admitted = 0;
+    sub = node.create_subscription<Msg>("credits", 1, [](const Msg &) {});
+    raw = rcl_subscription_get_rmw_handle(sub->get_subscription_handle().get());
+    sub->set_on_new_message_callback([&](size_t n) { admitted += n; });
+    auto slow = node.create_publisher<Msg>("credits", 1);
+    auto fast = node.create_publisher<Msg>("credits", 1);
+    wait(
+      [&] { return slow->get_subscription_count() == 1 && fast->get_subscription_count() == 1; });
+    auto send = [](auto & writer, int i) {
+      auto loan = writer->borrow_loaned_message();
+      loan.get().data = std::to_string(i);
+      writer->publish(std::move(loan));
+    };
+    auto expect = [&](size_t n, int i) {
+      wait([&] { return admitted >= n; });
+      auto loan = take();
+      require(admitted == n && loan && static_cast<Msg *>(loan)->data == std::to_string(i));
+      return loan;
+    };
+    auto give_back = [&](void * loan) {
+      require(rmw_return_loaned_message_from_subscription(raw, loan) == RMW_RET_OK);
+    };
+    loans.clear();
+    for (int i = 1; i <= 3; ++i) {
+      send(slow, i);
+      loans.push_back(expect(i, i));
+    }
+    for (int i = 4; i <= 10; ++i) send(slow, i);
+    send(fast, 11);
+    give_back(expect(4, 11));
+    give_back(loans[1]);
+    give_back(expect(5, 10));
+    give_back(loans[0]);
+    give_back(loans[2]);
+    sub->clear_on_new_message_callback();
+    sub.reset();
   }
   rclcpp::shutdown();
 }

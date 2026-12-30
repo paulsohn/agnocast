@@ -639,13 +639,13 @@ struct Sample
   void * ptr;
 };
 
-// All writers of one route share an eventfd. The queue contains at most
-// one ready head per writer. A busy peer rejoins at the back on admission.
+// Poll the data descriptors directly from the RMW. The control thread
+// handles discovery, peer exit and credit returns even with a stalled
+// executor. Serialize both sides of the single-consumer CAL port.
 struct Inbox
 {
-  File ready{eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)};
+  File ready{epoll_create1(EPOLL_CLOEXEC)};
   std::mutex mutex;
-  std::deque<Sample> queue;
   std::map<int64_t, Sample> held;
   int64_t next = 0;
   std::atomic<unsigned> matched{0};
@@ -664,9 +664,8 @@ struct Incoming
   std::unique_ptr<Table> table;
   std::shared_ptr<Mapping> pool;
   Handle * rx = nullptr;
-  // The admission thread changes queued and returned under inbox.mutex.
-  bool queued = false;
-  std::vector<size_t> returned, pending;
+  bool paused = false;
+  std::vector<size_t> returned;
   size_t outstanding = 0;
   bool counted = false, closing = false, finished = false, dead = false, awaiting_ack = false;
 
@@ -718,9 +717,8 @@ struct Incoming
     }
     rx = layout.open(offer.generation, false);
     returned.reserve(layout.credits());
-    pending.reserve(layout.credits());
     watch(loop, death, id, Death);
-    watch(loop, data, id, Data);
+    watch(inbox.ready, data, id, Data);
 
     if (control(sock, 'R')) {
       counted = true;
@@ -755,8 +753,8 @@ struct Incoming
   bool retire()
   {
     unmatched();
-    unwatch(data);
-    CHECK(pending.empty());
+    CHECK(!paused && returned.empty());
+    CHECK(epoll_ctl(inbox.ready, EPOLL_CTL_DEL, data, nullptr) == 0);
     if (dead) CHECK(probe_retire_orphan(rx, 0) == 0);
     probe_close(rx);
     std::lock_guard guard(mappings_mutex);
@@ -765,6 +763,27 @@ struct Incoming
     return false;
   }
 
+  Sample take()
+  {
+    // Clear before inspecting the queue. A publish racing the take either
+    // appears in the snapshot or leaves another notification behind.
+    clear(data);
+    int code = stream_take(rx);
+    CHECK(code >= 0);
+    if (!code) return {};
+    size_t i = code - 1;
+    CHECK(i < layout.count());
+    auto offset = table->entries[i].offset;
+    CHECK(offset < pool->size);
+    if (++outstanding == layout.credits()) {
+      CHECK(epoll_ctl(inbox.ready, EPOLL_CTL_DEL, data, nullptr) == 0);
+      paused = true;
+    }
+    if (stream_ready(rx)) notify(data);
+    return {this, i, static_cast<char *>(pool->base) + offset};
+  }
+
+  bool waiting = false;
   bool dispatch(Event event, bool stopping)
   {
     if (event == Wake) clear(wake);
@@ -789,70 +808,52 @@ struct Incoming
         CHECK(op == 'F' && closing);
         finished = true;
       }
-    } else if (event == Data)
-      clear(data);
-    else if (event == Space)
+    } else if (event == Space)
       clear(space);
     if (awaiting_ack) return true;
     if (stopping) begin_close();
-    const bool waiting = !pending.empty();
-    bool busy;
-    {
-      std::lock_guard guard(inbox.mutex);
-      if (stopping && queued) {
-        auto & q = inbox.queue;
-        auto it =
-          std::find_if(q.begin(), q.end(), [this](auto & s) { return s.connection == this; });
-        CHECK(it != q.end());
-        returned.push_back(it->slot);
-        q.erase(it);
-        queued = false;
-        if (q.empty()) clear(inbox.ready);
+
+    // After the RMW stops, this thread is the only possible consumer.
+    // Discard unadmitted offsets, respecting the same credit bound.
+    if (stopping) {
+      while (outstanding < layout.credits()) {
+        int code = stream_take(rx);
+        CHECK(code >= 0);
+        if (!code) break;
+        returned.push_back(code - 1);
+        ++outstanding;
       }
-      pending.insert(pending.end(), returned.begin(), returned.end());
-      returned.clear();
-      busy = queued;
     }
-    auto before = pending.size();
-    while (!pending.empty()) {
-      int result = probe_try_release(rx, pending.back());
+    auto before = returned.size();
+    while (!returned.empty()) {
+      int result = probe_try_release(rx, returned.back());
       if (result == 1) break;
       CHECK(result == 0);
-      pending.pop_back();
+      returned.pop_back();
       --outstanding;
     }
-    if (before != pending.size()) notify(completions);
-    // Avoid waking the reader on every successful return. Only a full
-    // completion queue requires a space notification.
-    if (!waiting && !pending.empty()) watch(loop, space, id, Space);
-    if (waiting && pending.empty()) unwatch(space);
-    // A wake may represent an entire burst. After each admission the
-    // consumer wakes this pump even if no further data event arrives.
-    if (!busy && pending.empty() && outstanding < layout.credits()) {
-      int code = stream_take(rx);
-      CHECK(code >= 0);
-      if (code) {
-        size_t i = code - 1;
-        CHECK(i < layout.count());
-        auto offset = table->entries[i].offset;
-        CHECK(offset < pool->size);
-        ++outstanding;
-        std::lock_guard guard(inbox.mutex);
-        if (stopping) {
-          returned.push_back(i);
+    if (before != returned.size()) notify(completions);
+    if (!waiting && !returned.empty()) watch(loop, space, id, Space);
+    if (waiting && returned.empty()) unwatch(space);
+    waiting = !returned.empty();
+    if (paused && outstanding < layout.credits()) {
+      watch(inbox.ready, data, id, Data);
+      paused = false;
+    }
+    if (finished && !outstanding) {
+      if (stream_ready(rx)) {
+        // A writer can die between committing a slot and signaling it.
+        if (stopping)
           notify(wake);
-        } else {
-          if (inbox.queue.empty()) notify(inbox.ready);
-          inbox.queue.push_back({this, i, static_cast<char *>(pool->base) + offset});
-          queued = true;
-        }
-      } else if (finished && !outstanding) {
+        else
+          notify(data);
+      } else {
         if (dead) return retire();
-        // Keep the receiver live until D or proven writer death. A
-        // delayed acknowledgement cannot block another writer.
         awaiting_ack = true;
         if (sock >= 0 && !control(sock, 'C')) disconnect();
       }
+    } else if (finished && !stopping && stream_ready(rx)) {
+      notify(data);
     }
     return true;
   }
@@ -890,6 +891,7 @@ struct Subscriber
           auto connection = std::make_unique<Incoming>(inbox, loop, ++next, name, request);
           if (connection->start(request, ignore)) {
             known.insert(name);
+            std::lock_guard guard(inbox.mutex);
             writers.emplace(next, std::move(connection));
           }
         });
@@ -912,6 +914,7 @@ struct Subscriber
             }
             discover();
           } else {
+            std::lock_guard guard(inbox.mutex);
             auto it = writers.find(id);
             if (it != writers.end() && !it->second->dispatch(kind, stopping)) {
               known.erase(it->second->path);
@@ -958,17 +961,24 @@ void release_subscriber_reference(const std::string &, topic_local_id_t id, int6
 }
 void IpcSubscription::receive(const std::function<void(Loan)> & admit)
 {
-  auto & s = Subscribers::instance().get(id_).inbox;
+  auto & subscriber = Subscribers::instance().get(id_);
+  auto & s = subscriber.inbox;
   std::unique_lock guard(s.mutex);
-  if (s.queue.empty()) return;
-  auto sample = s.queue.front();
+  // epoll rotates ready writers. Check one head per admission, including
+  // when another wait set won the race and the descriptor went quiet.
+  epoll_event e{};
+  int n;
+  do {
+    n = epoll_wait(fd(), &e, 1, 0);
+  } while (n < 0 && errno == EINTR);
+  CHECK(n >= 0);
+  if (!n) return;
+  auto & connection = subscriber.writers.at(e.data.u64 >> event_bits);
+  auto sample = connection->take();
+  if (!sample.connection) return;
   auto token = ++s.next;
   s.held.emplace(token, sample);
   Loan loan(sample.ptr, topic_name_, id_, token);
-  s.queue.pop_front();
-  if (s.queue.empty()) clear(fd());
-  sample.connection->queued = false;
-  ::notify(sample.connection->wake);
   guard.unlock();
   admit(std::move(loan));
 }

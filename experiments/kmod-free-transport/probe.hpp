@@ -10,6 +10,7 @@ struct Handle;
 Handle * stream_open(uint64_t, bool, size_t, size_t, size_t);
 int stream_send(Handle *, size_t);
 int stream_take(Handle *);
+bool stream_ready(const Handle *);
 int stream_collect(Handle *);
 int stream_reap(Handle *);
 size_t stream_pop(Handle *);
