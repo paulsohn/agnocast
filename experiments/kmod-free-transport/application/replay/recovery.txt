@@ -1,0 +1,12 @@
+writers=256 unique=42 shared_kib=2832
+writers=512 unique=51 shared_kib=2832
+writers=768 unique=59 shared_kib=2832
+writers=1024 unique=59 shared_kib=2832
+writers=1280 unique=91 shared_kib=2836
+writers=1536 unique=111 shared_kib=2836
+writers=1792 unique=133 shared_kib=2836
+writers=2048 unique=145 shared_kib=2836
+Starting owner
+Passed owner
+Starting reader
+Passed reader

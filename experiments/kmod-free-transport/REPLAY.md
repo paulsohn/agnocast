@@ -63,3 +63,7 @@ ctest --test-dir build/rmw_agnocast -R '^(history|interleaved)$' --repeat until-
 
 The earlier application timings predate this fix. No new latency or
 endurance claims follow from these contract checks.
+
+The [post-fix comparison and 15-minute endurance run](application/replay/README.md)
+repeat the application matrix and exercise persistent readers, churn,
+retained sample ordering, crashes and final reclamation.
