@@ -40,6 +40,10 @@ target_compile_features(${PROJECT_NAME} PRIVATE cxx_std_17)
 # Some ROS targets export every generated typesupport library. Only retain
 # direct dependencies that resolve symbols in this shared object.
 target_link_options(${PROJECT_NAME} PRIVATE "LINKER:--as-needed")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  # Resolve symbols at load time to avoid first-use stalls during message delivery.
+  target_link_options(${PROJECT_NAME} PRIVATE "LINKER:-z,now")
+endif()
 target_link_libraries(${PROJECT_NAME} PRIVATE
   agnocast_buffer::agnocast_buffer
   agnocast_transport::agnocast_transport
