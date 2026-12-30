@@ -199,8 +199,10 @@ the same offset from the wrong segment and missing pending claims on exit.
 
 These are bounded protocol checks for the experimental iceoryx2 adapter.
 The [growth probe](../growth.cpp) exercises segment activation and
-deferred returns on one connection. The autonomous loop still uses
-a fixed segment. DescriptorHandoff, ReaderProgress and
+deferred returns on one connection. The [autonomous manager](../autonomous.cpp)
+combines both mechanisms for two readers. It reserves a borrow credit
+for an exit drain and retains an unsent claim during page activation.
+The models do not cover those combined transitions. DescriptorHandoff, ReaderProgress and
 SegmentGrowth check refinement of the CPU contract. ReturnPressure checks
 the return path separately. Their composition and the C++ and Rust code
 remain unverified. Queue operations and registration with a space recheck

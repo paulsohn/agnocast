@@ -6,6 +6,9 @@
 extern "C" {
 struct Handle;
 Handle *probe_open(uint64_t, bool);
+Handle *probe_open_segments(uint64_t, bool, size_t, size_t, uint8_t);
+int probe_try_release(Handle *, size_t);
+int probe_retire_orphan(Handle *, int);
 int probe_send(Handle *, size_t);
 int probe_take(Handle *);
 int probe_release(Handle *, size_t);

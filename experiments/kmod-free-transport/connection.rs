@@ -211,3 +211,21 @@ pub unsafe extern "C" fn probe_writer_died(h: &mut Handle) -> i32 {
     }
     0
 }
+
+/// # Safety
+/// The sole writer has exited, this identity cannot reconnect and every
+/// remaining borrow was relinquished by the application into the retry FIFO.
+/// There is no sender to collect these offsets. Retire the entire connection.
+#[no_mangle]
+pub unsafe extern "C" fn probe_retire_orphan(h: &mut Handle, pending: i32) -> i32 {
+    let Port::Reader(rx) = &h.port else { return -1 };
+    if h.slots != pending || rx.has_data(CHANNEL) {
+        return -1;
+    }
+    if unsafe { probe_writer_died(h) } != 0 {
+        return -1;
+    }
+    h.port = Port::Retired;
+    h.slots = 0;
+    0
+}

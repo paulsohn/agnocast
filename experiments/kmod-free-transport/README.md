@@ -266,7 +266,8 @@ reconnection during publication and blocking readiness remain open.
 ### Autonomous connections and blocking notification
 
 [autonomous.cpp](autonomous.cpp) accepts two concurrent readers on a known
-Unix socket. Each connection gets a new identity, queue and pair of eventfds.
+Unix socket. Each connection gets a new identity, queue and three eventfds
+for data, returns and newly available completion space.
 The writer polls the listener, control sockets, peer pidfds, return eventfds
 and a timerfd that generates test publications. Readers block in poll with
 no timeout. Each side clears the relevant event counter before draining the
@@ -308,7 +309,7 @@ ctest --test-dir build-b -R autonomous --repeat until-fail:12 --output-on-failur
 ctest --test-dir build-b --output-on-failure
 ```
 
-The 12 repeats passed, followed by all four tests passing together. The
+The original fixed-size manager passed 12 repeats and all four initial tests. The
 private container had no Agnocast device and /dev/shm was empty at exit.
 The surviving writers checked that every constructed object was destroyed.
 This covers failures between handoff steps. It does not inject failures
@@ -358,6 +359,98 @@ ctest --test-dir build-b --repeat until-fail:5 --output-on-failure
 The focused run passed 500 schedules, including 200 confirmed reader
 exits. All six tests then passed five times. The private shared-memory
 directory was empty after each command. This is a functional check.
-The single reader thread owns the FIFO. The autonomous connection loop
-still needs to integrate retries, writer death during pressure, and
-multi-reader segment activation without blocking other readers.
+The single reader thread owns the FIFO.
+
+### Autonomous growth and return pressure
+
+[The manager](autonomous.cpp) negotiates three pages of three descriptors
+per connection. [Pages](segments.hpp) starts with one descriptor memfd
+and adds another only when every existing slot is occupied. The heap hook
+continues to allocate nested messages in the original fixed-address pool.
+Each reader acknowledges its own mappings in order. Acknowledging a page
+authorizes offsets in that page only for that connection.
+
+If one peer is late, the writer can still publish to a mapped reader.
+The writer retains one claim on the newest unsent descriptor for the
+late peer. A newer publication replaces that claim. An acknowledgement
+submits it immediately, even when no further publication occurs. A claim
+that never reached iceoryx2 belongs to the writer alone. The writer
+releases it separately when retiring the link. This staging slot can
+coexist with an older queued sample. It is not a strict ROS history policy.
+
+[Returns](returns.hpp) is a bounded FIFO owned by the receiver thread.
+Only a full completion queue allows deferral. An application release
+does not wait for collection. When a return is pending, the reader
+stops ordinary takes and polls for space, control messages and process
+exit. The writer signals space after collecting offsets. An eventfd
+preserves a signal between the failed retry and poll. After clearing
+the counter the reader retries the oldest entry, then checks for data
+even if the old data notification has already been consumed.
+
+The depth-one queue and two borrow credits matter. Pausing after one
+deferred return leaves a credit to drain the last committed sample on
+writer exit. Only after pidfd readiness, an empty submission queue and
+an exact match between outstanding offsets and the reader's deferred
+returns can the reader retire an orphaned connection. This does not
+return memory to a dead writer or run its destructors. Local mappings
+remain valid until the reader closes them. A live writer instead
+checks every object was destroyed once before it exits.
+
+#### Reliability checks
+
+The pressure fixture withholds collection on the second link only.
+It stops that reader before acknowledging page two and requires at least
+20 further sequence numbers on the first reader. In trials that continue
+to return pressure, four posted returns and one deferred return occupy
+five slots. A queued descriptor can occupy a sixth. The cooperative
+reader must advance another 32 sequence numbers. These are progress
+checks, not a guarantee of delivery of every intervening sample.
+
+| Schedule | Required outcome |
+| --- | --- |
+| Resume collection | Both readers advance and a new reader can connect after growth. |
+| Reader exits during mapping | The writer retires the connection including any unsent claim. |
+| Reader exits during pressure | The writer recovers outstanding offsets and can accept a new reader. |
+| Writer exits during pressure | Both readers validate the final published sequence. The stalled reader retires two pending returns. |
+| Idle during activation | The delayed reader receives the final sample on mapping acknowledgement. |
+| Idle during pressure | Both readers release every claim while connected, without another publication. |
+| Close during pressure | The reader receives the stop acknowledgement, completes pending work and drains cleanly. |
+
+Run in the isolated build-b environment.
+
+```bash
+ctest --test-dir build-b -R autonomous --repeat until-fail:100 --output-on-failure
+ctest --test-dir build-b --repeat until-fail:5 --output-on-failure
+```
+
+The fixture assumes cooperating peers, bounded control traffic and a
+single receiver thread. A full table can still skip a publication tick.
+Simultaneous stalls on all connections, arbitrary reader-held loans,
+larger queues, failure inside an atomic operation and writer death before
+a deferred descriptor is submitted need separate treatment. The tests
+do not establish ROS QoS semantics or full driver replacement.
+
+#### Results on the updated Pilot 6 base
+
+All 100 repetitions of the autonomous test passed. Each ran the four
+original scenarios and seven pressure schedules. A separate container
+restricted to CPU 4 passed another 20 repetitions with an empty private
+/dev/shm after each. The complete six-test suite then passed five times.
+The containers had no Agnocast device and used the unchanged 3.0.0 heap
+hook. To repeat the scheduling check, restrict the container to one
+available CPU and run the following from the build directory.
+
+```bash
+for trial in {1..20}; do
+  timeout 25 python3 "$SOURCE/autonomous.py" "$PWD/autonomous" "$HEAPHOOK" || exit 1
+  test -z "$(ls -A /dev/shm)" || exit 1
+done
+```
+
+Set SOURCE to this experiment directory and HEAPHOOK to the absolute
+library path. Use an otherwise empty private IPC namespace.
+
+The [bounded checks](models/README.md) reproduced nine successful
+configurations and 29 expected counterexamples. They cover underlying
+protocols separately. The combined handoff and exit behavior above was
+checked by process tests.

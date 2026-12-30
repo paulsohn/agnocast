@@ -18,7 +18,7 @@ def line(child, expected):
     return text
 
 
-def trial(binary, hook, mode):
+def trial(binary, hook, mode, outcome=None):
     children = []
 
     def launch(role, case):
@@ -34,9 +34,82 @@ def trial(binary, hook, mode):
         check(child.wait(timeout=5) == code, (child.args, child.returncode))
 
     def progress():
-        fast.stdin.write("?")
-        fast.stdin.flush()
+        request(fast, "?")
         return int(line(fast, "progress ").split()[1])
+
+    def request(child, op):
+        child.stdin.write(op)
+        child.stdin.flush()
+
+    def advance(distance):
+        first = progress()
+        while progress() < first + distance:
+            pass
+        return first
+
+    def pressure():
+        slow = launch("reader", "pressure")
+        line(slow, "mapping")
+        _, status = os.waitpid(slow.pid, os.WUNTRACED)
+        check(os.WIFSTOPPED(status), status)
+        first = advance(20)  # No acknowledgement for the second page.
+        if outcome == "mapping-exit":
+            slow.kill()
+            finish(slow, -signal.SIGKILL)
+            line(writer, "reaped")
+            check(progress() > first + 20, "stalled after mapping exit")
+            return
+
+        if outcome != "map-idle":
+            slow.send_signal(signal.SIGCONT)
+            line(slow, "pending")
+            # Four posted returns, one deferred and one queued. The
+            # cooperative reader must keep draining on the third page.
+            first = advance(32)
+
+        if outcome in ("map-idle", "return-idle", "writer", "closing"):
+            request(writer, "P")
+            final = int(line(writer, "paused ").split()[1])
+            if outcome == "writer":
+                writer.kill()
+                finish(writer, -signal.SIGKILL)
+                for child in (slow, fast):
+                    parts = line(child, "orphan ").split()
+                    if child is slow:
+                        check(parts[1:3] == ["3", "2"], parts)
+                    check(int(parts[3]) == final, (parts, final))
+                    finish(child)
+                return
+            if outcome == "closing":
+                request(slow, "S")
+                line(slow, "closing under pressure")
+            request(writer, "U")
+            if outcome == "map-idle":
+                slow.send_signal(signal.SIGCONT)
+            if outcome != "closing":
+                check(line(writer, "idle ") == f"idle {final}", "stranded return")
+                request(slow, "S")
+            check(line(slow, "last ") == f"last {final}", "lost final publication")
+            finish(slow)
+            line(writer, "drained")
+            return
+
+        if outcome == "reader":
+            slow.kill()
+            finish(slow, -signal.SIGKILL)
+            line(writer, "reaped")
+            request(writer, "U")
+        else:
+            request(writer, "U")
+            request(slow, "?")
+            check(int(line(slow, "progress ").split()[1]) > first, "stale after retry")
+            request(slow, "S")
+            finish(slow)
+            line(writer, "drained")
+        check(progress() > first + 32, "survivor stalled")
+        # A new session must map the previously grown pages too.
+        finish(launch("reader", "late"))
+        line(writer, "drained")
 
     with tempfile.TemporaryDirectory() as directory:
         try:
@@ -48,11 +121,20 @@ def trial(binary, hook, mode):
                 finish(reader)
                 print("writer died before notification, reader drained")
                 return
-            if mode == "idle":
+            if mode == "pressure":
+                fast = launch("reader", "persistent")
+                progress()
+                pressure()
+                if outcome == "writer":
+                    print("writer death with deferred and queued samples", flush=True)
+                    return
+                request(fast, "S")
+                finish(fast)
+                line(writer, "drained")
+            elif mode == "idle":
                 reader = launch("reader", "persistent")
                 line(writer, "returned while idle")
-                reader.stdin.write("S")
-                reader.stdin.flush()
+                request(reader, "S")
                 finish(reader)
                 line(writer, "drained")
             elif mode == "once":
@@ -81,17 +163,15 @@ def trial(binary, hook, mode):
                     current = progress()
                     check(current > previous, (previous, current))
                     previous = current
-                fast.stdin.write("S")
-                fast.stdin.flush()
+                request(fast, "S")
                 finish(fast)
                 line(writer, "drained")
-            writer.stdin.write("Q")
-            writer.stdin.flush()
+            request(writer, "Q")
             result = line(writer, "balanced ")
             if mode in ("once", "idle"):
                 check(result == "balanced 1", result)
             finish(writer)
-            print(mode, result, flush=True)
+            print(outcome or mode, result, flush=True)
         finally:
             for child in children:
                 if child.poll() is None:
@@ -105,3 +185,5 @@ if __name__ == "__main__":
     binary, hook = (str(Path(p).resolve(strict=True)) for p in sys.argv[1:])
     for mode in ("normal", "idle", "once", "silent"):
         trial(binary, hook, mode)
+    for outcome in ("resume", "reader", "writer", "map-idle", "return-idle", "mapping-exit", "closing"):
+        trial(binary, hook, "pressure", outcome)

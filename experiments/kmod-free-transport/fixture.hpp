@@ -110,14 +110,15 @@ Message *construct(uint64_t generation, unsigned slot)
 }
 // The writer alone updates the ledger. Each connection owns its own bit.
 // A slot remains live until all queued and borrowed references are gone.
-struct Ledger {
-  Message *messages[4]{};
-  unsigned owners[4]{};
+template <unsigned N> struct SlotLedger {
+  static_assert(N > 0 && N <= 31);
+  Message *messages[N]{};
+  unsigned owners[N]{};
   unsigned freed = 0;
 
   unsigned create(uint64_t seq)
   {
-    for (unsigned i = 0; i < 4; ++i) {
+    for (unsigned i = 0; i < N; ++i) {
       if (!messages[i]) {
         messages[i] = construct(seq, i);
         return i;
@@ -127,8 +128,8 @@ struct Ledger {
   }
   void release(unsigned reader, int mask)
   {
-    CHECK(mask >= 0 && mask < 16);
-    for (unsigned i = 0; i < 4; ++i) {
+    CHECK(mask >= 0 && unsigned(mask) < (1u << N));
+    for (unsigned i = 0; i < N; ++i) {
       if (!(mask & (1 << i)))
         continue;
       CHECK(owners[i] & reader);
@@ -144,10 +145,16 @@ struct Ledger {
   {
     CHECK(!(owners[slot] & reader));
     owners[slot] |= reader;
+    return submit(tx, reader, slot);
+  }
+  int submit(Handle *tx, unsigned reader, unsigned slot)
+  {
+    CHECK(owners[slot] & reader);
     int displaced = probe_send(tx, slot);
     release(reader, displaced);
     return displaced;
   }
 };
 
+using Ledger = SlotLedger<4>;
 } // namespace

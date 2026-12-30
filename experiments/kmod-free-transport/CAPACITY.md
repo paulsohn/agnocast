@@ -56,11 +56,11 @@ The [completion queue](https://github.com/eclipse-iceoryx/iceoryx2/blob/600b2d80
 holds D + H + 1 returns. With collection deliberately withheld, the next
 return failed after 4, 5, 7 and 11 returns at the four depths. Collecting
 and retrying the same loan succeeded each time. Increasing the descriptor
-table alone does not increase that limit. The current autonomous fixture
-checks release success and aborts on error. Its normal runs did not show
-this failure. Before scaling, bound uncollected submissions per connection
-or keep the failed return owned, wake the collector and retry. Distinguish
-a full completion queue from other failures before retrying.
+table alone does not increase that limit. The [autonomous manager](README.md#autonomous-growth-and-return-pressure)
+now distinguishes a full queue from a failed release, retains the claim
+and waits for a collection notification. Budget for posted returns,
+pending retries and unsent descriptors awaiting mapping acknowledgements
+in addition to the held and queued samples in the table above.
 
 ## Kernel-backed Agnocast in this tree
 

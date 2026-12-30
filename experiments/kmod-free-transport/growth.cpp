@@ -1,18 +1,14 @@
 #include "fixture.hpp"
 
-#include <array>
+#include "returns.hpp"
 #include <csignal>
 #include <string_view>
 #include <sys/eventfd.h>
-
-extern "C" Handle *probe_open_segments(uint64_t, bool, size_t, size_t, uint8_t);
-extern "C" int probe_try_release(Handle *, size_t);
 
 namespace
 {
 constexpr unsigned width = 3;
 constexpr unsigned segments = 2;
-constexpr unsigned credits = 2;
 constexpr unsigned count = width * segments;
 constexpr size_t length = width * sizeof(Descriptor);
 
@@ -22,31 +18,7 @@ void await(int fd)
   CHECK(poll(&item, 1, 3000) == 1 && (item.revents & POLLIN));
 }
 
-// Only the reader thread calls the Rust receiver. A pending return still owns
-// one of its two credits, so the FIFO never needs to grow during release.
-struct Returns {
-  Handle *rx;
-  std::array<unsigned, credits> fifo{};
-  unsigned head = 0, pending = 0;
-
-  void release(unsigned slot)
-  {
-    CHECK(pending < credits);
-    fifo[(head + pending++) % credits] = slot;
-    flush();
-  }
-
-  void flush()
-  {
-    while (pending) {
-      int rc = probe_try_release(rx, fifo[head]);
-      if (rc == 1) return;
-      CHECK(rc == 0);
-      head = (head + 1) % credits;
-      --pending;
-    }
-  }
-
+struct TrialReturns : Returns {
   void drain(int space, int barrier)
   {
     while (pending) {
@@ -146,7 +118,7 @@ void reader(int sock, std::string_view mode)
   CHECK(pool != MAP_FAILED);
   auto rx = probe_open_segments(offer.generation, false, width, 1, segments);
   CHECK(rx);
-  Returns returns{rx};
+  TrialReturns returns{{rx}};
   signal_peer(sock);
   const Descriptor *pages[segments]{};
   for (unsigned i = 0; i < count; ++i) {
