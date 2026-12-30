@@ -1,5 +1,7 @@
 #pragma once
-#include "fixture.hpp"
+#include "probe.hpp"
+#include <sys/mman.h>
+#include <unistd.h>
 
 namespace
 {
@@ -7,7 +9,6 @@ namespace
 // demand. The payload and existing pages never move during activation.
 constexpr unsigned width = 3, segments = 3;
 constexpr size_t page_bytes = width * sizeof(Descriptor);
-using Claims = SlotLedger<width * segments>;
 
 struct Pages {
   Descriptor *page[segments]{};
@@ -16,12 +17,15 @@ struct Pages {
 
   Pages() = default;
   Pages(const Pages &) = delete;
-  ~Pages()
+  ~Pages() { reset(); }
+
+  void reset()
   {
     for (unsigned i = 0; i < count; ++i) {
       CHECK(munmap(page[i], page_bytes) == 0);
       close(files[i]);
     }
+    count = 0;
   }
 
   void map(int fd, int prot)

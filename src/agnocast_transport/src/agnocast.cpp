@@ -298,6 +298,10 @@ struct initialize_agnocast_result
 extern "C" void agnocast_start_client_daemons(
   uint32_t domain_id, const ioctl_add_process_args & args) __attribute__((weak));
 
+#ifdef AGNOCAST_IOX_EXPERIMENT
+void * open_iox_pool(int &, size_t);
+#endif
+
 /// Register the process and return its writable pool to the heaphook.
 extern "C" struct initialize_agnocast_result initialize_agnocast(
   const unsigned char * heaphook_version_ptr, const size_t heaphook_version_str_len)
@@ -307,6 +311,22 @@ extern "C" struct initialize_agnocast_result initialize_agnocast(
     exit(EXIT_FAILURE);
   }
 
+#ifdef AGNOCAST_IOX_EXPERIMENT
+  // The preload hook calls this before C++ initialization. Use only raw
+  // system resources until it has installed its allocator.
+  auto * version = agnocast_transport::VERSION;
+  if (heaphook_version_str_len != std::strlen(version) ||
+      std::memcmp(heaphook_version_ptr, version, heaphook_version_str_len) != 0)
+    _exit(70);
+  registered_domain_id = get_ros_domain_id();
+  if (registered_domain_id == AGNOCAST_DOMAIN_ID_NONE) _exit(70);
+  local_pool_size = 32u << 20;
+  auto * pool = open_iox_pool(agnocast_fd, local_pool_size);
+  if (!pool) _exit(71);
+  local_pool_begin = reinterpret_cast<uintptr_t>(pool);
+  local_pool_pid = getpid();
+  return {pool, local_pool_size};
+#else
   agnocast_fd = open("/dev/agnocast", O_RDWR);
   if (agnocast_fd < 0) {
     if (errno == ENOENT) {
@@ -371,6 +391,7 @@ extern "C" struct initialize_agnocast_result initialize_agnocast(
   result.mempool_ptr = mempool_ptr;
   result.mempool_size = add_process_args.ret_shm_size;
   return result;
+#endif
 }
 
 }  // namespace agnocast

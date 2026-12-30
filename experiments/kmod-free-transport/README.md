@@ -2,7 +2,7 @@
 
 Can the original Agnocast client and rmw_agnocast keep their application
 APIs, message layouts and loan lifetimes on a host without /dev/agnocast?
-The baseline is Pilot 6 at febdb4fcf. Keep the heap hook, TLSF, ROSIDL,
+The original baseline was febdb4fcf. ROS integration uses 3780a283f. Keep the heap hook, TLSF, ROSIDL,
 rcl and rclcpp fixed. No privileged setup or mandatory daemon. This is a
 feasibility study. No release designation or performance result is implied.
 
@@ -454,3 +454,104 @@ The [bounded checks](models/README.md) reproduced nine successful
 configurations and 29 expected counterexamples. They cover underlying
 protocols separately. The combined handoff and exit behavior above was
 checked by process tests.
+
+## ROS pub/sub through agnocast_transport
+
+This [experimental implementation](transport.cpp) builds into libagnocast.so
+on the updated Pilot 6 base (3780a283f). The stock 3.0.0 heap hook initializes
+a writable memfd pool in each process. A socket lease reserves its virtual
+address while any reader holds the mapping. The writer transfers file
+descriptors over a local socket. The reader maps the pool read-only at
+the same address, so nested C++ pointers remain valid. An iceoryx2 CAL
+connection carries descriptor offsets and returns per reader. Payloads
+remain in the Agnocast allocator.
+
+The transport implements IpcPublisher, IpcSubscription and the final
+ipc_shared_ptr return. The RMW keeps its usual message construction,
+admission, loan registry, Buffer handling and deferred destructor paths.
+Its experimental build uses endpoint readiness for matched counts and
+enables the userspace retirement ledger without a driver ioctl. ROS graph
+registration alone allowed a first publication before the reader had
+mapped its descriptor page. The runtime diagnostic reports the selected
+protocol and device absence.
+
+### Reproduce the integration checks
+
+Use an isolated Linux container with private IPC and networking, no
+/dev/agnocast, a kernel supporting SO_PEERPIDFD, a sourced Lyrical Pilot 6
+underlay including the patched rclcpp and agnocast_buffer, and the same
+3.0.0 heap hook. Set HEAPHOOK to its absolute path. Complete the B build
+above first. In a fresh overlay, set ROOT to the repository root and
+ARCHIVE to the absolute path of build-b/target/debug/libconnection_probe.a.
+Keep the hook out of the build and test launcher processes.
+
+```bash
+export EXP="$ROOT/experiments/kmod-free-transport"
+colcon build --paths "$ROOT/src/agnocast_transport" "$ROOT/src/rmw_agnocast" \
+  --executor sequential --cmake-args -DCMAKE_BUILD_TYPE=Release \
+  -DBUILD_TESTING=OFF -DAGNOCAST_IOX_ARCHIVE="$ARCHIVE"
+source install/local_setup.bash
+colcon build --paths "$EXP/ros" --cmake-args -DCMAKE_BUILD_TYPE=Release
+export LD_LIBRARY_PATH="$PWD/install/agnocast_transport/lib:$PWD/install/rmw_agnocast/lib:$LD_LIBRARY_PATH"
+export RMW_IMPLEMENTATION=rmw_agnocast
+export ROS_DOMAIN_ID=73
+export AGNOCAST_HOOK="$HEAPHOOK"
+LD_PRELOAD="$HEAPHOOK" install/rmw_agnocast/lib/rmw_agnocast/check_runtime --json --require-deferred-history
+python3 "$EXP/ros/run.py" install/iox_ros_checks/bin
+```
+
+The diagnostic should report iceoryx2-experiment, device false and ready.
+Use a separate build directory without AGNOCAST_IOX_ARCHIVE for the
+driver implementation. The two builds share a library name.
+
+### What the checks establish
+
+- The existing String test uses ordinary publication, publisher loans
+  and cross-thread loan completion with a single-threaded ROS executor.
+- The [loan checks](ros/loan_check.cpp) compare publisher and subscriber
+  addresses for a Path, its 32 poses and a long nested frame string. They
+  verify every pose after delivery and keep the final loan across writer
+  exit. A replacement can start before that loan returns. The same
+  subscription reconnects once the old session drains.
+- A PointCloud2 writer reserves 512 KiB per sample. The shared-view reader
+  checks byte identity and the original payload address. A simultaneous
+  CPU reader requires a separate copy. The first view survives eleven
+  further publications, subscription reset and writer exit.
+- The [runner](ros/run.py) checks clean shutdown, SIGKILL after writer
+  acknowledgement, and death of a reader retaining a view. The other
+  reader must finish and the writer must observe a single remaining match.
+  Both launch orders run. The Path and cloud cases explicitly wait for
+  endpoint creation before starting the other side.
+
+One early repeated run left a named iceoryx2 connection after the payload
+checks passed. Closing the receiver before sender retirement left a window
+where writer exit could strand the connection. The receiver now waits for
+the sender's completion acknowledgement or pidfd exit before closing.
+Each trial checks for remaining iceoryx2 experiment names in /dev/shm.
+The separate ROS graph and LTTng files can persist across trials.
+
+### Limits
+
+Use only cooperating processes with matching binaries in a private
+namespace. Routing uses a domain and a hash of the resolved route. This
+prototype assumes collision-free names, one writer per route, at most two
+readers, 64 fixed pool locations of 32 MiB each, three pages of three
+descriptors and two outstanding receiver credits. Each connected route
+has a worker. Discovery retries every 20 ms. The latest-sample queue can
+overwrite unread samples. Tests acknowledge each publication and establish
+no general history, reliability or throughput guarantee. A retained loan
+can delay reconnection indefinitely. Mapping and protocol failures can
+terminate the process. Simultaneous peer death has no external reaper.
+
+The ROS nodes disable rosout and parameter services. Native client graph
+operations, gateways, full node defaults, latency and endurance remain open.
+The normal transport build still selects the driver by default.
+
+### Integration results
+
+On the Lyrical overlay, all 26 scenarios passed ten times each in a
+device-free container with a private IPC namespace and no external
+network. No iceoryx2 experiment names remained after any of those 260
+trials. The six standalone CTest cases also passed five consecutive
+times each. The default transport and RMW compiled in a separate clean
+overlay with no iceoryx2 archive. That control was compile-only.

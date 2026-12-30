@@ -132,7 +132,9 @@ rmw_ret_t rmw_publisher_count_matched_subscriptions(const rmw_publisher_t * p, s
   if (auto ret = check_initialized_handle(p); ret != RMW_RET_OK) return ret;
   if (!count) return RMW_RET_INVALID_ARGUMENT;
   auto & w = *static_cast<Writer *>(p->data);
+#ifndef AGNOCAST_IOX_EXPERIMENT
   if (!w.internal) return count_compatible(w.owner_node, w.topic, w.type, w.qos, true, count);
+#endif
   *count = w.publisher.get_subscription_count();
   return RMW_RET_OK;
 }
@@ -143,7 +145,9 @@ rmw_ret_t rmw_subscription_count_matched_publishers(const rmw_subscription_t * s
   if (!count) return RMW_RET_INVALID_ARGUMENT;
   *count = 0;
   auto & r = *static_cast<Reader *>(s->data);
+#ifndef AGNOCAST_IOX_EXPERIMENT
   if (!r.internal) return count_compatible(r.owner_node, r.topic, r.type, r.qos, false, count);
+#endif
   *count = r.transport.publisher_count();
   return RMW_RET_OK;
 }

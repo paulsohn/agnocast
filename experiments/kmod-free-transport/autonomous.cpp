@@ -1,4 +1,5 @@
-#include "segments.hpp"
+#include "fixture.hpp"
+#include "link.hpp"
 #include "returns.hpp"
 #include <algorithm>
 #include <bit>
@@ -12,159 +13,7 @@ namespace
 {
 using Mode = std::string_view;
 constexpr unsigned capacity = 2;
-int peer_pidfd(int socket)
-{
-  int fd;
-  socklen_t size = sizeof fd;
-  CHECK(getsockopt(socket, SOL_SOCKET, SO_PEERPIDFD, &fd, &size) == 0);
-  return fd;
-}
-
-void notify(int fd) { CHECK(eventfd_write(fd, 1) == 0 || errno == EAGAIN); }
-
-void clear(int fd)
-{
-  eventfd_t count;
-  CHECK(eventfd_read(fd, &count) == 0);
-}
-
-bool control(int fd, char op)
-{
-  auto n = send(fd, &op, 1, MSG_NOSIGNAL);
-  if (n < 0 && (errno == EPIPE || errno == ECONNRESET))
-    return false;
-  CHECK(n == 1);
-  return true;
-}
-
-char command(int fd)
-{
-  char op;
-  auto n = recv(fd, &op, 1, 0);
-  if (n == 0 || (n < 0 && errno == ECONNRESET))
-    return 0;
-  CHECK(n == 1);
-  return op;
-}
-
-enum class State { Empty, Opening, Active, Draining, AwaitExit };
-struct Link {
-  int sock = -1, death = -1, data = -1, returns = -1, space = -1;
-  uint64_t identity = 0;
-  unsigned offered = 0, mapped = 0;
-  // A slow mapper retains the newest unpublished descriptor only.
-  std::optional<unsigned> deferred;
-  Handle *tx = nullptr;
-  State state = State::Empty;
-
-  void attach(int fd, uint64_t generation)
-  {
-    sock = fd;
-    death = peer_pidfd(sock);
-    data = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
-    returns = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
-    space = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
-    CHECK(data >= 0 && returns >= 0 && space >= 0);
-    identity = generation;
-    tx = probe_open_segments(generation, true, width, 1, segments);
-    CHECK(tx);
-    Offer offer{reinterpret_cast<uintptr_t>(local.address), generation};
-    int fds[] = {backing, lease, data, returns, space};
-    state = transfer(sock, offer, fds, true) ? State::Opening : State::AwaitExit;
-  }
-  // At most one outstanding offer per peer. A late reader catches up
-  // independently. No publisher waits for a mapping acknowledgement.
-  void offer_page(const Pages &pages)
-  {
-    if (state != State::Active || offered != mapped || offered == pages.count)
-      return;
-    Offer page{offered, identity};
-    int file[]{pages.files[offered]};
-    if (transfer(sock, page, file, true))
-      ++offered;
-    else
-      state = State::AwaitExit;
-  }
-
-  bool eligible(unsigned slot) const
-  {
-    return state == State::Active && slot / width < mapped;
-  }
-
-  void discard(Claims &ledger, unsigned bit)
-  {
-    if (deferred) {
-      ledger.release(bit, 1 << *deferred);
-      deferred.reset();
-    }
-  }
-
-  void retire(Claims &ledger, unsigned bit, bool dead)
-  {
-    discard(ledger, bit);
-    if (dead)
-      ledger.release(bit, probe_reap(tx));
-    else
-      ledger.release(bit, probe_collect(tx));
-    for (auto owners : ledger.owners)
-      CHECK(!(owners & bit));
-    probe_close(tx);
-    // Retire the old identity before the same process starts a new session.
-    if (!dead)
-      control(sock, 'D');
-    for (int fd : {sock, death, data, returns, space})
-      close(fd);
-    *this = Link{};
-    puts(dead ? "reaped" : "drained");
-  }
-  void dispatch(Claims &ledger, unsigned bit, pollfd *events)
-  {
-    if (!tx)
-      return;
-    if (events[0].revents & POLLIN) {
-      retire(ledger, bit, true);
-      return;
-    }
-    if (events[1].revents & POLLIN) {
-      clear(returns);
-      int collected = probe_collect(tx);
-      ledger.release(bit, collected);
-      if (collected) notify(space);
-    }
-    if (events[2].revents) {
-      switch (command(sock)) {
-      case 'R':
-        CHECK(state == State::Opening);
-        state = State::Active;
-        break;
-      case 'M':
-        CHECK((state == State::Active || state == State::Draining) && mapped < offered);
-        ++mapped;
-        if (deferred && eligible(*deferred)) {
-          ledger.submit(tx, bit, *deferred);
-          deferred.reset();
-          notify(data);
-        }
-        break;
-      case 'S':
-        CHECK(state == State::Active);
-        state = control(sock, 'F') ? State::Draining : State::AwaitExit;
-        break;
-      case 'C':
-        CHECK(state == State::Draining);
-        retire(ledger, bit, false);
-        break;
-      case 0:
-        // A closed socket alone does not prove that borrowed memory is unused.
-        state = State::AwaitExit;
-        break;
-      default:
-        std::abort();
-      }
-    }
-  }
-};
-
+using Claims = SlotLedger<width * segments>;
 void writer(int listener, uint64_t seed, Mode mode)
 {
   Link links[capacity];
@@ -195,8 +44,13 @@ void writer(int listener, uint64_t seed, Mode mode)
     if (!available)
       events[0].fd = -1;
     CHECK(poll(events, 3 + capacity * 3, -1) > 0);
-    for (unsigned i = 0; i < capacity; ++i)
-      links[i].dispatch(ledger, 1u << i, events + 3 + i * 3);
+    for (unsigned i = 0; i < capacity; ++i) {
+      auto &link = links[i];
+      bool open = link.tx;
+      auto e = events + 3 + i * 3;
+      link.dispatch(ledger, 1u << i, e);
+      if (open && !link.tx) puts(e[0].revents & POLLIN ? "reaped" : "drained");
+    }
     if (mode == "idle" && !idle_reported && ledger.freed == 1) {
       CHECK(links[0].state == State::Active);
       puts("returned while idle");
@@ -236,7 +90,7 @@ void writer(int listener, uint64_t seed, Mode mode)
       CHECK(fd >= 0);
       for (auto &l : links)
         if (!l.tx) {
-          l.attach(fd, ++seed);
+          l.attach(fd, ++seed, local.address, backing, lease);
           break;
         }
     }

@@ -13,9 +13,18 @@ configure_file(include/agnocast/agnocast_version.hpp.in agnocast_version.hpp)
 add_library(agnocast_transport SHARED
   src/agnocast.cpp
   src/agnocast_publisher.cpp
-  src/agnocast_smart_pointer.cpp
-  src/agnocast_subscription.cpp
   src/agnocast_utils.cpp)
+if(AGNOCAST_IOX_ARCHIVE)
+  set(adapter "${CMAKE_CURRENT_SOURCE_DIR}/../../experiments/kmod-free-transport")
+  target_sources(agnocast_transport PRIVATE "${adapter}/transport.cpp")
+  target_compile_definitions(agnocast_transport PUBLIC AGNOCAST_IOX_EXPERIMENT)
+  target_compile_features(agnocast_transport PRIVATE cxx_std_20)
+  target_link_libraries(agnocast_transport PRIVATE "${AGNOCAST_IOX_ARCHIVE}" dl pthread)
+else()
+  target_sources(agnocast_transport PRIVATE
+    src/agnocast_smart_pointer.cpp
+    src/agnocast_subscription.cpp)
+endif()
 # The released heap hook has a DT_NEEDED entry for libagnocast.so.
 set_target_properties(agnocast_transport PROPERTIES OUTPUT_NAME agnocast)
 target_compile_features(agnocast_transport PUBLIC cxx_std_17)

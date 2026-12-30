@@ -60,6 +60,12 @@ int main(int argc, char ** argv)
   const bool selected = rmw && std::string(rmw) == "rmw_agnocast";
   const bool registered = agnocast::agnocast_fd >= 0 &&
     agnocast::get_registered_domain_id() != UINT32_MAX;
+#ifdef AGNOCAST_IOX_EXPERIMENT
+  const int fd = -1;
+  const int error = 0;
+  const bool deferred = true;
+  const std::string release = "none", source = "none", protocol = "iceoryx2-experiment";
+#else
   // Without the hook we can still diagnose device access and driver support.
   const int fd = registered ? agnocast::agnocast_fd : open("/dev/agnocast", O_RDWR | O_CLOEXEC);
   int error = fd < 0 ? errno : 0;
@@ -82,6 +88,7 @@ int main(int argc, char ** argv)
   }
   version.ret_version[sizeof(version.ret_version) - 1] = 0;
   const auto protocol = token(version.ret_version);
+#endif
   const bool valid = !error && selected && registered;
   const char * status = !valid ? "error" : deferred ? "ready" : "compatibility";
   std::cout << std::boolalpha;

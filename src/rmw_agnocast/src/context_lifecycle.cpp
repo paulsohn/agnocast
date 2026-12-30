@@ -39,6 +39,10 @@ rmw_ret_t resolve_domain(const rmw_init_options_t & o, size_t & domain)
 /// Detect deferred cleanup support once per context.
 rmw_ret_t query_history_support(bool & supported)
 {
+#ifdef AGNOCAST_IOX_EXPERIMENT
+  // The userspace publisher drains its own ledger through remove_and_release.
+  supported = true;
+#else
   // Stock and patched modules may report the same version. Only reserve
   // cleanup capacity for the driver that can return outstanding history.
   int rc;
@@ -61,6 +65,7 @@ rmw_ret_t query_history_support(bool & supported)
   } else {
     supported = true;
   }
+#endif
   return RMW_RET_OK;
 }
 }  // namespace

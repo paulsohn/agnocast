@@ -1,0 +1,13 @@
+cmake_minimum_required(VERSION 3.18)
+project(iox_ros_checks LANGUAGES CXX)
+find_package(rclcpp REQUIRED)
+find_package(agnocast_buffer REQUIRED)
+find_package(nav_msgs REQUIRED)
+find_package(sensor_msgs REQUIRED)
+find_package(std_msgs REQUIRED)
+add_executable(loan_check loan_check.cpp)
+target_link_libraries(loan_check PRIVATE rclcpp::rclcpp agnocast_buffer::agnocast_buffer
+  nav_msgs::nav_msgs__rosidl_typesupport_cpp sensor_msgs::sensor_msgs__rosidl_typesupport_cpp)
+add_executable(topic_check ../../../src/rmw_agnocast/test/topic_check.cpp)
+target_link_libraries(topic_check PRIVATE rclcpp::rclcpp std_msgs::std_msgs__rosidl_typesupport_cpp)
+install(TARGETS loan_check topic_check DESTINATION bin)

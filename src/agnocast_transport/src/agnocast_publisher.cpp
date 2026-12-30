@@ -78,6 +78,7 @@ void decrement_borrowed_publisher_num()
   borrowed_publisher_num--;
 }
 
+#ifndef AGNOCAST_IOX_EXPERIMENT
 IpcPublisher::IpcPublisher(
   const std::string & node_name, const std::string & topic, const rmw_qos_profile_t & qos)
 : topic_name_(topic)
@@ -144,6 +145,8 @@ uint32_t IpcPublisher::get_subscription_count() const
 
   return args.ret_other_process_subscriber_num + args.ret_same_process_subscriber_num;
 }
+
+#endif
 
 ipc_shared_ptr<void> IpcPublisher::borrow_loaned_message(size_t size)
 {
