@@ -34,7 +34,8 @@ def idle(pid):
           sum(after.values()) - sum(before.values()), "read calls", end-reads, flush=True)
 
 
-def trial(writers, depths, count, replay=0, stall=False, crash=False, measure=False, blocked=False, burst=False):
+def trial(writers, depths, count, replay=0, stall=False, crash=False, measure=False, blocked=False, burst=False,
+          pressure=False):
     env = dict(os.environ, LD_PRELOAD=os.environ["AGNOCAST_HOOK"],
                RMW_IMPLEMENTATION="rmw_agnocast", ROS_DISABLE_LOANED_MESSAGES="0")
     binary = Path(sys.argv[1], "mesh").resolve(strict=True)
@@ -79,6 +80,8 @@ def trial(writers, depths, count, replay=0, stall=False, crash=False, measure=Fa
                 pause("w99")
             if crash:
                 touch("crash")
+            if pressure:
+                touch("return_pressure")
             if not replay:
                 readers()
             if burst or blocked:
@@ -126,6 +129,20 @@ def trial(writers, depths, count, replay=0, stall=False, crash=False, measure=Fa
                     for survivor in children:
                         if key[0] != survivor[0]:
                             wait(f"reaped{survivor}")
+            if pressure:
+                # Neither connection may rely on a live writer to return loans.
+                # Kill one reader with all its completions still unreclaimed.
+                pause("w0")
+                touch("release")
+                wait("returnedr0")
+                wait("returnedr1")
+                dead = children.pop("r0")
+                dead.kill()
+                if dead.wait(timeout=5) != -signal.SIGKILL:
+                    raise RuntimeError("reader survived SIGKILL")
+                touch("disconnect")
+                children["w0"].send_signal(signal.SIGCONT)
+                wait("drainedw0")
             touch("exit")
             for key, child in children.items():
                 if key.startswith("w") and child.wait(timeout=12):
@@ -137,7 +154,7 @@ def trial(writers, depths, count, replay=0, stall=False, crash=False, measure=Fa
             stale = list(Path("/dev/shm").glob("iox2_*_experiment_*"))
             if stale:
                 raise RuntimeError(stale)
-            print("PASS", writers, depths, count, replay, stall, crash, blocked, burst, flush=True)
+            print("PASS", writers, depths, count, replay, stall, crash, blocked, burst, pressure, flush=True)
         finally:
             for child in children.values():
                 if child.poll() is None:
@@ -157,6 +174,7 @@ if __name__ == "__main__":
     trial(1, [1, 128, 128], 128, stall=True)
     trial(1, [7, 512, 512], 512, stall=True)
     trial(1, [5000], 5000)
+    trial(1, [5000, 5000], 5000, pressure=True)
     trial(1, [1, 4, 64, 128], 120, replay=64)
     trial(3, [64] * 4, 45, replay=16)
     trial(2, [128, 128], 64, blocked=True)

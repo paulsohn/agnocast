@@ -194,6 +194,7 @@ struct Layout
 {
   size_t depth;
   size_t credits() const { return depth + 2; }
+  // Keep this bounded by the CAL completion capacity (see give_back).
   size_t count() const { return depth + credits() + 1; }
   size_t bytes() const { return count() * sizeof(Descriptor); }
   Handle * open(uint64_t id, bool writer) const
@@ -292,7 +293,7 @@ public:
 // Each endpoint has one blocking event loop. A registration
 // carries a monotonically increasing session key, never a recycled fd.
 // Notifications for sessions removed earlier in the batch are harmless.
-enum Event : uint64_t { Stop, Discover, Socket, Death, Wake, Data, Space, Listen, ReturnsReady };
+enum Event : uint64_t { Stop, Discover, Socket, Death, Wake, Data, Listen };
 constexpr unsigned event_bits = 4;
 
 void watch(int loop, int fd, uint64_t id, Event kind)
@@ -323,8 +324,6 @@ struct Outgoing
   Ledger & ledger;
   File sock, death;
   File data{eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)};
-  File returns{eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)};
-  File space{eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)};
   State state = State::Opening;
   bool replay = false, stop = false;
   std::unique_ptr<Table> table;
@@ -350,7 +349,7 @@ struct Outgoing
     for (size_t n = l.count(); n; n--) free_slots.push_back(n - 1);
     Offer offer{local_pool_range().begin, identity()};
     tx = l.open(offer.generation, true);
-    int fds[] = {agnocast_fd, lease, data, returns, space, file};
+    int fds[] = {agnocast_fd, lease, data, file};
     if (!transfer(sock, offer, fds, true)) {
       probe_close(tx);
       tx = nullptr;
@@ -370,14 +369,10 @@ struct Outgoing
   {
     int n = dead ? stream_reap(tx) : stream_collect(tx);
     CHECK(n >= 0);
-    if (n && !dead) notify(space);
     while (n--) release(stream_pop(tx));
   }
   void submit(Payload & p)
   {
-    // Reclaim before computing free space, even if the poll worker has
-    // not yet consumed the completion notification.
-    collect();
     CHECK(!free_slots.empty());
     auto i = free_slots.back();
     free_slots.pop_back();
@@ -413,11 +408,6 @@ struct Outgoing
   bool dispatch(Event event, const std::string & topic, const std::deque<Payload *> & history)
   {
     if (event == Death) return retire(true);
-    if (event == ReturnsReady) {
-      clear(returns);
-      collect();
-      return true;
-    }
     if (sock < 0) return true;
     if (!tx) return setup(topic);
     switch (command(sock)) {
@@ -502,13 +492,11 @@ struct Writer
           auto & peer = peers.try_emplace(++next, fd, ledger).first->second;
           watch(loop, peer.death, next, Death);
           watch(loop, peer.sock, next, Socket);
-          watch(loop, peer.returns, next, ReturnsReady);
         } else {
           auto it = peers.find(id);
           if (it == peers.end()) return;
           auto & peer = it->second;
           if (!peer.dispatch(kind, topic, history)) {
-            CHECK(epoll_ctl(loop, EPOLL_CTL_DEL, peer.returns, nullptr) == 0);
             peers.erase(it);
           } else if (retiring)
             peer.request_stop();
@@ -539,6 +527,10 @@ struct Writer
     }
     if (depth) history.back() = claim;
     auto & p = *claim;
+    // Drain before handing addresses to the RMW, so the caller can destroy
+    // returned payloads in this batch. A quiet writer needs no wakeup.
+    for (auto & [key, peer] : peers)
+      if (peer.state == State::Active) peer.collect();
     ledger.collect(batch);
     if (depth) {
       ++p.owners;
@@ -592,6 +584,8 @@ bool IpcPublisher::remove_publisher_batch(ioctl_retire_publisher_args & request)
       w.history.clear();
       notify(w.wake);
     }
+    for (auto & [key, peer] : w.peers)
+      if (peer.tx) peer.collect();
     w.ledger.collect(request.batch);
     if (!w.peers.empty())
       request.ret_pending = 1;
@@ -640,8 +634,8 @@ struct Sample
 };
 
 // Poll the data descriptors directly from the RMW. The control thread
-// handles discovery, peer exit and credit returns even with a stalled
-// executor. Serialize both sides of the single-consumer CAL port.
+// handles discovery and peer exit even with a stalled executor.
+// Serialize both sides of the single-consumer CAL port.
 struct Inbox
 {
   File ready{epoll_create1(EPOLL_CLOEXEC)};
@@ -660,12 +654,11 @@ struct Incoming
   const Layout layout;
   File sock{socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0)};
   File wake{eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)};
-  File death, data, completions, space;
+  File death, data;
   std::unique_ptr<Table> table;
   std::shared_ptr<Mapping> pool;
   Handle * rx = nullptr;
   bool paused = false;
-  std::vector<size_t> returned;
   size_t outstanding = 0;
   bool counted = false, closing = false, finished = false, dead = false, awaiting_ack = false;
 
@@ -692,22 +685,13 @@ struct Incoming
     return true;
   }
 
-  void unwatch(int fd)
-  {
-    // SCM_RIGHTS duplicates eventfds into the peer. close() alone does
-    // not drop the epoll entry until both copies of the file are gone.
-    CHECK(epoll_ctl(loop, EPOLL_CTL_DEL, fd, nullptr) == 0);
-  }
-
   bool accept_offer()
   {
     Offer offer{};
-    int fds[6];
+    int fds[4];
     if (!transfer(sock, offer, fds, false)) return false;
-    File backing(fds[0]), lock(fds[1]), file(fds[5]);
+    File backing(fds[0]), lock(fds[1]), file(fds[3]);
     data.fd = fds[2];
-    completions.fd = fds[3];
-    space.fd = fds[4];
     table = std::make_unique<Table>(layout, file, false);
     {
       std::lock_guard guard(mappings_mutex);
@@ -716,7 +700,6 @@ struct Incoming
       if (!pool) entry = pool = std::make_shared<Mapping>(offer.address, backing, lock);
     }
     rx = layout.open(offer.generation, false);
-    returned.reserve(layout.credits());
     watch(loop, death, id, Death);
     watch(inbox.ready, data, id, Data);
 
@@ -753,7 +736,7 @@ struct Incoming
   bool retire()
   {
     unmatched();
-    CHECK(!paused && returned.empty());
+    CHECK(!paused && !outstanding);
     CHECK(epoll_ctl(inbox.ready, EPOLL_CTL_DEL, data, nullptr) == 0);
     if (dead) CHECK(probe_retire_orphan(rx, 0) == 0);
     probe_close(rx);
@@ -783,7 +766,21 @@ struct Incoming
     return {this, i, static_cast<char *>(pool->base) + offset};
   }
 
-  bool waiting = false;
+  // The pinned CAL completion queue holds depth + credits + 1 offsets,
+  // exactly the descriptor count. Each slot has at most one live claim,
+  // so even a stopped writer has room for every distinct return.
+  void give_back(size_t slot)
+  {
+    CHECK(outstanding && probe_try_release(rx, slot) == 0);
+    --outstanding;
+    if (paused) {
+      watch(inbox.ready, data, id, Data);
+      paused = false;
+    }
+    // Only the control thread may retire the mapping.
+    if (finished && !outstanding) notify(wake);
+  }
+
   bool dispatch(Event event, bool stopping)
   {
     if (event == Wake) clear(wake);
@@ -791,7 +788,7 @@ struct Incoming
       if (event != Socket) return true;
       if (!accept_offer()) return false;
     } else if (event == Death) {
-      unwatch(death);
+      CHECK(epoll_ctl(loop, EPOLL_CTL_DEL, death, nullptr) == 0);
       dead = finished = true;
       disconnect();
       if (awaiting_ack) return retire();
@@ -808,8 +805,7 @@ struct Incoming
         CHECK(op == 'F' && closing);
         finished = true;
       }
-    } else if (event == Space)
-      clear(space);
+    }
     if (awaiting_ack) return true;
     if (stopping) begin_close();
 
@@ -820,25 +816,8 @@ struct Incoming
         int code = stream_take(rx);
         CHECK(code >= 0);
         if (!code) break;
-        returned.push_back(code - 1);
-        ++outstanding;
+        CHECK(probe_try_release(rx, code - 1) == 0);
       }
-    }
-    auto before = returned.size();
-    while (!returned.empty()) {
-      int result = probe_try_release(rx, returned.back());
-      if (result == 1) break;
-      CHECK(result == 0);
-      returned.pop_back();
-      --outstanding;
-    }
-    if (before != returned.size()) notify(completions);
-    if (!waiting && !returned.empty()) watch(loop, space, id, Space);
-    if (waiting && returned.empty()) unwatch(space);
-    waiting = !returned.empty();
-    if (paused && outstanding < layout.credits()) {
-      watch(inbox.ready, data, id, Data);
-      paused = false;
     }
     if (finished && !outstanding) {
       if (stream_ready(rx)) {
@@ -956,8 +935,7 @@ void release_subscriber_reference(const std::string &, topic_local_id_t id, int6
   std::lock_guard guard(s.mutex);
   auto sample = s.held.at(entry);
   s.held.erase(entry);
-  sample.connection->returned.push_back(sample.slot);
-  notify(sample.connection->wake);
+  sample.connection->give_back(sample.slot);
 }
 void IpcSubscription::receive(const std::function<void(Loan)> & admit)
 {

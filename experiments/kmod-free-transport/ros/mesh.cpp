@@ -63,6 +63,10 @@ void run(
       wait([&] { return pub->get_subscription_count() == size_t(peers - 1); }, "reader exit");
       mark("reaped" + key);
     }
+    if (std::filesystem::exists("return_pressure")) {
+      wait([&] { return pub->get_subscription_count() == 0; }, "disconnect after returns");
+      mark("drained" + key);
+    }
     gate("exit");
     return;
   }
@@ -109,6 +113,10 @@ void run(
     int writer = std::stoi(data);
     require(data == value(writer, last.at(writer)--), "held contents");
     require(rmw_return_loaned_message_from_subscription(raw, *it) == RMW_RET_OK, "loan return");
+  }
+  if (std::filesystem::exists("return_pressure")) {
+    mark("returned" + key);
+    gate("disconnect");
   }
   sub->clear_on_new_message_callback();
 }

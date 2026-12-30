@@ -91,3 +91,7 @@ if sys.argv[2] in ("all", "live", "check", "trace"):
 
 if sys.argv[2] == "deep":
     measure(binary, "deep-1", "retained", 1, 4096, 500, 4200, 2000)
+
+if sys.argv[2] in ("pairs", "scale"):
+    for readers in ((1, 4) if sys.argv[2] == "pairs" else (2, 8)):
+        measure(binary, f"scalar-{readers}", "scalar", readers, 8, 2000, 20, 1000)

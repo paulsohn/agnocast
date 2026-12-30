@@ -317,3 +317,33 @@ pub extern "C" fn stream_ready(h: &Handle) -> bool {
     };
     rx.has_data(CHANNEL)
 }
+
+/// The fixed-size transport drains completions at the next publish or
+/// retirement. A dependency update must preserve room for every slot.
+#[test]
+fn every_slot_can_return_before_reclaim() {
+    for depth in [1, 8, 5000, 65536] {
+        let credits = depth + 2;
+        let count = depth + credits + 1;
+        let id = (u64::from(std::process::id()) << 32) | depth as u64;
+        let writer = stream_open(id, true, count, depth, credits);
+        let reader = stream_open(id, false, count, depth, credits);
+        assert!(!writer.is_null() && !reader.is_null());
+        // SAFETY: these are distinct, exclusively owned test handles.
+        // No outstanding descriptors remain when closing either handle.
+        unsafe {
+            for slot in 0..count {
+                assert_eq!(stream_send(&mut *writer, slot), 0);
+                assert_eq!(stream_take(&mut *reader), (slot + 1) as i32);
+                assert_eq!(probe_try_release(&mut *reader, slot), 0);
+            }
+            assert_eq!(stream_collect(&mut *writer), count as i32);
+            for slot in (0..count).rev() {
+                assert_eq!(stream_pop(&mut *writer), slot);
+            }
+            assert_eq!(stream_collect(&mut *writer), 0);
+            probe_close(reader);
+            probe_close(writer);
+        }
+    }
+}

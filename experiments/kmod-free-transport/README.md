@@ -541,10 +541,11 @@ discovery timer. Both sides still need procfs at startup. The writer checks
 the complete route before transferring file handles.
 
 One blocking epoll loop per subscription route handles all its writers,
-including setup, returns, final acknowledgements and process exit. Each
+including setup, final acknowledgements and process exit. Each
 publisher also dispatches ready events through epoll. A session ID lets
 the loop ignore stale events after a file descriptor has been reused.
-The loop watches completion space only while a return is blocked.
+Readers [return slots inline](FANOUT.md). The next publication or
+retirement drains completed slots without a per-loan notification.
 A second, pollable epoll descriptor exposes [writer notifications](HANDOFF.md)
 directly to the RMW. Each admission consumes at most one sample from one
 ready writer. A writer with exhausted credits leaves this set until a
@@ -578,7 +579,7 @@ LD_PRELOAD="$HEAPHOOK" install/iox_ros_checks/bin/local_history
 
 [Process tests](ros/mesh.py) exchange loaned Strings with dynamically
 allocated contents. Readers retain the entire expected sequence, verify
-per-writer order and return loans in reverse order after writer exit.
+per-writer order and return loans in reverse order.
 
 | Exercise | Check |
 | --- | --- |
@@ -586,6 +587,7 @@ per-writer order and return loans in reverse order after writer exit.
 | Three writers and four readers | Kill one reader holding 120 loans, wait for its removal, kill one writer and verify every survivor's match count and payloads. |
 | Stopped reader at depths 1 and 7 | Other readers finish 128 and 512 messages respectively before the stopped process resumes and checks the newest suffix. |
 | Depth 5,000 | Hold 5,000 loans simultaneously and verify them after publisher exit. |
+| Writer stopped with 10,000 loans | Two readers return 5,000 each. Kill one before the writer resumes, disconnect the other and check cleanup. |
 | Late join with one writer | Publish 120 messages with retained depth 64. Readers at depths 1, 4, 64 and 128 receive 1, 4, 64 and 64. |
 | Late join with three writers | Each of four readers gets 16 retained messages from each writer. |
 | Writer paused before handshake | Two other writers deliver 128 messages to each of two readers before the paused writer is killed. |
