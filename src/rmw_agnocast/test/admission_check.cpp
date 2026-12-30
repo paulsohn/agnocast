@@ -1,3 +1,5 @@
+#include "rmw_agnocast.hpp"
+
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp/executors/events_cbg_executor/events_cbg_executor.hpp>
 #include <std_msgs/msg/int32.hpp>
@@ -56,6 +58,61 @@ bool exercise(rclcpp::Executor & executor)
   executor.remove_node(node);
   return rmw_destroy_wait_set(set) == RMW_RET_OK && ok && seen == std::vector<int>{1, 2};
 }
+/// Make a polling wait and a second wait observe the same publication before
+/// either can take it. Alternate competing pollers with a queue-only observer.
+bool paired_waits()
+{
+  auto node = std::make_shared<rclcpp::Node>("paired_waits");
+  auto sub = node->create_subscription<Msg>("active", 8, [](const Msg &) {});
+  auto idle = node->create_subscription<Msg>("idle", 8, [](const Msg &) {});
+  auto pub = node->create_publisher<Msg>("active", 8);
+  auto context = node->get_node_base_interface()->get_context()->get_rcl_context();
+  auto * raw = rcl_context_get_rmw_context(context.get());
+  auto & state = *reinterpret_cast<rmw_agnocast::Context *>(raw->impl);
+  auto * active_data = rcl_subscription_get_rmw_handle(sub->get_subscription_handle().get())->data;
+  auto * idle_data = rcl_subscription_get_rmw_handle(idle->get_subscription_handle().get())->data;
+  auto * first = rmw_create_wait_set(raw, 2);
+  auto * second = rmw_create_wait_set(raw, 2);
+  if (!first || !second) return false;
+  auto wait = [&](rmw_wait_set_t * set, bool multi) {
+    void * inputs[]{active_data, idle_data};
+    rmw_subscriptions_t subs{multi ? 2u : 1u, inputs};
+    rmw_time_t timeout{2, 0};
+    return rmw_wait(&subs, nullptr, nullptr, nullptr, nullptr, set, &timeout) == RMW_RET_OK &&
+           inputs[0] == active_data && (!multi || !inputs[1]);
+  };
+  bool ok = true;
+  for (int i = 0; i < 64 && ok; ++i) {
+    auto a = std::async(std::launch::async, wait, first, false);
+    auto b = std::async(std::launch::async, wait, second, i % 2 != 0);
+    const auto deadline = std::chrono::steady_clock::now() + 1s;
+    while (true) {
+      {
+        std::lock_guard lock(state.mutex);
+        if (state.waits.registered() == 2) break;
+      }
+      if (std::chrono::steady_clock::now() >= deadline) {
+        ok = false;
+        break;
+      }
+      std::this_thread::yield();
+    }
+    Msg msg;
+    msg.data = i;
+    const auto wake_deadline = std::chrono::steady_clock::now() + 1s;
+    pub->publish(msg);
+    const bool woke_a = a.get();
+    const bool woke_b = b.get();
+    rclcpp::MessageInfo info;
+    Msg received;
+    ok = ok && woke_a && woke_b && std::chrono::steady_clock::now() < wake_deadline &&
+         sub->take(received, info) && received.data == i &&
+         !sub->take(received, info);
+  }
+  const auto r1 = rmw_destroy_wait_set(first);
+  const auto r2 = rmw_destroy_wait_set(second);
+  return ok && r1 == RMW_RET_OK && r2 == RMW_RET_OK;
+}
 }  // namespace
 
 int main(int argc, char ** argv)
@@ -69,7 +126,7 @@ int main(int argc, char ** argv)
   if (mode == "admission_multi")
     executor = std::make_unique<MultiThreadedExecutor>(rclcpp::ExecutorOptions{}, 2);
   if (mode == "admission_events") executor = std::make_unique<EventsCBGExecutor>();
-  bool ok = executor && exercise(*executor);
+  bool ok = mode == "admission_pair" ? paired_waits() : executor && exercise(*executor);
   executor.reset();
   rclcpp::shutdown();
   return ok ? 0 : 1;

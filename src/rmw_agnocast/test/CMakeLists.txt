@@ -13,6 +13,7 @@ function(contract name)
 endfunction()
 
 contract(admission std_msgs::std_msgs__rosidl_typesupport_cpp)
+target_include_directories(admission_check PRIVATE "${PROJECT_SOURCE_DIR}/src")
 contract(churn std_msgs::std_msgs__rosidl_typesupport_cpp)
 contract(layout agnocast_transport::agnocast_transport std_msgs::std_msgs__rosidl_typesupport_cpp sensor_msgs::sensor_msgs__rosidl_typesupport_cpp
   rcl_interfaces::rcl_interfaces__rosidl_typesupport_cpp)
@@ -41,7 +42,7 @@ function(scenario name probe)
   set_tests_properties(${name} PROPERTIES RUN_SERIAL TRUE SKIP_RETURN_CODE 77 TIMEOUT 50)
 endfunction()
 
-foreach(mode IN ITEMS single multi events)
+foreach(mode IN ITEMS single multi events pair)
   scenario(admission_${mode} admission)
 endforeach()
 scenario(graph_api api)

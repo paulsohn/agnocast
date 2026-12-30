@@ -164,6 +164,7 @@ rmw_ret_t rmw_wait(
   const WaitInputs inputs{*s, subs, guards, services, clients, events};
   auto active = [&] { return inputs.ready_now(); };
   bool awake = true;
+  ArrivalWindow * observe_after_filter = nullptr;
   std::vector<pollfd> descriptors;
   std::vector<std::pair<size_t, void *>> starts;
   try {
@@ -225,13 +226,15 @@ rmw_ret_t rmw_wait(
         timeout->sec < static_cast<uint64_t>(
                          std::chrono::duration_cast<std::chrono::seconds>(end - start).count()))
         end = start + std::chrono::seconds(timeout->sec) + std::chrono::nanoseconds(timeout->nsec);
+      // The post-poll check below also covers the next iteration. The
+      // context lock stays held until we poll again.
+      awake = active();
       while (true) {
-        const bool already_ready = active();
         timespec ts{};
         const auto now = Clock::now();
         const auto until = competing ? std::min(end, local.window.next(now)) : end;
-        const bool bounded = already_ready || until != Clock::time_point::max();
-        if (!already_ready && bounded) {
+        const bool bounded = awake || until != Clock::time_point::max();
+        if (!awake && bounded) {
           auto remaining = std::max(Clock::duration::zero(), until - now);
           auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(remaining).count();
           ts = {ns / 1000000000, ns % 1000000000};
@@ -283,8 +286,7 @@ rmw_ret_t rmw_wait(
         awake = active();
         if (awake || (timeout && Clock::now() >= end)) break;
       }
-      if (competing && awake && ready(starts.front().second))
-        local.window.observe(Clock::now());
+      if (competing && awake) observe_after_filter = &local.window;
     } else if (!active()) {
       auto & changed = local.changed;
       WaitRegistry::ScopedWaiter registration(s->waits, subs, changed);
@@ -302,5 +304,9 @@ rmw_ret_t rmw_wait(
     return RMW_RET_ERROR;
   }
   inputs.filter();
+  // A competing wait has exactly one subscription. Use its final filtered
+  // readiness, after dropping the borrowed registration.
+  if (observe_after_filter && subs->subscribers[0])
+    observe_after_filter->observe(std::chrono::steady_clock::now());
   return awake ? RMW_RET_OK : RMW_RET_TIMEOUT;
 }
