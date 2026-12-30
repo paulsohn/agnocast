@@ -2,8 +2,6 @@
 #include "rmw_agnocast.hpp"
 
 #include <chrono>
-#include <cstdlib>
-#include <string_view>
 #include <new>
 #include <optional>
 
@@ -71,34 +69,21 @@ struct WaitInputs
   }
 };
 
-// Experimental wait-set-local scheduling hints. They never postpone route
-// readiness or replace the worker. Only actual subscriber readiness trains them.
+// During recent traffic, recheck a competing reader at most 1 ms apart.
+// After one estimated interval plus 4 ms of slack, return to ordinary blocking.
+// The worker stays active and the caller's deadline always takes precedence.
 struct ArrivalWindow
 {
   using Clock = std::chrono::steady_clock;
   using Time = Clock::time_point;
   using Duration = Clock::duration;
-  enum Mode {blocking, fixed, recent, predicted};
-  static Mode select()
-  {
-    const char * value = std::getenv("D6_WAIT");
-    if (!value) return blocking;
-    const std::string_view mode(value);
-    if (mode == "fixed") return fixed;
-    if (mode == "recent") return recent;
-    if (mode == "predicted") return predicted;
-    return blocking;
-  }
-
-  Mode mode = select();
-  Time last{}, begin{}, end{};
+  Time last{}, end{};
   Duration period{};
 
   void observe(Time now)
   {
     using namespace std::chrono_literals;
-    if (mode == blocking || mode == fixed) return;
-    auto elapsed = now - last;
+    const auto elapsed = now - last;
     last = now;
     if (elapsed > 250ms || elapsed < 1ms) {
       period = Duration{};
@@ -110,16 +95,13 @@ struct ArrivalWindow
       period = elapsed;
     else
       period += (elapsed - period) / 4;
-    begin = mode == recent ? now : now + period - 4ms;
     end = now + period + 4ms;
   }
 
   Time next(Time now) const
   {
     using namespace std::chrono_literals;
-    if (mode == fixed) return now + 1ms;
     if (now >= end) return Time::max();
-    if (now < begin) return begin;
     return std::min(end, now + 1ms);
   }
 };

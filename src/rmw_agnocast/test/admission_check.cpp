@@ -97,6 +97,8 @@ bool paired_waits()
       }
       std::this_thread::yield();
     }
+    // Space the last two arrivals so the first wait set observes recent traffic.
+    if (i >= 62) std::this_thread::sleep_for(10ms);
     Msg msg;
     msg.data = i;
     const auto wake_deadline = std::chrono::steady_clock::now() + 1s;
@@ -108,6 +110,15 @@ bool paired_waits()
     ok = ok && woke_a && woke_b && std::chrono::steady_clock::now() < wake_deadline &&
          sub->take(received, info) && received.data == i &&
          !sub->take(received, info);
+  }
+  // Short internal polls must neither report readiness nor end this wait early.
+  if (ok) {
+    void * inputs[]{active_data};
+    rmw_subscriptions_t subs{1, inputs};
+    rmw_time_t timeout{0, 20000000};
+    const auto start = std::chrono::steady_clock::now();
+    const auto result = rmw_wait(&subs, nullptr, nullptr, nullptr, nullptr, first, &timeout);
+    ok = result == RMW_RET_TIMEOUT && !inputs[0] && std::chrono::steady_clock::now() - start >= 20ms;
   }
   const auto r1 = rmw_destroy_wait_set(first);
   const auto r2 = rmw_destroy_wait_set(second);
