@@ -75,12 +75,13 @@ The optional gateway connects the RMW graph to Cyclone DDS or Zenoh.
 | C clients, serialized tools and service traffic | Generated codecs or serialized frames handle conversion. Fast CDR and generated Fast RTPS type support provide codecs. They do not start a Fast DDS participant. |
 
 The Buffer path uses field introspection across message types.
-For eligible C++ messages the endpoint resolves primitive spans, strings
-and byte Buffer offsets once. The writer packs the primitive values and
-length-prefixed strings into local transport metadata. No container
-headers or pointers cross through that metadata. Variable layouts such
-as a sequence of nested messages use the recursive CDR path. A serialized
-reader reconstructs the message and emits ordinary CDR for the caller.
+For eligible C++ messages the endpoint [prepares a plan](src/rmw_agnocast/src/metadata_plan.hpp)
+for primitive spans, strings and nested message sequences. Each sequence
+stores a count followed by element records. The plan caches field offsets
+and accessors. It never retains a message address. The writer keeps the
+byte payloads separate. If a payload location depends on the sequence
+index, the endpoint uses the generic recursive conversion instead.
+A serialized reader reconstructs the message and emits ordinary CDR.
 Both endpoints must agree on the private Buffer frame format.
 
 A publisher loan can reserve shared capacity for the first direct byte
@@ -109,7 +110,18 @@ For an eligible single subscription, a blocking
 [`rmw_wait`](src/rmw_agnocast/src/wait.cpp) can also acquire a ready
 sample. It tries the receive and callback registration locks without
 blocking. If another receiver owns admission, the waiter can sleep on a
-queue signal. Both paths use the same admission logic. The experimental
+queue signal. Both paths use the same admission logic.
+
+A wait set learns from successive ready subscriptions on this competing
+path. For intervals of 1–250 ms it requests polls of up to 1 ms for one
+estimated interval plus 4 ms. This can increase wakeups during traffic.
+After silence it resumes blocking until an event or the caller’s deadline.
+An internal poll timeout only triggers a readiness check. The result can
+be reused while holding the context lock. After unlocking to poll, the
+executor must check again before returning or sleeping. See the
+[bounded wait model](qualification/loans/README.md#competing-waits).
+
+The experimental
 `AGNOCAST_RMW_POLL_TOPIC` path instead starts a selected reader without its
 usual worker. Registering an arrival notification can still start one.
 

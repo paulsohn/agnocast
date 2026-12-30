@@ -13,6 +13,17 @@ check_case() {
   local name=$1 expected=$2 message=$3 rc=0 module
   local log="$run/$name.log" config="$run/$name.cfg"
   case "$name" in
+    wait-*)
+      module=WaitHandoff
+      local change
+      case "$name" in
+        wait-blocking) change='s/= TRUE/= FALSE/' ;;
+        wait-adaptive) change='/Reuse/s/TRUE/FALSE/' ;;
+        wait-reuse) change='/Adaptive/s/TRUE/FALSE/' ;;
+        wait-combined) change='' ;;
+        *) change="s/\"none\"/\"${name#wait-}\"/" ;;
+      esac
+      sed "$change" WaitHandoff.cfg > "$config" ;;
     ros-strict)
       module=PublisherShutdown
       cp PublisherStrict.cfg "$config" ;;
@@ -103,3 +114,13 @@ check_case pilot-free 13 'Temporal property Reclaimed was violated.'
 for policy in fanout overlap typed view; do
   check_case "pilot-$policy" 0 'Model checking completed. No error has been found.'
 done
+
+for policy in blocking adaptive reuse combined; do
+  check_case "wait-$policy" 0 'Model checking completed. No error has been found.'
+done
+check_case wait-unlock 12 'Invariant Fresh is violated.'
+check_case wait-early 12 'Invariant Deadline is violated.'
+check_case wait-double 12 'Invariant Once is violated.'
+check_case wait-silent 13 'Temporal property Progress was violated.'
+check_case wait-quietStop 13 'Temporal property Shutdown was violated.'
+check_case wait-dependent 13 'Temporal property Independent was violated.'

@@ -4,7 +4,8 @@ A callback can keep a message after it returns. Can the publisher reuse the
 storage in the meantime? The CPU model says **only after the last claim is
 gone**. Two additional models examine what happens before a sample reaches
 that protocol, when a publisher transfers a Buffer or shuts down with an
-outstanding loan.
+outstanding loan. A separate model checks how a waiting executor learns
+that a worker has admitted a sample.
 
 ## Repeat the checks
 
@@ -21,7 +22,7 @@ writes each configuration and trace under a fresh directory in `build/tla`.
 Set `TLA_JAR` and `TLA_OUT` to absolute paths to use other locations.
 No ROS installation, kernel module or live endpoints are needed.
 
-A successful run includes **seven passing configurations and 19 expected
+A successful run includes **11 passing configurations and 25 expected
 counterexamples**. The runner checks the exit status and diagnostic of each
 negative control. For example, read `ros-rcl-only.log` to see why allowing
 late returns alone is insufficient.
@@ -35,6 +36,8 @@ late returns alone is insufficient.
 | Pinned Lyrical, strict shutdown | 1 loan, at most 1 move | 28 |
 | Pilot 6, shutdown allowed during a loan | 1 loan, at most 1 move | 52 |
 | Buffer handoff | 2 local loans, 1 reservation unit | 2,208 |
+| Blocking, with and without readiness reuse | 1 worker, 1 waiter, 1 sample | 187 each |
+| Adaptive, with and without readiness reuse | 1 worker, 1 waiter, 1 sample | 418 each |
 
 TLC checked all reachable states within each of these bounds. Each model
 checks a separate part of the protocol. Their composition and the C++
@@ -148,6 +151,37 @@ hint or ignore a valid hint. Compare [loan accounting](../../src/rmw_agnocast/sr
 [transfer eligibility](../../src/rmw_agnocast/src/endpoints.cpp),
 [move or copy](../../src/rmw_agnocast/src/message_codec.cpp) and
 [Buffer tests](../../src/rmw_agnocast/test/buffer_check.cpp).
+
+## Competing waits
+
+[WaitHandoff](WaitHandoff.tla) models one eligible, non-expiring sample.
+The worker and executor compete to acquire it. A single claim grants
+admission. The executor can be absent indefinitely before registering.
+Once registered, it may receive an event token, see a readable route or
+wake internally during recent traffic. An old token can survive a prior
+wait. Registration drains it and checks readiness under the context lock.
+
+The model checks that a cached predicate stays valid while locked, a
+successful wait has a ready queue or shutdown, and an internal wake
+cannot cause an early timeout. It also checks eventual wakeup for a
+persistent sample or shutdown, completion of finite waits, and worker
+progress without executor registration while the context remains live.
+Weak fairness assumes enabled worker steps and an active executor
+eventually run, finite deadlines expire and the traffic window closes.
+The model allows an idle executor outside a wait to stay idle.
+
+The six controls drop the lock prematurely, report an internal timeout
+to the caller, admit twice, omit the worker signal, omit the shutdown
+signal or require a registered executor for worker acquisition.
+See [wait](../../src/rmw_agnocast/src/wait.cpp),
+[notification](../../src/rmw_agnocast/src/wait_registry.hpp) and
+[paired waits](../../src/rmw_agnocast/test/admission_check.cpp).
+
+The model abstracts the admission mutex as an exclusive claim and
+coalesces signals into one token. It does not model competing takes,
+sample expiry, descriptor errors, actual time intervals or CPU cost.
+The four configurations compare protocol choices within the model.
+They are independent of the runtime build.
 
 ## Limits
 
