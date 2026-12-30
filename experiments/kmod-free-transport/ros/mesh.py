@@ -8,7 +8,33 @@ import tempfile
 import time
 
 
-def trial(writers, depths, count, replay=0, stall=False, crash=False):
+def idle(pid):
+    # The test's main thread waits on a file gate. Exclude it from the
+    # switch count, but include all middleware and ROS background threads.
+    def snapshot():
+        tasks = Path(f"/proc/{pid}/task")
+        switches = {}
+        for task in tasks.iterdir():
+            if int(task.name) == pid:
+                continue
+            status = (task / "status").read_text().splitlines()
+            switches[task.name] = int(next(line.split()[1] for line in status
+                                           if line.startswith("voluntary_ctxt_switches:")))
+        reads = int(next(line.split()[1] for line in Path(f"/proc/{pid}/io").read_text().splitlines()
+                         if line.startswith("syscr:")))
+        return switches, reads
+
+    time.sleep(.2)
+    before, reads = snapshot()
+    time.sleep(1)
+    after, end = snapshot()
+    if before.keys() != after.keys():
+        raise RuntimeError("thread count changed during idle sample")
+    print("idle threads", len(after)+1, "background voluntary switches",
+          sum(after.values()) - sum(before.values()), "read calls", end-reads, flush=True)
+
+
+def trial(writers, depths, count, replay=0, stall=False, crash=False, measure=False, blocked=False, burst=False):
     env = dict(os.environ, LD_PRELOAD=os.environ["AGNOCAST_HOOK"],
                RMW_IMPLEMENTATION="rmw_agnocast", ROS_DISABLE_LOANED_MESSAGES="0")
     binary = Path(sys.argv[1], "mesh").resolve(strict=True)
@@ -39,21 +65,40 @@ def trial(writers, depths, count, replay=0, stall=False, crash=False):
         def touch(name):
             (root / name).touch()
 
+        def pause(key):
+            process = children[key]
+            process.send_signal(signal.SIGSTOP)
+            if not os.WIFSTOPPED(os.waitpid(process.pid, os.WUNTRACED)[1]):
+                raise RuntimeError("stop failed")
+
         try:
+            if blocked:
+                # This real publisher listens but cannot answer a handshake.
+                spawn("w", 99, 1, count, 0)
+                wait("boundw99")
+                pause("w99")
             if crash:
                 touch("crash")
             if not replay:
                 readers()
+            if burst or blocked:
+                wait("boundr0")
+            if burst:
+                pause("r0")
             for i in range(writers):
                 spawn("w", i, len(depths), replay or count, 0)
+            if burst:
+                for i in range(writers):
+                    wait(f"boundw{i}")
+                children["r0"].send_signal(signal.SIGCONT)
             for i in range(writers):
                 wait(f"w{i}")
+            if measure:
+                wait("r0")
+                idle(children["r0"].pid)
             if stall:
                 wait("r0")
-                process = children["r0"]
-                process.send_signal(signal.SIGSTOP)
-                if not os.WIFSTOPPED(os.waitpid(process.pid, os.WUNTRACED)[1]):
-                    raise RuntimeError("stop failed")
+                pause("r0")
             touch("start")
             for i in range(writers):
                 wait(f"donew{i}")
@@ -64,6 +109,12 @@ def trial(writers, depths, count, replay=0, stall=False, crash=False):
                     children["r0"].send_signal(signal.SIGCONT)
                 touch(f"taker{i}")
                 wait(f"heldr{i}")
+            if blocked:
+                # All samples from the other writers must already be held.
+                stuck = children.pop("w99")
+                stuck.kill()
+                if stuck.wait(timeout=5) != -signal.SIGKILL:
+                    raise RuntimeError("paused writer survived SIGKILL")
             if crash:
                 for key in ("r0", "w0"):
                     p = children.pop(key)
@@ -86,7 +137,7 @@ def trial(writers, depths, count, replay=0, stall=False, crash=False):
             stale = list(Path("/dev/shm").glob("iox2_*_experiment_*"))
             if stale:
                 raise RuntimeError(stale)
-            print("PASS", writers, depths, count, replay, stall, crash, flush=True)
+            print("PASS", writers, depths, count, replay, stall, crash, blocked, burst, flush=True)
         finally:
             for child in children.values():
                 if child.poll() is None:
@@ -97,6 +148,10 @@ def trial(writers, depths, count, replay=0, stall=False, crash=False):
 if __name__ == "__main__":
     if Path("/dev/agnocast").exists():
         raise RuntimeError("Run without the device")
+    if "--idle" in sys.argv:
+        for n in (1, 4, 12):
+            trial(n, [64], 2, measure=True)
+        sys.exit()
     trial(3, [64] * 8, 20)
     trial(3, [128] * 4, 40, crash=True)
     trial(1, [1, 128, 128], 128, stall=True)
@@ -104,3 +159,5 @@ if __name__ == "__main__":
     trial(1, [5000], 5000)
     trial(1, [1, 4, 64, 128], 120, replay=64)
     trial(3, [64] * 4, 45, replay=16)
+    trial(2, [128, 128], 64, blocked=True)
+    trial(16, [64], 4, burst=True)

@@ -532,11 +532,21 @@ The separate ROS graph and LTTng files can persist across trials.
 
 ### Multiple endpoints and history
 
-Each writer listens on a unique abstract Unix socket. A subscriber scans
-`/proc/net/unix` in its network namespace every 50 ms for its domain and
-route hash. The writer checks the complete route string before sending
-the pool and descriptor file handles. Closing a listener stops new matches
-while readers of retired generations can still return their loans.
+Each writer listens on a unique abstract Unix socket. The subscriber binds
+a datagram socket before enumerating matching writers in `/proc/net/unix`.
+A writer announces itself to matching readers after it starts listening.
+The reader drains notifications before taking another snapshot, so one
+queued notification covers simultaneous arrivals. This removes the 50 ms
+discovery timer. Both sides still need procfs at startup. The writer checks
+the complete route before transferring file handles.
+
+One blocking epoll loop per subscription route handles all its writers,
+including setup, returns, final acknowledgements and process exit. Each
+publisher also dispatches ready events through epoll. A session ID lets
+the loop ignore stale events after a file descriptor has been reused.
+The loop watches completion space only while a return is blocked.
+A connection holds at most one sample in the ready queue. After admission
+it rejoins at the back so another ready writer can make progress.
 
 Each writer-reader pair has a separate iceoryx2 queue and independent
 completion accounting. The reader requests its ROS `KEEP_LAST` depth D.
@@ -576,6 +586,8 @@ per-writer order and return loans in reverse order after writer exit.
 | Depth 5,000 | Hold 5,000 loans simultaneously and verify them after publisher exit. |
 | Late join with one writer | Publish 120 messages with retained depth 64. Readers at depths 1, 4, 64 and 128 receive 1, 4, 64 and 64. |
 | Late join with three writers | Each of four readers gets 16 retained messages from each writer. |
+| Writer paused before handshake | Two other writers deliver 128 messages to each of two readers before the paused writer is killed. |
+| Discovery paused | Suspend the reader while 16 writers start. Resume and verify all 64 messages. |
 
 The [same-process check](ros/local.cpp) alternates two writers sharing one
 pool. A single depth-five reader must observe the last five admissions
@@ -588,10 +600,11 @@ Use cooperating processes in a private network and IPC namespace. This
 experiment requires Linux procfs, pidfds, matching binaries and up to 64
 process pools of 32 MiB each. The queue guard accepts reader and retained
 history depths through 65,536. Payload space, shared memory, file
-descriptors and threads can limit capacity much earlier. A discovery
-thread per route and a pump per incoming connection are significant
-scaling costs. Each writer also scans its outstanding payload list on
-publication. Measure these costs before making performance claims.
+descriptors and threads can limit capacity much earlier. Each route still
+has a worker, and each connection needs descriptors and table storage.
+The writer still visits every active reader and scans its outstanding
+payload list on publication. A live peer that stays suspended can delay
+shutdown. A closed control socket alone cannot establish process death.
 
 The transport uses safe overflow for unread entries. Application loans
 can still consume all receiver credits and stall that connection.
@@ -604,9 +617,33 @@ Normal builds still select the driver.
 
 ### Integration results
 
-On the Lyrical overlay, ten repetitions passed in private containers
-without /dev/agnocast. The 340 trials comprise 260 original ROS cases,
-70 multi-process history cases and ten same-process replacement runs.
-No iceoryx2 experiment names remained after the checks. All six
-standalone CTest cases passed five times each. The Rust archive used
-the development profile. These are functional checks only.
+Ten repetitions on the Lyrical overlay passed in isolated containers
+without /dev/agnocast. The 360 trials comprise 260 original ROS cases,
+90 multi-process cases and ten same-process replacement runs. No
+iceoryx2 experiment names remained after the checks. The unchanged
+standalone protocol fixtures previously passed five times each at
+b46ac446b. The Rust archive used the development profile.
+
+### Idle resource check
+
+Run the same harness with each transport library first on LD_LIBRARY_PATH.
+The check uses a single ROS reader and verifies delivery after the idle
+interval. It waits 200 ms after matching, then samples for one second.
+
+```bash
+python3 "$EXP/ros/mesh.py" install/iox_ros_checks/bin --idle
+```
+
+Three alternating pairs compared b46ac446b with the event loops. Counts
+below are medians for the reader process. Voluntary context switches
+exclude the test main thread, which waits on a file gate. Read calls use
+the process-wide Linux `syscr` counter and include procfs reads.
+
+| Writers | Threads before / after | Background switches before / after | Read calls before / after |
+| ---: | ---: | ---: | ---: |
+| 1 | 10 / 9 | 40 / 0 | 80 / 0 |
+| 4 | 13 / 9 | 40 / 0 | 80 / 0 |
+| 12 | 21 / 9 | 40 / 0 | 120 / 0 |
+
+These samples measure idle activity only. They establish no bound on CPU
+time spent delivering messages or discovering a changing graph.

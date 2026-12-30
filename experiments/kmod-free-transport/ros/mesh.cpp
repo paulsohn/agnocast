@@ -47,6 +47,7 @@ void run(
   std::string key = role + std::to_string(id);
   if (role == 'w') {
     auto pub = node.create_publisher<Msg>("mesh", qos);
+    mark("bound" + key);
     require(pub->can_loan_messages(), "no loans");
     if (!replay)
       wait([&] { return pub->get_subscription_count() == size_t(peers); }, "writer match");
@@ -68,6 +69,7 @@ void run(
   std::atomic<size_t> admitted{0};
   auto sub = node.create_subscription<Msg>("mesh", qos, [](const Msg &) {});
   sub->set_on_new_message_callback([&](size_t n) { admitted += n; });
+  mark("bound" + key);
   wait([&] { return sub->get_publisher_count() == size_t(peers); }, "reader match");
   mark(key);
   gate("take" + key);
