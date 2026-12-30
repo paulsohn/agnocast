@@ -207,6 +207,11 @@ def prepare(ws, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest='action', required=True)
+    full = actions.add_parser('campaign', help='Check or run the full retained-overlay campaign.')
+    full.add_argument('--lab', type=Path, required=True, help='Original benchmark lab directory')
+    full.add_argument('--output', type=Path, required=True, help='New output directory')
+    full.add_argument('--measure', action='store_true', help='Run only after successful endurance testing')
+    full.add_argument('--worker', type=Path, help=argparse.SUPPRESS)
     container.configure(actions.add_parser('container', help='Build, verify or open the Lyrical container.'))
     descriptions = {
         'check': 'Verify published data, archived runners and prepared inputs.',
@@ -257,6 +262,9 @@ def main():
     timing.add_argument('--rounds', type=int, default=3)
     timing.add_argument('--output', type=Path)
     args = parser.parse_args()
+    if args.action == 'campaign':
+        from tools import campaign
+        return campaign.worker(args) if args.worker else campaign.main(args)
     if args.action == 'container':
         return container.run(args, ROOT)
     if args.action == 'report':

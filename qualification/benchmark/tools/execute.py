@@ -19,11 +19,17 @@ from tools.sources import HERE, digest, verify_road
 
 RUNNER = HERE / 'runner/application'
 DRIVER = Path('/sys/module/agnocast')
+CYCLONE_RX = '<Internal><SocketReceiveBufferSize min="16MB"/></Internal>'
 
 
 def require(condition, reason):
     if not condition:
         raise ValueError(reason)
+
+
+def check_receive_limit():
+    require(int(Path('/proc/sys/net/core/rmem_max').read_text()) >= 8388608,
+            'Cyclone DDS requires a 16 MB receive buffer. Check net.core.rmem_max.')
 
 
 def drained():
@@ -74,15 +80,12 @@ def setup(ws, job, hook):
                    env=env, check=True, timeout=20)
             drained()
     if rmw == CYCLONE:
-        if job['layer'] == 'replay':
-            require(int(Path('/proc/sys/net/core/rmem_max').read_text()) >= 8388608,
-                    'Cyclone DDS replay requires a 16 MiB receive buffer. Check net.core.rmem_max.')
-        rx = '<Internal><SocketReceiveBufferSize min="16MB"/></Internal>' if job['layer'] == 'replay' else ''
+        check_receive_limit()
         env['CYCLONEDDS_URI'] = (
             '<CycloneDDS><Domain><General><Interfaces><NetworkInterface name="lo"/>'
             '</Interfaces><AllowMulticast>false</AllowMulticast></General>'
             '<Discovery><Peers><Peer Address="127.0.0.1"/></Peers></Discovery>'
-            + rx + '</Domain></CycloneDDS>')
+            + CYCLONE_RX + '</Domain></CycloneDDS>')
     if stack == 'zenoh_shm':
         soft, _ = resource.getrlimit(resource.RLIMIT_MEMLOCK)
         require(soft == resource.RLIM_INFINITY or soft >= 16 * 1024**2,

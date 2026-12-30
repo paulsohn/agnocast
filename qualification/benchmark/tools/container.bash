@@ -51,7 +51,7 @@ if [[ -d /data ]]; then
   test -r /data/maps/sample-map-rosbag/lanelet2_map.osm
 fi
 if (( $(cat /proc/sys/net/core/rmem_max) < 8388608 )); then
-  echo 'Warning: check the socket receive limit before Cyclone DDS or native replay.' >&2
+  echo 'Warning: check the socket receive limit before Cyclone DDS or native benchmarks.' >&2
 fi
 cd qualification/benchmark
 ./benchmark check

@@ -194,6 +194,12 @@ that every payload took the shared-memory path.
 ./benchmark smoke --middleware coupled,split,rmw_agnocast,rmw_cyclonedds_cpp,rmw_zenoh_cpp,zenoh_shm
 ```
 
+The helper requests `SocketReceiveBufferSize min="16MB"` on every layer
+using Cyclone DDS, including the native clients. Check
+`cat /proc/sys/net/core/rmem_max` if the runtime cannot meet the minimum.
+The helper leaves host settings unchanged. Large images can overflow the
+default UDP receive queue even when every frame eventually arrives.
+
 The default middleware smoke uses 12 messages per case. The extra Pilot
 Image case checks storage identity after the first frame. The 4 MiB smoke
 uses 10 Hz because a 50 Hz Cyclone DDS delivery check intermittently failed
@@ -253,11 +259,6 @@ directory available at the same path when running.
 ./benchmark build --workspace "$HOME/road"
 ./benchmark smoke --workspace "$HOME/road" --layer replay --middleware rmw_agnocast
 ```
-
-Cyclone DDS and the native clients need a 16 MiB receive buffer for
-replay. Check `cat /proc/sys/net/core/rmem_max` on the test system.
-If Cyclone reports an 8 MiB ceiling, arrange a larger limit on that
-system before trying again. The helper leaves the host setting alone.
 
 The smaller replay ends at the cloud handoff. It checks frame stamps and
 reports time from the start of input preparation to readable bytes and to
@@ -346,6 +347,106 @@ This local comparison covers a subset of the historical campaign. It
 does not recreate the original job order, motion, composition, recording
 stress or all message-size sweeps. See the archived runners below for
 the exact historical workloads.
+
+## Repeat the complete matrix with retained builds
+
+The `campaign` command is for the original measurement host. A fresh clone
+can use the layered comparisons above. The full campaign also needs the
+external, checksum-pinned install trees, input manifests, original Docker
+image, Zenoh calibration records and laptop-specific host checks. These
+inputs are absent from a fresh clone. The campaign reuses the binaries so
+a build change cannot explain a timing difference.
+
+Run from `qualification/benchmark` on the host. Set `LAB` to the original
+benchmark directory containing both input manifests. Choose fresh output
+paths on a disk with at least 15 GiB free. The first command checks the
+inputs, regenerates the schedule and checks the launch scripts offline.
+
+```bash
+./benchmark campaign --lab "$LAB" --output "$LAB/plan-check"
+```
+
+Reserve a quiet host with the original driver, AC power, display on, no
+swap and at least 12 GiB free in host `/dev/shm`. The measurement command
+requires the successful overnight endurance marker and an idle driver.
+It uses the same exclusive lock as endurance. Create a file named `STOP`
+in the output directory to request a stop. A stopped campaign is incomplete.
+
+```bash
+./benchmark campaign --lab "$LAB" --output "$LAB/guarded-results" --measure
+```
+
+The 1,323 scheduled launches cover 2,127 case, stack and round combinations.
+One container can run multiple payload sizes. The schedule retains motion,
+composition, recording, startup conditions, both Agnocast clients, Pilot 5
+controls, Pilot 6, Cyclone DDS and both Zenoh configurations. The campaign uses the road
+runner's Cyclone DDS receive minimum (`16MB`) for payload, image and
+recording launches as well as graph, application and motion launches.
+The generated scripts preserve the original discovery settings. The
+earlier payload and recording measurements used the default receive size.
+Account for this difference when comparing against the archived results.
+
+### Cloud executor comparisons
+
+The guarded replay adds 48 launches to the archive. For each of six rounds,
+both pilots run single-threaded at 10 and 50 Hz with a shared view alone
+and with a publisher loan plus shared view. Each new case runs next to
+its CIE counterpart. The order reverses each round. All native cloud
+containers use `get_next_timeout_ms:=1` for the publisher and reader,
+including bundled CIE. The original archive only set this for single-threaded
+native at 50 Hz. A shorter timeout can increase idle wakeups. It is a
+comparison setting, not a deployment recommendation.
+
+The plain ROS reader receives private CPU storage. The native publisher
+always loans its cloud. Compare the loan plus view case for equivalent
+payload sharing. The probe timestamps readiness and then copies into a
+fresh vector for byte verification on every frame. That allocation can
+influence the next delivery through heap trimming. The plain single-threaded
+timings include this interaction. They do not isolate executor dispatch.
+
+### What a passing campaign establishes
+
+- The first pass warms 148 configurations, including application variants
+  on all stacks, separate single-threaded and CIE cloud launches and the
+  extra crop processes in the region synchronizer.
+  Only this pass and explicit rewarming allow physical reads. Functional,
+  UDP and zero-write checks still apply. The second pass qualifies each
+  configuration with fresh processes and zero physical reads. A rejected
+  qualification can rewarm and retry twice. The `qualified` marker gates
+  the 1,323 scheduled launches. Neither preparation pass contributes samples.
+- Before warmup, the supervisor copies the mounted runtime, overlays,
+  scripts and road parameters to host tmpfs. It skips static archives and
+  selected development directories. SHA-256 hashes and paths are in
+  `runtime-files.jsonl`. Identical read-only files can share storage.
+  The motion runner gets separate writable copies for its library changes.
+  The additional runtime snapshot has a 4 GiB file data limit. Allow
+  extra memory for filesystem metadata and running applications.
+- Each container checks its runtime, input and output mounts against
+  `/proc/self/mountinfo` before launching the workload. The resulting
+  `tmpfs` flag is required for acceptance. The container root filesystem
+  and host supervisor still use disk. The workload I/O checks below
+  therefore apply even when the mount check succeeds.
+- Each measured launch starts new processes.
+  First-frame and warm statistics keep the original workload-specific cuts.
+  Process-local first touch, minor faults and allocator work remain visible.
+- The recording and index are copied once to tmpfs, checked by SHA-256 and
+  mounted read-only. The host checks residency before and after each launch.
+  Logs, recorder outputs and container temporary files use memory. The
+  supervisor persists attempt records and diagnostics between launches.
+- The [container monitor](tools/io_guard.py) records its own bootstrap I/O
+  separately. Strict launches reject any physical read or write charged to the workload
+  from before launching the original command until its descendants have
+  been reaped. It also rejects increases in UDP error counters. Road launches
+  also record source reads and require zero on strict launches. This does not establish
+  that the entire host was free of disk activity.
+- Failed launches and both preparation passes stay in `attempts.jsonl` and `excluded/`.
+  After the schedule, each of two retry passes rewarms rejected jobs before
+  a fresh strict attempt. Failed preparation, more than 80 initial rejections or unresolved retries
+  stop qualification. Inspect rejection rates alongside latency estimates.
+- Require the final `passed` marker. Check `provenance.json`, `launches.csv`,
+  `summary.csv` and `raw/`. The summary checks coverage against the
+  historical metric keys plus the single-threaded counterparts and computes the median of each per-run statistic.
+  No historical timing values enter the new estimates.
 
 ## Reconstruct the source
 
