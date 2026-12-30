@@ -198,8 +198,9 @@ the same offset from the wrong segment and missing pending claims on exit.
 ## Limits
 
 These are bounded protocol checks for the experimental iceoryx2 adapter.
-Segment growth and deferred returns are proposed designs. The adapter
-still uses a fixed segment. DescriptorHandoff, ReaderProgress and
+The [growth probe](../growth.cpp) exercises segment activation and
+deferred returns on one connection. The autonomous loop still uses
+a fixed segment. DescriptorHandoff, ReaderProgress and
 SegmentGrowth check refinement of the CPU contract. ReturnPressure checks
 the return path separately. Their composition and the C++ and Rust code
 remain unverified. Queue operations and registration with a space recheck

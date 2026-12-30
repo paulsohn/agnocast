@@ -2,7 +2,7 @@
 // calls and supplies fresh connection identities. No ROS objects cross it.
 extern crate iceoryx2_bb_loggers;
 use iceoryx2_cal::{
-    shm_allocator::PointerOffset,
+    shm_allocator::{PointerOffset, SegmentId},
     static_storage::file::NamedConceptBuilder,
     zero_copy_connection::{recommended::Ipc, *},
 };
@@ -23,10 +23,20 @@ pub struct Handle {
     // Writer tracks in-flight slots. Reader tracks loans taken and still held.
     slots: i32,
     count: usize,
+    width: usize,
 }
 
-fn bit(p: PointerOffset) -> i32 {
-    1 << (p.offset() / STRIDE)
+// The fixture mask flattens (segment, offset) only at the C++ boundary.
+fn bit(p: PointerOffset, width: usize) -> i32 {
+    assert!(p.offset() % STRIDE == 0 && p.offset() / STRIDE < width);
+    1 << (p.segment_id().value() as usize * width + p.offset() / STRIDE)
+}
+
+fn pointer(slot: usize, width: usize) -> PointerOffset {
+    PointerOffset::from_offset_and_segment_id(
+        (slot % width) * STRIDE,
+        SegmentId::new((slot / width) as u8),
+    )
 }
 
 #[no_mangle]
@@ -42,6 +52,18 @@ pub extern "C" fn probe_open_sized(
     count: usize,
     depth: usize,
 ) -> *mut Handle {
+    probe_open_segments(id, writer, count, depth, 1)
+}
+
+#[no_mangle]
+pub extern "C" fn probe_open_segments(
+    id: u64,
+    writer: bool,
+    width: usize,
+    depth: usize,
+    segments: u8,
+) -> *mut Handle {
+    let count = width.saturating_mul(segments as usize);
     if count == 0 || count > 31 || depth == 0 || depth > count {
         return std::ptr::null_mut();
     }
@@ -50,9 +72,9 @@ pub extern "C" fn probe_open_sized(
         .buffer_size(depth)
         .enable_safe_overflow(true)
         .receiver_max_borrowed_chunks_per_channel(2)
-        .max_supported_shared_memory_segments(1)
+        .max_supported_shared_memory_segments(segments)
         .number_of_channels(1)
-        .number_of_chunks_per_segment(count);
+        .number_of_chunks_per_segment(width);
     let port = if writer {
         builder.create_sender().map(|tx| Port::Writer(tx, name))
     } else {
@@ -63,6 +85,7 @@ pub extern "C" fn probe_open_sized(
             port,
             slots: 0,
             count,
+            width,
         })),
         Err(e) => {
             eprintln!("{e}");
@@ -80,10 +103,10 @@ pub extern "C" fn probe_send(h: &mut Handle, slot: usize) -> i32 {
     if slot >= h.count || h.slots & (1 << slot) != 0 {
         return -1;
     }
-    let Ok(old) = tx.try_send(PointerOffset::new(slot * STRIDE), STRIDE, CHANNEL) else {
+    let Ok(old) = tx.try_send(pointer(slot, h.width), STRIDE, CHANNEL) else {
         return -1;
     };
-    let displaced = old.map_or(0, bit);
+    let displaced = old.map_or(0, |p| bit(p, h.width));
     h.slots = (h.slots | (1 << slot)) & !displaced;
     displaced
 }
@@ -94,22 +117,29 @@ pub extern "C" fn probe_take(h: &mut Handle) -> i32 {
     let Ok(next) = rx.receive(CHANNEL) else {
         return -1;
     };
-    let taken = next.map_or(0, bit);
+    let taken = next.map_or(0, |p| bit(p, h.width));
     h.slots |= taken;
     taken
 }
 
 #[no_mangle]
 pub extern "C" fn probe_release(h: &mut Handle, slot: usize) -> i32 {
+    match probe_try_release(h, slot) {
+        0 => 0,
+        _ => -1,
+    }
+}
+
+// Full leaves the borrow live. A caller can retry only that result.
+#[no_mangle]
+pub extern "C" fn probe_try_release(h: &mut Handle, slot: usize) -> i32 {
     let Port::Reader(rx) = &h.port else { return -1 };
     if slot >= h.count || h.slots & (1 << slot) == 0 {
         return -1;
     }
-    if rx
-        .release(PointerOffset::new(slot * STRIDE), CHANNEL)
-        .is_err()
-    {
-        return -1;
+    match rx.release(pointer(slot, h.width), CHANNEL) {
+        Ok(()) => (),
+        Err(ZeroCopyReleaseError::RetrieveBufferFull) => return 1,
     }
     h.slots &= !(1 << slot);
     0
@@ -123,8 +153,8 @@ pub extern "C" fn probe_collect(h: &mut Handle) -> i32 {
     let mut mask = 0;
     if tx
         .reclaim(CHANNEL, |p| {
-            assert_eq!(mask & bit(p), 0);
-            mask |= bit(p)
+            assert_eq!(mask & bit(p, h.width), 0);
+            mask |= bit(p, h.width)
         })
         .is_err()
     {
@@ -152,8 +182,8 @@ pub unsafe extern "C" fn probe_reap(h: &mut Handle) -> i32 {
     let mut mask = 0;
     unsafe {
         tx.acquire_used_offsets(|p| {
-            assert_eq!(mask & bit(p), 0);
-            mask |= bit(p)
+            assert_eq!(mask & bit(p, h.width), 0);
+            mask |= bit(p, h.width)
         })
     };
     assert_eq!(mask, h.slots);

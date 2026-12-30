@@ -316,3 +316,48 @@ inside an iceoryx2 atomic operation. The harness starts the listener first,
 uses a private directory and assigns a fresh test identity range. Automatic
 rediscovery after writer restart, arbitrary process identity reuse and ROS
 integration are still open. These are functional checks, not timings.
+
+### Growing the descriptor table while returns are stalled
+
+[growth.cpp](growth.cpp) tests the [segment and return models](models/README.md)
+against the pinned iceoryx2 connection. Two independent processes use the
+unchanged heap hook for nested C++ messages. No Agnocast device is mounted.
+A socket pair provides setup and test barriers. The data queue carries
+iceoryx2 offsets. No C++ containers cross the Rust call boundary.
+
+Each endpoint configures a ceiling of two segments of three descriptors.
+Only the first descriptor memfd exists initially. When the writer needs a
+fourth slot, it creates another memfd and waits for mapping acknowledgement
+before sending an offset in that segment. The reader holds the first
+message throughout growth and checks it again while holding the message
+at the same offset in segment two. The payload pool stays fixed.
+
+The writer withholds collection until the receiver has released six
+samples. Four fit in the completion queue. Two stay in a local FIFO and
+continue to consume both borrow credits. Only a full queue is retryable.
+The reader clears the space eventfd before retrying. The writer signals
+after collection so a notification between a failed retry and poll
+remains visible. A surviving writer checks the exact set of offsets and
+destroys every object once. No seventh publication is needed.
+
+[growth.py](growth.py) exercises five schedules.
+
+- Collect before the reader starts draining retries.
+- Race collection with the transition to sleep.
+- Force collection and notification after a failed retry and before poll.
+- Kill the reader with four posted and two pending returns.
+- Kill the reader with two pending returns after collecting the first four.
+
+Run in the same isolated build-b environment as above.
+
+```bash
+ctest --test-dir build-b -R growth --repeat until-fail:100 --output-on-failure
+ctest --test-dir build-b --repeat until-fail:5 --output-on-failure
+```
+
+The focused run passed 500 schedules, including 200 confirmed reader
+exits. All six tests then passed five times. The private shared-memory
+directory was empty after each command. This is a functional check.
+The single reader thread owns the FIFO. The autonomous connection loop
+still needs to integrate retries, writer death during pressure, and
+multi-reader segment activation without blocking other readers.

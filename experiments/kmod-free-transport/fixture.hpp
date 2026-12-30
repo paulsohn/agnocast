@@ -23,9 +23,8 @@ struct Message {
   std::vector<Row> rows;
 };
 
-void validate(const void *pool, uint64_t generation, unsigned slot = 0)
+void validate_descriptor(const void *pool, uint64_t generation, const Descriptor &d)
 {
-  auto &d = static_cast<const Descriptor *>(pool)[slot];
   CHECK(d.generation == generation && d.offset >= prefix && d.offset <= bytes - sizeof(Message));
   auto inside = [&](const void *p, size_t size) {
     auto off = reinterpret_cast<uintptr_t>(p) - reinterpret_cast<uintptr_t>(pool);
@@ -42,6 +41,11 @@ void validate(const void *pool, uint64_t generation, unsigned slot = 0)
     for (auto value : r.values)
       CHECK(value == generation + i);
   }
+}
+
+void validate(const void *pool, uint64_t generation, unsigned slot = 0)
+{
+  validate_descriptor(pool, generation, static_cast<const Descriptor *>(pool)[slot]);
 }
 
 struct Offer {
@@ -88,17 +92,21 @@ void wait_peer(int fd)
   CHECK(read(fd, &c, 1) == 1 && c == '!');
 }
 
-Message *construct(uint64_t generation, unsigned slot)
+Message *construct_at(uint64_t generation, Descriptor *descriptor)
 {
   ++borrowing;
   auto m = new Message{"map", {}};
   for (unsigned i = 0; i < 3; ++i)
     m->rows.push_back({std::string(80, 'a' + i), std::vector<uint64_t>(1024 + i, generation + i)});
   --borrowing;
-  new (static_cast<Descriptor *>(local.address) + slot) Descriptor{
+  new (descriptor) Descriptor{
       generation, reinterpret_cast<uintptr_t>(m) - reinterpret_cast<uintptr_t>(local.address)};
-  validate(local.address, generation, slot);
+  validate_descriptor(local.address, generation, *descriptor);
   return m;
+}
+Message *construct(uint64_t generation, unsigned slot)
+{
+  return construct_at(generation, static_cast<Descriptor *>(local.address) + slot);
 }
 // The writer alone updates the ledger. Each connection owns its own bit.
 // A slot remains live until all queued and borrowed references are gone.
