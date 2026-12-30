@@ -21,6 +21,9 @@ directory printed at startup to inspect full traces.
 
 | Configuration | Distinct states | Result |
 | --- | ---: | --- |
+| Two slots growing to four, two readers | 56,483 | Safety and progress passed |
+| Two to four slots, one completion entry | 258 | Safety and progress passed |
+| Three to six slots, four completion entries | 30,394 | Safety and progress passed |
 | Four slots, cooperative reader first | 56,116 | Safety and progress passed |
 | Four slots, cooperative reader second | 56,116 | Progress passed |
 | Descriptor handoff, cooperative endpoints | 7,065 | Safety and progress passed |
@@ -29,7 +32,7 @@ directory printed at startup to inspect full traces.
 | Address leases and writer exit | 869 | Safety and progress passed |
 
 The two socket configurations explore the same reachable states with
-different constraints on infinite executions. Sixteen additional checks
+different constraints on infinite executions. Twenty-nine additional checks
 reproduced the expected counterexamples. The silent-reader counterexample
 below is a limitation of the protocol even when implemented correctly.
 
@@ -136,12 +139,70 @@ Five counterexamples distinguish capacity, safety and progress.
   when neither reader holds a message. The earlier handoff model examines
   the wakeups required to collect those returns.
 
+## Can the writer grow while a reader is stopped?
+
+[SegmentGrowth](SegmentGrowth.tla) starts ReaderProgress with slots 1 and
+2 active. When both are occupied, the writer can activate slots 3 and 4
+in a second segment. The connection already allows two segments. Growth
+preserves existing identities and requires no acknowledgement from the
+stalled reader. A take includes successful local resolution of the segment.
+
+TLC checks the CPU ownership projection, stable live slots, accounting
+and repeated takes by reader 1 under the same fairness assumptions as
+ReaderProgress. Moving old slots breaks stability. Disabling growth or
+waiting for every reader to acknowledge growth can stop reader 1.
+
+**Keep borrow credits separate from segment capacity.** Granting reader 2
+a third loan on growth lets it hold three slots and leave the fourth
+queued. This recreates the original stall at a larger size. The experiment
+supports activating storage up to a negotiated ceiling while preserving
+room to publish. It gives no guarantee for unlimited outstanding loans.
+
+## What if the return queue fills?
+
+[ReturnPressure](ReturnPressure.tla) isolates one connection. A take
+combines allocation and delivery. Each slot has an identity equivalent to
+a segment and an offset. Both segments reuse the same range of offsets.
+
+1. Application release posts a completion immediately when there is space
+   and no older retry. Otherwise it appends to a private FIFO and returns
+   without waiting for the writer.
+2. Held loans and pending retries share two borrow credits. Posting a
+   completion restores a credit. Only writer collection or confirmed exit
+   permits descriptor reuse.
+3. The retry worker services the oldest pending return first. If the queue
+   is full, it registers for notification and rechecks space before sleep.
+   A collection after registration wakes a sleeping worker.
+4. On confirmed reader exit the writer recovers all outstanding slots from
+   its own ledger, including returns that only existed in the reader's FIFO.
+
+TLC checks exact accounting, unique ownership within the connection and
+both queue bounds. Every released slot eventually becomes reusable and
+confirmed exit drains the ledger under weak fairness for retry, wait
+registration, collection and reaping. No further publication or release
+of other held loans is required.
+
+The small configuration forces pressure with one completion entry.
+[ReturnBurst](ReturnBurst.cfg) uses the adapter's four completion entries
+and deliberately grows from three to six descriptors to exceed that
+capacity. The current four-descriptor fixture alone cannot generate a
+fifth distinct outstanding return.
+
+Two progress failures reproduce at both capacities. If the writer collects
+between a failed retry and wait registration, sleeping without a recheck
+can strand the return. If newer releases can bypass the FIFO, they can
+consume every free entry before the oldest retry runs. Other controls
+detect discarded or duplicate returns, premature credit reuse, collecting
+the same offset from the wrong segment and missing pending claims on exit.
+
 ## Limits
 
-DescriptorHandoff and ReaderProgress both check refinement of the CPU
-contract. The projections are separate. They do not prove the C++ and
-Rust implementation or their composition correct. The multi-slot model
-keeps connections fixed and assumes atomic queue operations. The other
-models examine replacement and death separately. Allocator internals,
-address negotiation, generation wraparound and OS scheduling remain
-outside these checks.
+These are bounded protocol checks for the experimental iceoryx2 adapter.
+Segment growth and deferred returns are proposed designs. The adapter
+still uses a fixed segment. DescriptorHandoff, ReaderProgress and
+SegmentGrowth check refinement of the CPU contract. ReturnPressure checks
+the return path separately. Their composition and the C++ and Rust code
+remain unverified. Queue operations and registration with a space recheck
+are abstract atomic steps. Mapping failures, payload exhaustion, allocator
+internals, generation wraparound and OS scheduling remain outside these
+checks.

@@ -21,6 +21,7 @@ run_case() {
     {print}
     END { if (check != "all") print check }
   ' "$here/$module.cfg" > "$name.cfg"
+  if [[ $module == ReturnBurst ]]; then module=ReturnPressure; fi
   nice -n 19 ionice -c3 java -XX:ActiveProcessorCount=1 -XX:+UseSerialGC -Xms32m -Xmx256m \
     -cp "$jar" tlc2.TLC -workers 1 -fpmem 0.1 -noGenerateSpecTE -fp 1 \
     -metadir "$name.states" -config "$name.cfg" "$module" > "$name.log" 2>&1 || rc=$?
@@ -38,6 +39,25 @@ run_case() {
 pass() { run_case "$@" 0 'Model checking completed. No error has been found.'; }
 unsafe_case() { run_case "$1" "$2" Safety "INVARIANT $3" 12 "Invariant $3 is violated."; }
 stuck_case() { run_case "$1" "$2" Spec "PROPERTY $3" 13 "Temporal property $3 was violated."; }
+
+pass ReturnPressure none Spec all
+unsafe_case ReturnPressure discard Accounting
+unsafe_case ReturnPressure double Unique
+unsafe_case ReturnPressure credit Bounded
+unsafe_case ReturnPressure alias Accounting
+unsafe_case ReturnPressure orphan Accounting
+stuck_case ReturnPressure lateArm Returned
+stuck_case ReturnPressure bypass Returned
+pass ReturnBurst none Spec all
+
+pass SegmentGrowth none Spec all
+unsafe_case SegmentGrowth move Stable
+stuck_case SegmentGrowth barrier Progress
+stuck_case SegmentGrowth noGrowth Progress
+
+stuck_case SegmentGrowth lendSpare Progress
+stuck_case ReturnBurst lateArm Returned
+stuck_case ReturnBurst bypass Returned
 
 pass ReaderProgress none Spec all
 pass ReaderProgress none Reverse 'PROPERTY SecondProgress'
