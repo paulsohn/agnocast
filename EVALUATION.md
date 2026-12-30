@@ -6,6 +6,11 @@ and the application could consume read-only views. First access, making a
 private copy and finishing the application workload answer different
 questions. No single ratio describes all three.
 
+The [matched-timeout replay](qualification/performance/matched/README.md)
+adds single-threaded loan and shared-view controls. Its
+[latency ratios](qualification/performance/matched/pilot6-native-latency.csv)
+are separate from the earlier measurements below.
+
 ## Fresh installation rehearsal
 
 The benchmark used the experimental checkout at `4c03599bdee52f64e3143d13cd1c1e69556f284b`
@@ -32,8 +37,9 @@ heap hook from option B. The first driver link failed with a missing
   same example nodes also exchanged messages after switching to Cyclone DDS.
   Both gateway endpoints ran on guest loopback. Physical hosts remain untested.
 
-The [eight-hour endurance test](qualification/endurance/README.md) runs
-separately on the experimental binaries. Its result is pending.
+The [eight-hour endurance test](qualification/endurance/README.md) passed
+on the experimental binaries with 573,170 messages sent and received,
+64,508 recorded messages and 480 restart rounds.
 
 ## One-hop delivery
 
