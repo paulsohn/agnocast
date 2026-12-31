@@ -17,11 +17,12 @@ import the pinned Lyrical repositories with their histories.
 
 **Evaluation status.** The reconstructed checkout passed a [clean overlay
 build and launch rehearsal](EVALUATION.md#fresh-installation-rehearsal).
-The [benchmark](EVALUATION.md) used the same package sources in the
-experimental checkout. The [eight-hour endurance test](qualification/endurance/README.md) passed.
-In the [matched replay](EVALUATION.md#what-pilot-6-achieved), optimized
-three-LiDAR pipelines reached a readable combined cloud within 1.20× native
-median and p95. Isolated cloud delivery took up to 3.04× native median.
+The [updated benchmark](qualification/performance/updated/README.md) replaced
+the RMW library in the retained overlays. Optimized three-LiDAR pipelines
+reached a readable combined cloud within 1.20× native median and p95.
+Single-threaded 1 MiB cloud delivery at 50 Hz took 1.28× native median.
+The previous candidate passed the [eight-hour endurance test](qualification/endurance/README.md).
+The updated candidate requires its own run.
 
 ## Where to start
 

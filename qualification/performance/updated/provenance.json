@@ -1,0 +1,42 @@
+{
+  "driver": "EC5AE9753A89A370697274E",
+  "cyclone_receive": "<Internal><SocketReceiveBufferSize min=\"16MB\"/></Internal>",
+  "candidate_rmw": {
+    "previous": "45894979cba7dc4b4a07207466ffe5943b89c2c51935e3e3c4952fc3ad669ee2",
+    "candidate": "ee46d8ae6b3958d0277949fadc5d11bc71d2b88260ef429efa5ea977ef0fe1ed",
+    "transport": "a9fc6c78feb989a853b2d13bea53efda3677a5fa211117395ba1d156e4c7e5b8",
+    "overlays": [
+      "resident6/suite/split",
+      "resident6/suite/img/split",
+      "resident6/suite/graph/new",
+      "full6-U",
+      "full6-P",
+      "full6-L",
+      "full6-R",
+      "full6-V",
+      "full6-B"
+    ]
+  },
+  "native_cloud_timeout_ms": 1,
+  "plan_sha256": "8b73d1e70e36d24e2be15af7f9a6f73915c36eb3039c8b6678c23784ee257c0f",
+  "compose_sha256": "8004fa8067a869d44a8a28d580c7a73453e8a47bb54d372548958bede2ac839a",
+  "inputs": {
+    "full6/suite/inputs.sha256": "4879444b49f55b5fb8053f8d8dca4d21960b6575e2230d9b5a8f0ba415abb10b",
+    "resident6/inputs.sha256": "bffd2be5b7bf9de2608a5c0e0e1e809cd5f278f51242cfc81aa480c61820dbe6"
+  },
+  "replay": {
+    "clouds.bin": "18f9f65bbdcfbc017fc5b560d62c23d5dd5d57b21ac4d1483e307d4162ddaed4",
+    "index.json": "e9e02b482a4e27dd52770d47d1f1c6e40f62aaf28b364873a745a30de52cc3f3"
+  },
+  "scripts": {
+    "benchmark": "756a6a19222983a8c999151bd7f8024d0ee0fd4f9cfea5247a2ff048405df62f",
+    "tools/campaign.py": "bcaf3b7c00dd63d37adad760da186b7cfaab09af8ce1ad7898ee866153a43a61",
+    "tools/io_guard.py": "9ee35884e69337f283765e1fdb5dede72ff9afd010c5b590c533122f26aefafb",
+    "tools/host_guard.py": "ac47877db457e6bb38e7ad2e7cee940dd2712f58c50ef87a7c55835f88323b0d",
+    "tools/execute.py": "667b8d72f7ed2fba0dea6e01fa4804a4756511331fbd55b46be4a9d47dfa7acb",
+    "tools/residency.py": "4628f162c42369666fd1658beebce46ace653b6787b5a6a511748c049986a50b"
+  },
+  "image": "sha256:deca517f56f79e6fa942cdabb20a995fbb5575fba1610e4e93d53c9a54cd4073",
+  "kernel": "7.0.0-44-generic",
+  "revision": "3780a283f304bdd023e0cdb4b94aa19aef132565"
+}

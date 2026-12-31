@@ -1,5 +1,10 @@
 # Check the reported timings
 
+The [December 31 candidate](updated/README.md) and the
+[December 30 baseline](matched/README.md) share the same launch schedule.
+Run `python3 -B qualification/performance/matched/check.py --updated`
+for the candidate or omit `--updated` for the baseline.
+
 See [benchmark sources and launch files](../benchmark/README.md) for the pinned Autoware
 revisions, source reconstruction, launch files and measurement code.
 

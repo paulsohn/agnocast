@@ -6,10 +6,15 @@ and the application could consume read-only views. First access, making a
 private copy and finishing the application workload answer different
 questions. No single ratio describes all three.
 
-The [matched-timeout replay](qualification/performance/matched/README.md)
-adds single-threaded loan and shared-view controls. Its
-[latency ratios](qualification/performance/matched/pilot6-native-latency.csv)
-are separate from the earlier measurements below.
+## Updated candidate, December 31
+
+See the [repeat on the same schedule](qualification/performance/updated/README.md)
+and [all 660 ratios](qualification/performance/updated/pilot6-native-latency.csv).
+With standalone CIE, 12 of 13 steady delivery cases using shared views
+where available met both 1.20× targets. All five optimized three-LiDAR
+comparisons in the updated report also stayed within both targets.
+
+The rest of this page reports earlier binaries, including the prior soak.
 
 ## What Pilot 6 achieved
 
