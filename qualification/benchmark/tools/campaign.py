@@ -1,6 +1,7 @@
 """Repeat the complete campaign using the retained experimental overlays on Linux."""
 import csv
 import ctypes
+import fcntl
 import hashlib
 import json
 import mmap
@@ -15,6 +16,7 @@ import time
 from collections import defaultdict
 from statistics import median
 
+from tools import host_guard
 from tools.execute import CYCLONE_RX, check_receive_limit, check_shm_logs
 from tools.io_guard import clean
 from tools.residency import stage
@@ -77,7 +79,7 @@ def protect(script, data, monitor):
     for line in script.read_text().splitlines(keepends=True):
         if 'docker run ' in line:
             count += 1
-            line = line.replace('docker run ', 'docker run -e P6_WARMUP --log-driver none --tmpfs /tmp:rw,exec,mode=1777,size=1g '
+            line = line.replace('docker run ', 'docker run --label "$P6_LAUNCH_LABEL" -e P6_WARMUP --log-driver none --tmpfs /tmp:rw,exec,mode=1777,size=1g '
                                 f'-v "{monitor}:/guard.py:ro" -e PYTHONDONTWRITEBYTECODE=1 ')
         if ':/road:ro"' in line:
             mounts = ' '.join(f'-v "{data}/{f}:/road/build/road/{f}:ro"' for f in FILES)
@@ -126,7 +128,46 @@ def match_native_timeout(script):
     script.write_text(text.replace(condition, "args.stack == 'native'"))
 
 
-def prepare(lab, root):
+RMW = Path('rmw_agnocast/lib/librmw_agnocast.so')
+TRANSPORT = Path('agnocast_transport/lib/libagnocast.so')
+
+
+def stage_candidate(root, candidate):
+    """Preserve the archived controls and change only the candidate RMW binary."""
+    candidate = candidate.resolve(strict=True)
+    suite = root / 'resident6/suite'
+    reference = root / 'design6-final'
+    original = reference / 'split/ws/install'
+    previous = digest(original / RMW)
+    transport = digest(original / TRANSPORT)
+    require(digest(candidate.parents[2] / TRANSPORT) == transport, 'Candidate transport drift')
+    current = digest(candidate)
+    arms = [suite / 'split', suite / 'img/split', suite / 'graph/new']
+    arms.extend(root / ('full6-' + v) for v in 'UPLRVB')
+    for arm in arms:
+        dest = root / 'candidate' / arm.relative_to(root)
+        install = arm / 'ws/install'
+        require(arm.is_symlink() and digest(install / RMW) == previous, arm)
+        require(digest(install / TRANSPORT) == transport, arm)
+        shutil.copytree(install, dest / 'ws/install', symlinks=True)
+        if (arm / 'built').is_file():
+            shutil.copy2(arm / 'built', dest / 'built')
+        target = dest / 'ws/install' / RMW
+        require(not target.is_symlink(), target)
+        shutil.copy2(candidate, target)
+        require(digest(target) == current, target)
+        arm.unlink()
+        link(dest, arm)
+    # The motion runner copies from this reference on each candidate launch.
+    # The archived checker also uses it to verify mapped hashes.
+    reference.unlink()
+    reference.mkdir()
+    link(suite / 'split', reference / 'split')
+    return dict(previous=previous, candidate=current, transport=transport,
+                overlays=[str(a.relative_to(root)) for a in arms])
+
+
+def prepare(lab, root, candidate=None):
     road = verify(lab)
     sp.run([sys.executable, HERE / 'runner/restore.py', root], check=True)
     original = root / 'full6/suite'
@@ -178,12 +219,13 @@ def prepare(lab, root):
     observed_check = 'assert len(observed)==len(jobs)'
     require(checker.read_text().count(observed_check) == 1, checker)
     checker.write_text(checker.read_text().replace(observed_check, 'assert len(observed)==2127'))
+    replacement = stage_candidate(root, candidate) if candidate else None
     hashes = {str(p.relative_to(HERE)): digest(p)
               for p in (HERE / 'benchmark', HERE / 'tools/campaign.py', HERE / 'tools/io_guard.py',
-                        HERE / 'tools/execute.py', HERE / 'tools/residency.py')}
+                        HERE / 'tools/host_guard.py', HERE / 'tools/execute.py', HERE / 'tools/residency.py')}
     (root / 'provenance.json').write_text(json.dumps(dict(
         driver='EC5AE9753A89A370697274E', cyclone_receive=CYCLONE_RX,
-        native_cloud_timeout_ms=1, plan_sha256=digest(suite / 'measure.json'),
+        candidate_rmw=replacement, native_cloud_timeout_ms=1, plan_sha256=digest(suite / 'measure.json'),
         compose_sha256=digest(suite / 'graph/bench/compose.py'), inputs=MANIFESTS, replay=FILES, scripts=hashes,
         image=(suite / 'image').read_text().strip(),
         kernel=os.uname().release, revision=sp.check_output(
@@ -257,22 +299,28 @@ def summarize(csv_path, dest, *, extended=False):
             writer.writerow([*key, len(runs), *values])
 
 
+def configuration(job):
+    """One qualification domain per distinct executable and stack selection."""
+    section, _, stack, case, variant, state = job
+    key = (section, stack, case.split('-')[0])
+    if section in ('apps', 'motion'):
+        key += (variant,)
+    if section == 'graph' and case.startswith('cloud-'):
+        if stack in ('native', 'coupled', 'p5', 'p6'):
+            key += (case,)
+        else:
+            key += (case.split('-')[1],)
+    if section == 'graph' and case == 'sync-regions':
+        key += ('crop',)
+    return key
+
+
 def preflight(jobs):
     # Warm executable pages and the recording without reusing a measured process.
     selected = []
     seen = set()
     for job in jobs:
-        section, _, stack, case, variant, state = job
-        key = (section, stack, case.split('-')[0])
-        if section in ('apps', 'motion'):
-            key += (variant,)
-        if section == 'graph' and case.startswith('cloud-'):
-            if stack in ('native', 'coupled', 'p5', 'p6'):
-                key += (case,)
-            else:
-                key += (case.split('-')[1],)
-        if section == 'graph' and case == 'sync-regions':
-            key += ('crop',)
+        key = configuration(job)
         if key not in seen:
             selected.append(job)
             seen.add(key)
@@ -306,27 +354,28 @@ def attempt(root, data, job, number, phase):
     warmup = phase.startswith('warmup')
     excluded = warmup or phase.startswith('qualify')
     env = dict(os.environ, P6_WARMUP='1' if warmup else '0')
-    rc = sp.run([sys.executable, '-B', 'dispatch.py', 'measure', json.dumps(job)], cwd=root,
-                env=env, timeout=240, stdout=sp.PIPE, stderr=sp.STDOUT)
+    rc = host_guard.dispatch([sys.executable, '-B', 'dispatch.py', 'measure', json.dumps(job)],
+                             cwd=root, env=env)
     check_resident(data)
-    report = read(dest / 'io.json') if (dest / 'io.json').is_file() else None
-    ok = rc.returncode == 0 and report is not None and clean(report, warmup=warmup)
-    if job[3].startswith('road-'):
-        proof = dest / 'road/physical_bytes'
-        source_reads = int(proof.read_text()) if proof.is_file() else -1
-        if report is not None:
+    report = {}
+    ok = False
+    try:
+        report = read(dest / 'io.json')
+        ok = rc.returncode == 0 and clean(report, warmup=warmup)
+        if job[3].startswith('road-'):
+            source_reads = int((dest / 'road/physical_bytes').read_text())
             report['source_reads'] = source_reads
-        ok = ok and (source_reads == 0 or (warmup and source_reads > 0))
-    if ok and job[2] == 'zenoh_shm':
-        try:
+            ok = ok and (source_reads == 0 or (warmup and source_reads > 0))
+        if ok and job[2] == 'zenoh_shm':
             check_shm_logs(dest)
-        except ValueError as error:
-            report['provider_error'] = str(error)
-            ok = False
-    if job[2] == 'zenoh_shm' and job[0] in ('graph', 'apps'):
-        plain = location(root, [*job[:2], 'zenoh', *job[3:]]) / 'loopback'
-        if plain.exists():
-            ok = ok and 0 < int((dest / 'loopback').read_text()) < .30 * int(plain.read_text())
+        if ok and job[2] in ('zenoh', 'zenoh_shm') and job[0] in ('graph', 'apps'):
+            count = int((dest / 'loopback').read_text())
+            plain = location(root, [*job[:2], 'zenoh', *job[3:]]) / 'loopback'
+            ok = count > 0 and (job[2] == 'zenoh' or not plain.exists()
+                                or count < .30 * int(plain.read_text()))
+    except (FileNotFoundError, ValueError, TypeError, KeyError, AttributeError) as error:
+        report = dict(invalid=str(error), observed=report)
+        ok = False
     record = dict(index=number, phase=phase, job=job, guard=report, code=rc.returncode, passed=ok)
     with (root / 'attempts.jsonl').open('a') as stream:
         print(json.dumps(record), file=stream)
@@ -348,65 +397,207 @@ def attempt(root, data, job, number, phase):
 
 
 def warmup(root, data, selected):
+    cold = set()
     for i, job in enumerate(selected, 1):
-        for phase in ('warmup', 'warmup-retry-first', 'warmup-retry-last'):
-            if attempt(root, data, job, i, phase):
-                break
-        else:
-            raise ValueError(f'Persistently failed warmup {job}')
+        if not attempt(root, data, job, i, 'warmup'):
+            cold.add(configuration(job))
+    return cold
 
 
-def qualify(root, data, selected):
-    for i, job in enumerate(selected, 1):
-        for suffix in ('', '-repeat', '-final'):
-            if suffix:
-                require(attempt(root, data, job, i, 'warmup' + suffix), f'Rewarm failed {job}')
-            if attempt(root, data, job, i, 'qualify' + suffix):
-                break
-        else:
-            raise ValueError(f'Persistently failed qualification {job}')
-    (root / 'qualified').touch(exist_ok=False)
+def qualify(root, data, selected, cold=()):
+    pending = list(enumerate(selected, 1))
+    for suffix in ('', '-repeat', '-final'):
+        rejected = []
+        for i, job in pending:
+            if not suffix and configuration(job) in cold:
+                rejected.append((i, job))
+                continue
+            if suffix and not attempt(root, data, job, i, 'warmup' + suffix):
+                rejected.append((i, job))
+                continue
+            if not attempt(root, data, job, i, 'qualify' + suffix):
+                rejected.append((i, job))
+        pending = rejected
+    return pending
 
 
-def run_jobs(root, data, jobs):
-    selected = preflight(jobs)
-    warmup(root, data, selected)
-    qualify(root, data, selected)
-    measure(root, data, jobs)
-
-
-def measure(root, data, jobs):
-    pending = []
+def check_traffic(root, jobs, pending, phase):
+    # A delayed control may become available only after recovery or resume.
     for i, job in enumerate(jobs, 1):
-        if not attempt(root, data, job, i, 'measure'):
-            pending.append(i)
-        require(len(pending) <= 80, 'Excessive rejected launches, inspect attempts.jsonl')
-    # A matched default Zenoh run may follow its SHM counterpart.
+        if i in pending or job[2] != 'zenoh_shm' or job[0] not in ('graph', 'apps'):
+            continue
+        plain = location(root, [*job[:2], 'zenoh', *job[3:]]) / 'loopback'
+        dest = location(root, job)
+        if not plain.exists() or 0 < int((dest / 'loopback').read_text()) < .30 * int(plain.read_text()):
+            continue
+        pending.add(i)
+        with (root / 'attempts.jsonl').open('a') as stream:
+            print(json.dumps(dict(index=i, phase='traffic', job=job, passed=False)), file=stream)
+        logs = root / 'excluded' / f'traffic-{phase}-{i}'
+        logs.mkdir(parents=True)
+        shutil.move(dest, logs / 'output')
+        if dest.with_suffix('.log').exists():
+            shutil.move(dest.with_suffix('.log'), logs / 'launch.log')
+
+
+def evidence(folder):
+    """Include sibling launch logs used by the synchronizer checker."""
+    files = [f for f in folder.rglob('*') if f.is_file() and f.suffix != '.mcap']
+    log = folder.with_suffix('.log')
+    if log.is_file():
+        files.append(log)
+    require(clean(read(folder / 'io.json')), folder)
+    return {str(f.relative_to(folder.parent)): digest(f) for f in files}
+
+
+def runtime_identity(root):
+    # Ignore random tmpfs and output prefixes, retain every staged name and digest.
+    with (root / 'runtime-files.jsonl').open() as stream:
+        files = sorted((target.split('/runtime/', 1)[1], sha)
+                       for _, target, sha in map(json.loads, stream))
+    return hashlib.sha256(json.dumps(files).encode()).hexdigest()
+
+
+def checkpoint_source(previous):
+    # A normally completed partial archive supersedes the periodic snapshot.
+    if (previous / 'resumable').is_file():
+        return previous
+    snapshot = previous / 'checkpoint'
+    require((snapshot / 'resumable').is_file(), 'Previous run has no verified checkpoint')
+    return snapshot
+
+
+class Checkpoints:
+    """Publish only completed launches. Never overwrite a referenced result."""
+    def __init__(self, root, jobs):
+        self.root = root
+        self.jobs = jobs
+        self.folder = root / 'checkpoint'
+        self.saved = {}
+        self.last = time.monotonic()
+        self.identity = None
+
+    def save(self, pending, *, force=False):
+        count = len(self.jobs) - len(pending)
+        if count <= len(self.saved):
+            return
+        if (not force and self.saved and count - len(self.saved) < 25
+                and time.monotonic() - self.last < 300):
+            return
+        if self.identity is None:
+            self.identity = runtime_identity(self.root)
+            self.folder.mkdir()
+        for i, job in enumerate(self.jobs, 1):
+            if i in pending or i in self.saved:
+                continue
+            src = location(self.root, job)
+            # A delayed plain Zenoh control can still disqualify this result.
+            if job[2] == 'zenoh_shm' and job[0] in ('graph', 'apps'):
+                control = location(self.root, [*job[:2], 'zenoh', *job[3:]]) / 'loopback'
+                if not control.exists() or not 0 < int((src / 'loopback').read_text()) < .30 * int(control.read_text()):
+                    continue
+            dest = location(self.folder / 'raw', job)
+            files = evidence(src)
+            shutil.copytree(src, dest, ignore=shutil.ignore_patterns('*.mcap'))
+            if src.with_suffix('.log').exists():
+                shutil.copyfile(src.with_suffix('.log'), dest.with_suffix('.log'))
+            require(evidence(dest) == files, f'Checkpoint copy failed for {job}')
+            self.saved[i] = dict(job=job, files=files)
+        if not self.saved:
+            return
+        missing = sorted(set(range(1, len(self.jobs) + 1)) - self.saved.keys())
+        state = dict(provenance=read(self.root / 'provenance.json'), runtime=self.identity,
+                     missing=missing, accepted=self.saved)
+        temp = self.folder / 'next.json'
+        temp.write_text(json.dumps(state))
+        temp.replace(self.folder / 'incomplete.json')
+        (self.folder / 'resumable').touch()
+        self.last = time.monotonic()
+        print(f'Checkpoint: {len(self.saved)} retained, {len(missing)} missing', flush=True)
+
+
+def restore(root, jobs, previous):
+    previous = checkpoint_source(previous)
+    state = read(previous / 'incomplete.json')
+    require(state['provenance'] == read(root / 'provenance.json'), 'Campaign provenance changed')
+    require(state['runtime'] == runtime_identity(root), 'Runtime inputs changed')
+    reused = set()
     for i, job in enumerate(jobs, 1):
-        if job[2] == 'zenoh_shm' and job[0] in ('graph', 'apps') and i not in pending:
-            plain = location(root, [*job[:2], 'zenoh', *job[3:]]) / 'loopback'
-            dest = location(root, job)
-            if plain.exists() and not 0 < int((dest / 'loopback').read_text()) < .30 * int(plain.read_text()):
-                pending.append(i)
-                with (root / 'attempts.jsonl').open('a') as stream:
-                    print(json.dumps(dict(index=i, phase='traffic', job=job, passed=False)), file=stream)
-                logs = root / 'excluded' / f'traffic-{i}'
-                logs.mkdir(parents=True)
-                shutil.move(dest, logs / 'output')
-                shutil.move(dest.with_suffix('.log'), logs / 'launch.log')
+        record = state['accepted'].get(str(i))
+        if record is None:
+            continue
+        require(record['job'] == job, 'Schedule changed')
+        src = location(previous / 'raw', job)
+        dest = location(root, job)
+        shutil.copytree(src, dest)
+        if src.with_suffix('.log').exists():
+            shutil.copyfile(src.with_suffix('.log'), dest.with_suffix('.log'))
+        require(evidence(dest) == record['files'], f'Changed results for {job}')
+        reused.add(i)
+    require(len(reused) == len(state['accepted']), 'Unknown archived launch')
+    (root / 'resumed.json').write_text(json.dumps(dict(source=str(previous), indices=sorted(reused))))
+    print(f'Restored {len(reused)} verified launches', flush=True)
+    return reused
+
+
+def run_jobs(root, data, jobs, previous=None, *, checkpoints=False):
+    archive = Checkpoints(root, jobs) if checkpoints else None
+    reused = restore(root, jobs, previous) if previous else set()
+    pending = set(range(1, len(jobs) + 1)) - reused
+    selected = preflight([jobs[i-1] for i in sorted(pending)])
+    cold = warmup(root, data, selected)
+    blocked = qualify(root, data, selected, cold)
+    blocked_keys = {configuration(job) for _, job in blocked}
+    if blocked:
+        deferred = [i for i in sorted(pending) if configuration(jobs[i-1]) in blocked_keys]
+        (root / 'deferred.json').write_text(json.dumps(dict(configurations=blocked, indices=deferred)))
+        print(f'Deferred {len(deferred)} launches in {len(blocked)} configurations', flush=True)
+    else:
+        (root / 'qualified').touch(exist_ok=False)
+
+    for i in sorted(pending):
+        job = jobs[i-1]
+        if configuration(job) not in blocked_keys and attempt(root, data, job, i, 'measure'):
+            pending.remove(i)
+            if archive:
+                archive.save(pending)
+    check_traffic(root, jobs, pending, 'initial')
+
     for phase in ('retry', 'retry-final'):
         if not pending:
             break
-        rejected = []
-        for i in sorted(pending, key=lambda i: jobs[i-1][2] == 'zenoh_shm'):
+        for i, job in blocked:
+            key = configuration(job)
+            if (key in blocked_keys and attempt(root, data, job, i, 'warmup-recover-' + phase)
+                    and attempt(root, data, job, i, 'qualify-recover-' + phase)):
+                blocked_keys.remove(key)
+                if not blocked_keys:
+                    (root / 'qualified').touch(exist_ok=False)
+        for i in sorted(pending, key=lambda i: (jobs[i-1][2] == 'zenoh_shm', i)):
             job = jobs[i-1]
-            if not attempt(root, data, job, i, 'warmup-' + phase):
-                rejected.append(i)
+            if configuration(job) in blocked_keys:
                 continue
-            if not attempt(root, data, job, i, phase):
-                rejected.append(i)
-        pending = rejected
-    require(not pending, f'Unresolved launches {pending}')
+            if attempt(root, data, job, i, 'warmup-' + phase) and attempt(root, data, job, i, phase):
+                pending.remove(i)
+                if archive:
+                    archive.save(pending)
+        check_traffic(root, jobs, pending, phase)
+
+    if archive:
+        archive.save(pending, force=True)
+    if pending:
+        accepted = {i: dict(job=job, files=evidence(location(root, job)))
+                    for i, job in enumerate(jobs, 1) if i not in pending}
+        state = dict(provenance=read(root / 'provenance.json'), runtime=runtime_identity(root),
+                     missing=sorted(pending), accepted=accepted)
+        (root / 'incomplete.json').write_text(json.dumps(state))
+        print(f'Incomplete: {len(accepted)} retained, {len(pending)} missing', flush=True)
+        return
+    require((root / 'qualified').exists(), 'Missing qualification')
+    finish(root, jobs)
+
+
+def finish(root, jobs):
     for job in jobs:
         require(clean(read(location(root, job) / 'io.json')), job)
     sp.run([sys.executable, '-B', 'resident6/check.py', 'measure'], cwd=root, check=True)
@@ -421,22 +612,24 @@ def main(args):
     require(__debug__ and not os.environ.get('PYTHONOPTIMIZE'), 'Enable Python assertions')
     require(not set(str(output)) & set('":$`\\\n'), 'Use a simple output directory name')
     require(not output.exists(), 'Use a new output directory')
+    if args.resume_from:
+        require(args.measure, '--resume-from requires --measure')
+        checkpoint_source(args.resume_from)
     if args.measure:
         require(os.environ.get('LD_PRELOAD') is None, 'Unset LD_PRELOAD')
         require((DRIVER / 'srcversion').read_text().strip() == 'EC5AE9753A89A370697274E', 'Driver drift')
-        require((lab / 'soak6/overnight/passed').is_file(), 'Await the overnight pass marker')
-        require((lab / 'soak6/exit-code').read_text().strip() == '0', 'Endurance did not pass')
         require((DRIVER / 'refcnt').read_text().strip() == '0', 'Driver busy')
         check_receive_limit()
         require(not (lab / 'STOP').exists(), 'STOP requested')
-    jobs, road = prepare(lab, output)
+    jobs, road = prepare(lab, output, args.candidate_rmw)
     require(len({location(output, j) for j in jobs}) == len(jobs), 'Duplicate output')
     print(f'{len(jobs)} launches, {len(preflight(jobs))} configurations to warm and qualify', flush=True)
     if not args.measure:
         configure(output, output / 'dry-run')
         print('Offline validation only. No device or application was started.')
         return
-    with tempfile.TemporaryDirectory(dir='/dev/shm', prefix='campaign-') as tmp:
+    with (lab / 'lock').open('r') as lock, tempfile.TemporaryDirectory(dir='/dev/shm', prefix='campaign-') as tmp:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         data = Path(tmp)
         require(sp.check_output(['stat', '-f', '-c', '%T', data]).strip() == b'tmpfs', data)
         require(shutil.disk_usage(data).free > 12 * 2**30, 'Insufficient tmpfs space')
@@ -445,8 +638,10 @@ def main(args):
         (output / 'deadline').write_text(str(int(time.time() + 8 * 3600)))
         try:
             with stage(output, data):
-                sp.run([sys.executable, 'focus6/guard.py', sys.executable, '-B', HERE / 'benchmark',
-                        'campaign', '--lab', lab, '--output', output, '--worker', data],
+                sp.run(['systemd-inhibit', '--what=idle:sleep', '--why=Benchmark measurements',
+                        sys.executable, '-B', HERE / 'benchmark',
+                        'campaign', '--lab', lab, '--output', output, '--worker', data,
+                        *(['--resume-from', args.resume_from.resolve()] if args.resume_from else [])],
                        check=True, cwd=output)
         finally:
             for folder in ('resident6', 'resident6-motion'):
@@ -455,11 +650,16 @@ def main(args):
                                     ignore=shutil.ignore_patterns('*.mcap'))
     verify(lab)
     require((DRIVER / 'refcnt').read_text().strip() == '0', 'Driver still busy')
+    if (output / 'incomplete.json').exists():
+        (output / 'resumable').touch(exist_ok=False)
+        raise ValueError(f'Incomplete campaign. Use --resume-from {output} with a new output directory')
     (output / 'passed').touch(exist_ok=False)
+    if (output / 'checkpoint').exists():
+        shutil.rmtree(output / 'checkpoint')
 
 
 def worker(args):
     root = args.output.resolve()
     require(Path.cwd() == root and (root / 'lock').samefile(args.lab / 'lock'), 'Campaign lock')
-    require((args.lab / 'soak6/overnight/passed').exists(), 'Endurance pending')
-    run_jobs(root, args.worker, read(root / 'resident6/suite/measure.json'))
+    run_jobs(root, args.worker, read(root / 'resident6/suite/measure.json'),
+             args.resume_from, checkpoints=True)

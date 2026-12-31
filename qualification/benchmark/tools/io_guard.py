@@ -25,9 +25,16 @@ def counters():
             if k in ('read_bytes', 'write_bytes')}
 
 
+# Only fixed, non-secret runtime configuration from the isolated image.
+# Docker normally creates the first two files on disk for every launch.
+CONFIG_FILES = ('hosts', 'resolv.conf', 'nsswitch.conf', 'host.conf', 'gai.conf',
+                'passwd', 'group', 'ssl/openssl.cnf')
+
+
 def verify_mounts(lines, graph, baseline):
     required = {'/usr', '/etc/alternatives', '/etc/ld.so.cache', '/opt/ros/lyrical',
                 '/guard.py', '/ws/install', '/tmp', '/logs'}
+    required.update('/etc/' + name for name in CONFIG_FILES)
     if graph:
         required.update(('/road', '/road/build/road/clouds.bin', '/road/build/road/index.json',
                          '/road/standalone/road', '/bench', '/edge'))

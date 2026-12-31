@@ -368,13 +368,24 @@ inputs, regenerates the schedule and checks the launch scripts offline.
 
 Reserve a quiet host with the original driver, AC power, display on, no
 swap and at least 12 GiB free in host `/dev/shm`. The measurement command
-requires the successful overnight endurance marker and an idle driver.
+requires an idle driver. The full benchmark and eight-hour endurance run
+can run in either order. Require both to pass on the same candidate before
+promotion. Compare the RMW digest in the campaign provenance with the
+rehearsal and overnight input manifests.
 It uses the same exclusive lock as endurance. Create a file named `STOP`
 in the output directory to request a stop. A stopped campaign is incomplete.
 
 ```bash
 ./benchmark campaign --lab "$LAB" --output "$LAB/guarded-results" --measure
 ```
+
+To qualify an updated RMW, append `--candidate-rmw "$WS/install/rmw_agnocast/lib/librmw_agnocast.so"`
+to **both** commands. Use the isolated install tree from the endurance
+rehearsal. This mode requires the archived transport and preserves the
+control binaries. The runner copies the nine Pilot 6 overlays, replaces
+the RMW library in each and uses the same replacement for motion replay.
+Check `candidate_rmw` in `provenance.json` for the old and new hashes.
+Omitting the option reproduces the archived benchmark.
 
 The 1,323 scheduled launches cover 2,127 case, stack and round combinations.
 One container can run multiple payload sizes. The schedule retains motion,
@@ -411,9 +422,12 @@ timings include this interaction. They do not isolate executor dispatch.
   extra crop processes in the region synchronizer.
   Only this pass and explicit rewarming allow physical reads. Functional,
   UDP and zero-write checks still apply. The second pass qualifies each
-  configuration with fresh processes and zero physical reads. A rejected
-  qualification can rewarm and retry twice. The `qualified` marker gates
-  the 1,323 scheduled launches. Neither preparation pass contributes samples.
+  configuration with fresh processes and zero physical reads. Finish the
+  pass before revisiting rejected configurations. Each of two retry passes
+  rewarms only pending cases before a fresh strict attempt. A failed warmup
+  or qualification defers the launches that share that configuration.
+  Other configurations can proceed in their original order. Neither
+  preparation pass contributes samples.
 - Before warmup, the supervisor copies the mounted runtime, overlays,
   scripts and road parameters to host tmpfs. It skips static archives and
   selected development directories. SHA-256 hashes and paths are in
@@ -421,6 +435,13 @@ timings include this interaction. They do not isolate executor dispatch.
   The motion runner gets separate writable copies for its library changes.
   The additional runtime snapshot has a 4 GiB file data limit. Allow
   extra memory for filesystem metadata and running applications.
+- Docker normally supplies fresh, disk-backed `/etc/hosts` and
+  `/etc/resolv.conf` for every container. Warming one container cannot
+  guarantee residency in the next. Snapshot both from the same image with
+  `--network none`, together with the account, name service and OpenSSL
+  configuration listed in [the monitor](tools/io_guard.py). Mount those
+  files read-only from tmpfs for all stacks. Only hashes and paths go
+  into the manifest. The snapshot does not change resolver settings.
 - Each container checks its runtime, input and output mounts against
   `/proc/self/mountinfo` before launching the workload. The resulting
   `tmpfs` flag is required for acceptance. The container root filesystem
@@ -440,13 +461,65 @@ timings include this interaction. They do not isolate executor dispatch.
   also record source reads and require zero on strict launches. This does not establish
   that the entire host was free of disk activity.
 - Failed launches and both preparation passes stay in `attempts.jsonl` and `excluded/`.
-  After the schedule, each of two retry passes rewarms rejected jobs before
-  a fresh strict attempt. Failed preparation, more than 80 initial rejections or unresolved retries
-  stop qualification. Inspect rejection rates alongside latency estimates.
+  After the first measurement pass, each of two recovery passes retries
+  blocked configurations with fresh warmup and strict qualification. Only
+  qualified configurations can contribute measurements. Failed measurements
+  get a rewarm and fresh strict attempt. When default Zenoh runs late, the
+  runner checks the matching SHM traffic reduction again.
+- The [host monitor](tools/host_guard.py) samples before and after each launch
+  and every three seconds while it runs. Inspect `health`, `attempts.jsonl`
+  and rejection rates alongside latency estimates. A quiet interval between
+  launches is also where the runner copies checkpoints to disk.
+
+| Observation | Action and reason |
+|---|---|
+| Physical I/O, UDP errors, missing evidence, failed workload or provider check | Exclude that attempt. Continue independent configurations and retry later. |
+| Dispatcher exceeds 240 seconds | Terminate its process group and remove only containers carrying that launch's unique label. Continue if cleanup can be verified. |
+| Suspend during execution | Exclude the affected launch because its timing crosses a clock discontinuity. |
+| AC disconnected, display off, under 6 GiB available RAM, under 15 GiB free disk, or temperature at least 95 °C | Exclude any affected launch. Before starting more work, wait for the host to recover. Require three consecutive healthy samples when waiting. A busy driver between launches also delays the next start. |
+| Under 4 GiB available RAM, under 5 GiB free disk, or temperature at least 98 °C | Stop to protect the host and leave room to archive results. |
+| Driver drift, swap enabled, missing replay pages, insufficient tmpfs, failed cleanup or unavailable monitoring | Stop because isolation or measurement validity can no longer be verified. |
+| STOP in the lab or output directory, or the eight-hour deadline | End the reservation, including any recovery wait. |
+
 - Require the final `passed` marker. Check `provenance.json`, `launches.csv`,
   `summary.csv` and `raw/`. The summary checks coverage against the
   historical metric keys plus the single-threaded counterparts and computes the median of each per-run statistic.
   No historical timing values enter the new estimates.
+
+### Resume a partially qualified benchmark
+
+Check `deferred.json` for initially blocked configurations. The first accepted
+measurement triggers a checkpoint. Further checkpoints run between launches
+after 25 more successes or five minutes with new results, and at the end of
+measurement. The runner copies completed evidence out of tmpfs, verifies its
+hashes, then atomically replaces `checkpoint/incomplete.json`. Unpaired Zenoh
+SHM results wait for a valid control. Warmups and qualifications are repeated
+for missing configurations.
+
+If recovery finishes with gaps, the command exits unsuccessfully. The root
+`resumable` marker identifies the final partial archive. After interruption,
+`checkpoint/resumable` identifies a recoverable snapshot even if the final
+archive is missing. Pass the original output directory in either case.
+Work after the last checkpoint may need to be repeated. A checkpoint alone
+cannot qualify a campaign. Keep the original inputs and fix any host issue
+before resuming.
+
+Use a **new output directory** and the same candidate option as before.
+For example, for an updated RMW run:
+
+```bash
+./benchmark campaign --lab "$LAB" --output "$LAB/recovery" --measure \
+  --candidate-rmw "$WS/install/rmw_agnocast/lib/librmw_agnocast.so" \
+  --resume-from "$LAB/guarded-results"
+```
+
+The runner verifies the schedule, provenance, staged runtime files and
+retained data including launch logs. It warms and qualifies only the groups
+with missing work. `resumed.json` identifies the prior directory and reused
+indices. Keep both directories for the full attempt history and disclose
+the separate measurement windows. A failed paired traffic check can still
+invalidate a retained SHM result. Only a fully checked campaign gets
+`passed`. An incomplete recovery can itself be resumed.
 
 ## Reconstruct the source
 

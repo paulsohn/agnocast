@@ -1,4 +1,5 @@
 """Stage the retained campaign's bind mounts before starting any ROS processes."""
+import base64
 from contextlib import ExitStack, contextmanager
 import hashlib
 import json
@@ -6,6 +7,8 @@ from pathlib import Path
 import shutil
 import stat
 import subprocess
+
+from tools.io_guard import CONFIG_FILES
 
 
 def sha(path):
@@ -63,6 +66,30 @@ def redirected(path, target):
         backup.rename(path)
 
 
+def stage_config(image, fs, manifest):
+    """Freeze the original network-none configuration without persisting its contents."""
+    reader = """import base64, json, sys
+from pathlib import Path
+print(json.dumps({name: base64.b64encode((Path('/etc') / name).read_bytes()).decode()
+                  for name in sys.argv[1:]}))
+"""
+    raw = subprocess.check_output([
+        'docker', 'run', '--rm', '--network', 'none', '--read-only', '--user', '65534:65534',
+        '--entrypoint', 'python3', image, '-IB', '-c', reader, *CONFIG_FILES])
+    config = json.loads(raw)
+    mounts = []
+    for name in CONFIG_FILES:
+        path = fs / 'etc' / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        content = base64.b64decode(config[name], validate=True)
+        with path.open('xb') as stream:
+            stream.write(content)
+        path.chmod(0o444)
+        print(json.dumps([f'{image}:/etc/{name}', str(path), sha(path)]), file=manifest)
+        mounts.append(f'-v "{path}:/etc/{name}:ro"')
+    return ' '.join(mounts)
+
+
 @contextmanager
 def stage(root, data):
     """Keep the same in-container paths, including dynamic overlay selection."""
@@ -83,6 +110,9 @@ def stage(root, data):
     with ExitStack() as stack:
         with (root / 'runtime-files.jsonl').open('x') as manifest:
             snap = Snapshot(manifest)
+            image, = {(folder / 'image').read_text().strip()
+                      for folder in (suite, suite / 'img', *graphs)}
+            config = stage_config(image, fs, manifest)
             # Omit build tools and development files. Keep the runtime independent
             # of the set of files that happened to be opened during warmup.
             omit = {base / 'usr' / p for p in ('include', 'src', 'libexec/gcc', 'lib/gcc',
@@ -112,7 +142,7 @@ def stage(root, data):
                 snap.tree(path, target, mutable=True)
                 stack.enter_context(redirected(path, target))
             for script in (suite / 'data', suite / 'img/data', *(p / 'container' for p in graphs)):
-                text = script.read_text()
+                text = script.read_text().replace('docker run ', f'docker run {config} ')
                 for var in ('$root/', '$LYRICAL_ROOT/'):
                     text = text.replace('-v "' + var, f'-v "{fs}/')
                 text = text.replace('$HOOK:/libagnocast', f'{fs}/hook:/libagnocast')

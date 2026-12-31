@@ -210,7 +210,9 @@ def main():
     full = actions.add_parser('campaign', help='Check or run the full retained-overlay campaign.')
     full.add_argument('--lab', type=Path, required=True, help='Original benchmark lab directory')
     full.add_argument('--output', type=Path, required=True, help='New output directory')
-    full.add_argument('--measure', action='store_true', help='Run only after successful endurance testing')
+    full.add_argument('--measure', action='store_true', help='Run the guarded campaign')
+    full.add_argument('--candidate-rmw', type=Path, help='Replace only the Pilot 6 RMW shared library in isolated campaign overlays.')
+    full.add_argument('--resume-from', type=Path, help='Reuse verified results of an incomplete campaign')
     full.add_argument('--worker', type=Path, help=argparse.SUPPRESS)
     container.configure(actions.add_parser('container', help='Build, verify or open the Lyrical container.'))
     descriptions = {

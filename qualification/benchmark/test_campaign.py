@@ -1,7 +1,9 @@
 """Offline contract tests for the retained-overlay replay."""
 from io import StringIO
+import base64
 import csv
 import json
+import shutil
 from pathlib import Path
 import tempfile
 import unittest
@@ -39,7 +41,7 @@ class CampaignTest(unittest.TestCase):
                     (dest / 'io.json').write_text(json.dumps(proof))
                 return SimpleNamespace(stdout=b'', returncode=0)
 
-            with patch.object(campaign, 'check_resident'), patch.object(campaign.sp, 'run', dispatch):
+            with patch.object(campaign, 'check_resident'), patch.object(campaign.host_guard, 'dispatch', dispatch):
                 for phase, expected in [('warmup', True), ('measure', False), ('retry', False),
                                         ('retry-final', True)]:
                     self.assertEqual(campaign.attempt(root, root, job, 1, phase), expected)
@@ -64,14 +66,30 @@ class CampaignTest(unittest.TestCase):
                 next(other)
                 self.assertEqual(sorted(row[1:] for row in csv.reader(f)), sorted(csv.reader(other)))
 
-    def test_endurance_interlock(self):
+    def test_busy_driver_blocks_campaign_independently_of_endurance(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            with patch.object(campaign, 'DRIVER', root):
+            with patch.object(campaign, 'DRIVER', root), patch.dict(campaign.os.environ, {}, clear=True):
                 (root / 'srcversion').write_text('EC5AE9753A89A370697274E')
-                with self.assertRaisesRegex(ValueError, 'overnight'):
-                    campaign.main(SimpleNamespace(lab=root, output=root / 'new', measure=True))
+                (root / 'refcnt').write_text('1')
+                with self.assertRaisesRegex(ValueError, 'Driver busy'):
+                    campaign.main(SimpleNamespace(lab=root, output=root / 'new', measure=True, resume_from=None))
                 self.assertFalse((root / 'new').exists())
+
+    def test_stage_network_none_config(self):
+        from tools.io_guard import CONFIG_FILES
+        from tools.residency import stage_config
+        raw = b'untouched fixture contents'
+        response = json.dumps({k: base64.b64encode(raw).decode() for k in CONFIG_FILES})
+        with tempfile.TemporaryDirectory() as tmp:
+            fs, manifest = Path(tmp), StringIO()
+            with patch('tools.residency.subprocess.check_output', return_value=response) as docker:
+                mounts = stage_config('fixture', fs, manifest)
+            self.assertIn('--network none', ' '.join(docker.call_args.args[0]))
+            self.assertNotIn(raw.decode(), manifest.getvalue())
+            for name in CONFIG_FILES:
+                self.assertEqual((fs / 'etc' / name).read_bytes(), raw)
+                self.assertIn(f':/etc/{name}:ro', mounts)
 
     def test_only_reads_are_relaxed(self):
         self.assertTrue(clean(dict(GOOD, read_bytes=8192), warmup=True))
@@ -89,29 +107,223 @@ class CampaignTest(unittest.TestCase):
                 job = json.loads(command[-1])
                 dest = campaign.location(root, job)
                 dest.mkdir(parents=True)
+                (dest / 'loopback').write_text('100')
                 warm = kwargs['env']['P6_WARMUP'] == '1'
                 attempts.append((job[4], warm))
                 reads = 4096 if warm or len(attempts) == 3 else 0
                 (dest / 'io.json').write_text(json.dumps(dict(GOOD, read_bytes=reads)))
                 return SimpleNamespace(stdout=b'', returncode=0)
 
-            with patch.object(campaign, 'check_resident'), patch.object(campaign.sp, 'run', dispatch):
+            with patch.object(campaign, 'check_resident'), patch.object(campaign.host_guard, 'dispatch', dispatch):
                 campaign.warmup(root, root, jobs)
-                campaign.qualify(root, root, jobs)
+                self.assertEqual(campaign.qualify(root, root, jobs), [])
             self.assertEqual(attempts, [('B', True), ('U-ipc', True), ('B', False),
-                                        ('B', True), ('B', False), ('U-ipc', False)])
-            self.assertTrue((root / 'qualified').exists())
+                                        ('U-ipc', False), ('B', True), ('B', False)])
+            self.assertFalse((root / 'qualified').exists())
             self.assertFalse(any(campaign.location(root, j).exists() for j in jobs))
 
-    def test_failed_qualification_prevents_measurement(self):
-        jobs = [['payload', 1, 'route', 'matrix', 'baseline', 'fresh']]
+    def test_local_failure_then_resume(self):
+        jobs = [['payload', n, stack, 'matrix', 'baseline', 'fresh']
+                for n in (1, 2) for stack in ('zenoh', 'route')]
+        with tempfile.TemporaryDirectory() as tmp:
+            def output(name):
+                root = Path(tmp) / name
+                root.mkdir()
+                (root / 'provenance.json').write_text('{"revision":"test"}')
+                (root / 'runtime-files.jsonl').write_text('["src","/runtime/fixture","sha"]')
+                return root
+
+            first, second = output('first'), output('second')
+            launched = []
+
+            def attempt(root, data, job, index, phase):
+                if root == first and job[2] == 'zenoh':
+                    self.assertTrue(phase.startswith(('qualify', 'warmup')))
+                    return phase.startswith('warmup')
+                if phase == 'measure':
+                    launched.append(index)
+                    dest = campaign.location(root, job)
+                    dest.mkdir(parents=True)
+                    (dest / 'io.json').write_text(json.dumps(GOOD))
+                    dest.with_suffix('.log').write_text('samples')
+                return True
+
+            with patch.object(campaign, 'attempt', attempt), patch.object(campaign, 'finish') as finish:
+                campaign.run_jobs(first, first, jobs)
+                self.assertEqual(launched, [2, 4])
+                self.assertEqual(campaign.read(first / 'incomplete.json')['missing'], [1, 3])
+                self.assertFalse((first / 'qualified').exists())
+                finish.assert_not_called()
+                shutil.copytree(first / 'resident6', first / 'raw/resident6')
+                with self.assertRaisesRegex(ValueError, 'checkpoint'):
+                    campaign.restore(second, jobs, first)
+                (first / 'resumable').touch()
+                campaign.run_jobs(second, second, jobs, first)
+                self.assertEqual(launched, [2, 4, 1, 3])
+                self.assertEqual(campaign.read(second / 'resumed.json')['indices'], [2, 4])
+                finish.assert_called_once_with(second, jobs)
+                self.assertTrue((second / 'qualified').exists())
+                other = output('changed')
+                (other / 'provenance.json').write_text('{}')
+                with self.assertRaisesRegex(ValueError, 'provenance'):
+                    campaign.restore(other, jobs, first)
+                other = output('runtime')
+                (other / 'runtime-files.jsonl').write_text('["src","/runtime/fixture","changed"]')
+                with self.assertRaisesRegex(ValueError, 'Runtime'):
+                    campaign.restore(other, jobs, first)
+                campaign.location(first / 'raw', jobs[1]).with_suffix('.log').write_text('altered')
+                with self.assertRaisesRegex(ValueError, 'Changed results'):
+                    campaign.restore(output('tampered'), jobs, first)
+
+    def test_deferred_control_rechecks_shm(self):
+        jobs = [['graph', 1, stack, 'sync-nominal', 'baseline', 'fresh']
+                for stack in ('zenoh', 'zenoh_shm')]
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            with patch.object(campaign, 'attempt', side_effect=[True, False] * 3) as launch:
-                with self.assertRaisesRegex(ValueError, 'qualification'):
-                    campaign.run_jobs(root, root, jobs)
-                self.assertEqual(launch.call_count, 6)
-                self.assertFalse((root / 'qualified').exists())
+            launches = []
+
+            def attempt(root, data, job, index, phase):
+                if phase.startswith(('warmup', 'qualify')):
+                    return index != 1 or 'recover' in phase or phase == 'warmup-retry'
+                launches.append(index)
+                dest = campaign.location(root, job)
+                dest.mkdir(parents=True)
+                (dest / 'loopback').write_text('100' if index == 1 else '40' if phase == 'measure' else '10')
+                dest.with_suffix('.log').touch()
+                return True
+
+            with patch.object(campaign, 'attempt', attempt), patch.object(campaign, 'finish') as finish:
+                campaign.run_jobs(root, root, jobs)
+                self.assertEqual(launches, [2, 1, 2])
+                finish.assert_called_once_with(root, jobs)
+
+    def test_zenoh_payload_outage_on_full_schedule(self):
+        jobs = campaign.read(campaign.HERE.parent / 'performance/matched/measure.json')
+        self.assertEqual(len(jobs), 1323)
+        self.assertEqual(len(campaign.preflight(jobs)), 148)
+        blocked = [i for i, job in enumerate(jobs, 1) if job[0] == 'payload' and job[2] == 'zenoh']
+        self.assertEqual(len(blocked), 6)
+        measured = []
+
+        def dispatch(root, data, job, index, phase):
+            if phase == 'qualify-recover-retry':
+                self.assertEqual(len(measured), 1317)
+            if phase in ('measure', 'retry', 'retry-final'):
+                measured.append(index)
+            return not (phase in ('qualify', 'qualify-repeat', 'qualify-final')
+                        and job[0] == 'payload' and job[2] == 'zenoh')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(campaign, 'attempt', dispatch), patch.object(campaign, 'finish') as finish:
+                campaign.run_jobs(root, root, jobs)
+                self.assertEqual(campaign.read(root / 'deferred.json')['indices'], blocked)
+                self.assertEqual(measured[-6:], blocked)
+                self.assertEqual(sorted(measured), list(range(1, 1324)))
+                finish.assert_called_once_with(root, jobs)
+
+    def test_interrupted_checkpoint_and_resume(self):
+        jobs = [['payload', i, 'route', 'matrix', 'baseline', 'fresh'] for i in range(1, 31)]
+        with tempfile.TemporaryDirectory() as tmp:
+            def setup(name):
+                out = Path(tmp) / name
+                out.mkdir()
+                (out / 'runtime-files.jsonl').write_text('["source","/runtime/sample","hash"]')
+                (out / 'provenance.json').write_text('{}')
+                return out
+
+            root = setup('first')
+            rerun = setup('recovery')
+            measured = []
+
+            def attempt(out, data, job, index, phase):
+                if phase != 'measure':
+                    return True
+                if index == 29 and out == root:
+                    raise RuntimeError('STOP')
+                measured.append(index)
+                dest = campaign.location(out, job)
+                dest.mkdir(parents=True)
+                (dest / 'io.json').write_text(json.dumps(GOOD))
+                dest.with_suffix('.log').write_text('samples')
+                return True
+
+            with patch.object(campaign, 'attempt', attempt), patch.object(campaign, 'finish') as finish:
+                with self.assertRaisesRegex(RuntimeError, 'STOP'):
+                    campaign.run_jobs(root, root, jobs, checkpoints=True)
+                finish.assert_not_called()
+                self.assertEqual(campaign.read(root / 'checkpoint/incomplete.json')['missing'], [27, 28, 29, 30])
+                shutil.rmtree(root / 'resident6')
+                (root / 'checkpoint/next.json').write_text('{')
+                measured.clear()
+                campaign.run_jobs(rerun, rerun, jobs, root, checkpoints=True)
+                self.assertEqual(measured, [27, 28, 29, 30])
+                finish.assert_called_once()
+                campaign.location(root / 'checkpoint/raw', jobs[0]).with_suffix('.log').write_text('bad')
+                with self.assertRaisesRegex(ValueError, 'Changed results'):
+                    campaign.restore(setup('changed'), jobs, root)
+
+    def test_timed_checkpoint(self):
+        jobs = [['payload', i, 'route', 'matrix', 'baseline', 'fresh'] for i in (1, 2)]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'runtime-files.jsonl').touch()
+            (root / 'provenance.json').write_text('{}')
+            for job in jobs:
+                dest = campaign.location(root, job)
+                dest.mkdir(parents=True)
+                (dest / 'io.json').write_text(json.dumps(GOOD))
+            archive = campaign.Checkpoints(root, jobs)
+            archive.save({2})
+            archive.save(set())
+            self.assertEqual(len(archive.saved), 1)
+            archive.last -= 301
+            archive.save(set())
+            self.assertEqual(len(archive.saved), 2)
+
+    def test_host_recovery_and_limits(self):
+        guard = campaign.host_guard
+        self.assertIsNone(guard.condition(8000, 18, 74, True, True))
+        for bad in [(5000, 18, 74, True, True), (8000, 10, 74, True, True),
+                    (8000, 18, 95, True, True), (8000, 18, 65, False, True),
+                    (8000, 18, 65, True, False)]:
+            self.assertTrue(guard.condition(*bad))
+        for bad in [(4000, 18, 74), (8000, 4, 74), (8000, 18, 98)]:
+            with self.assertRaises(RuntimeError):
+                guard.condition(*bad, True, True)
+        with patch.object(guard, 'readiness', side_effect=['AC', None, 'AC', None, None, None]), \
+                patch.object(guard.time, 'sleep') as sleep:
+            guard.wait_ready(Path('.'))
+            self.assertEqual(sleep.call_count, 5)
+
+    def test_transient_host_event_excludes_one_launch(self):
+        guard = campaign.host_guard
+        for observations, clocks in [([None, 'display off'], [0, 0]), ([None, None], [0, 1])]:
+            with patch.object(guard, 'readiness', return_value=None), patch.object(guard, 'sample', side_effect=observations[1:]), \
+                    patch.object(guard, 'suspend_time', side_effect=clocks):
+                rc = guard.dispatch(['true'], cwd=Path('.'), env={})
+                self.assertEqual(rc.returncode, 125)
+
+    def test_dispatch_timeout_requires_cleanup(self):
+        guard = campaign.host_guard
+        with patch.object(guard, 'readiness', return_value=None), patch.object(guard, 'sample', return_value=None), \
+                patch.object(guard.sp, 'check_output', return_value=b'') as docker:
+            rc = guard.dispatch(['sleep', '2'], cwd=Path('.'), env={}, timeout=.03)
+            self.assertEqual(rc.returncode, 124)
+            self.assertEqual(docker.call_count, 2)
+            self.assertIn('label=agnocast.launch=', docker.call_args.args[0][-1])
+            docker.side_effect = [b'container', b'still-running']
+            with patch.object(guard.sp, 'run'), self.assertRaisesRegex(RuntimeError, 'still present'):
+                guard.dispatch(['sleep', '2'], cwd=Path('.'), env={}, timeout=.03)
+
+    def test_global_failure_propagates(self):
+        job = ['payload', 1, 'route', 'matrix', 'baseline', 'fresh']
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(campaign, 'check_resident', side_effect=ValueError('Input page missing')):
+                with self.assertRaisesRegex(ValueError, 'Input page'):
+                    campaign.run_jobs(root, root, [job])
+            self.assertFalse((root / 'incomplete.json').exists())
 
     def test_receive_buffer_preserves_discovery_and_rejects_drift(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -146,10 +358,15 @@ class CampaignTest(unittest.TestCase):
             self.assertEqual((root / 'a').read_bytes(), b'x')
 
     def test_mount_guard(self):
-        from tools.io_guard import verify_mounts
+        from tools.io_guard import CONFIG_FILES, verify_mounts
         paths = '/usr /etc/alternatives /etc/ld.so.cache /opt/ros/lyrical /guard.py /ws/install /tmp /logs /probe /libagnocast_heaphook.so /baseline'
+        paths += ''.join(' /etc/' + name for name in CONFIG_FILES)
         lines = [f'1 2 3 / {p} ro - tmpfs shm ro' for p in paths.split()]
         verify_mounts(lines, False, True)
+        for name in ('hosts', 'resolv.conf'):
+            with self.assertRaisesRegex(ValueError, name):
+                verify_mounts([line.replace('tmpfs', 'ext4') if f' /etc/{name} ' in line else line
+                               for line in lines], False, True)
         with self.assertRaises(ValueError):
             verify_mounts([lines[0].replace('tmpfs', 'ext4'), *lines[1:]], False, True)
         with self.assertRaises(ValueError):
