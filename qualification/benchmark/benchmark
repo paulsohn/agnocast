@@ -290,6 +290,8 @@ def main():
     if args.action == 'check':
         run(sys.executable, HERE / 'runner/restore.py')
         run(sys.executable, HERE.parent / 'performance/check.py')
+        run(sys.executable, HERE.parent / 'performance/matched/check.py', '--updated')
+        run(sys.executable, HERE.parent / 'performance/publish.py')
         if ws.exists():
             verify_source(ws)
         return

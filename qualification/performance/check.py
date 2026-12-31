@@ -54,7 +54,7 @@ def main():
         else:
             require(all(not row[3].startswith("road-") for row in cases), name)
 
-    summary = rows("combined.csv")
+    summary = rows("history/combined.csv")
     next(summary)
     for row in summary:
         group = groups.pop(tuple(row[:7]))

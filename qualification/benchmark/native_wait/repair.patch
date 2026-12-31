@@ -1,0 +1,51 @@
+--- a/sample.cpp
++++ b/sample.cpp
+@@ -90,7 +90,9 @@
+ #ifdef TYPE_lane
+     auto & pt=m.points[k].point;
+     auto & ids=m.points[k].lane_ids;
+-    require(ids.size()==1+(k%5==0) && ids[0]==i+k && ids.back()==i+k+(k%5==0));
++    if (i%6==3 && k==n-1) {
++      require(ids.empty());
++    } else require(ids.size()==1+(k%5==0) && ids[0]==i+k && ids.back()==i+k+(k%5==0));
+     require(m.left_bound[k].y==i+k && m.right_bound[k].y==-i-k);
+ #else
+     auto & pt=m.points[k];
+@@ -200,6 +202,14 @@
+     if (which==1 || which==2) fill(external,i,size);
+     if (which==3) external.poses.reserve(size);
+ #endif
++    T private_message;
++    std::vector<int64_t> private_ids;
++    if (i%6==1) fill(private_message,i,size);
++    if (i%6==2 || i%6==3) {
++      private_ids.reserve(16);
++      if (i%6==2) private_ids.push_back(i+size-1);
++      require(!agnocast::is_in_local_mempool(private_ids.data(),16*sizeof(int64_t)));
++    }
+     auto loan=pub->borrow_loaned_message();
+ #ifdef NATIVE
+     auto & value=*loan.get();
+@@ -226,14 +236,19 @@
+       value.poses.resize(1);
+     } else
+ #endif
+-    if(incoming) value=*incoming;
++    if (i%6==1) value=std::move(private_message);
++    else if (i%6==4) {
++      std::thread worker([&]{fill(value,i,size);});
++      worker.join();
++    } else if(incoming) value=*incoming;
+     else fill(value,i,size);
++    if (i%6==2 || i%6==3) value.points.back().lane_ids.swap(private_ids);
+     if(audit) snapshot(value,addresses[i]);
+     row.output=reinterpret_cast<uintptr_t>(&value);
+     row.data_out=storage(value);
+     row.publish=now();
+-#if defined(TYPE_path) && !defined(NATIVE)
+-    if(which==5) {
++#if defined(TYPE_lane) && !defined(NATIVE)
++    if(i%6==5) {
+       std::thread worker([&]{pub->publish(std::move(loan));});
+       worker.join();
+     } else

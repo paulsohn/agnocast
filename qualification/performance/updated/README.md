@@ -1,59 +1,51 @@
-# Updated Pilot 6 candidate, December 31, 2026
+# Pilot 6 measurement notes
 
-The [schedule](../matched/measure.json) matches the [December 30 baseline](../matched/README.md).
-The [provenance](provenance.json) identifies the source checkout at 3780a283f,
-the candidate RMW binary and the unchanged transport. The runner was committed
-as 258ce964b after measurement. This campaign used a single Linux laptop.
-The baseline endurance result does not qualify the new binary.
+The [evaluation](../../../EVALUATION.md) summarizes [latency relative to
+Agnocast](pilot6-native-latency.csv). [Measurements by stack](../combined.csv)
+include absolute values, rounds and campaign labels. See the
+[offline verification instructions](../README.md) and [benchmark sources](../../benchmark/README.md).
 
-## Latency relative to Agnocast
+## What was measured
 
-Each ratio divides the median across launches of one Pilot 6 statistic by
-the corresponding native statistic. Lower is faster. The 1.20× reference
-is an engineering target. [All ratios](pilot6-native-latency.csv) include
-the raw values in microseconds, round counts and the control used.
+The December 31 measurements used one AMD Ryzen 9 8940HX laptop running
+Linux 7.0.0-44-generic, ROS 2 Lyrical in a container and the extended
+Agnocast 3.0.0 driver. The [provenance](provenance.json) identifies the
+candidate at `3780a283f` and the exact RMW and transport libraries.
+The same candidate binaries were used in the focused runs.
 
-| Time to a readable combined cloud, versus split native direct loans | Median | p95 |
-|---|---:|---:|
-| Coarse grid, fresh | 1.07× | 1.16× |
-| Fine grid, fresh | 1.03× | 1.17× |
-| Fine grid, after traffic | 1.03× | 1.06× |
-| Motion compensation, fresh | 1.02× | 1.15× |
-| Motion compensation, after traffic | 1.01× | 1.02× |
+For the full campaign all 148 configurations qualified. Of 1,323 launches,
+1,314 passed on the first attempt. Four hit the memory guard, three waited
+for requalification, one Zenoh SHM crop exceeded the loopback traffic
+limit and a Cyclone DDS single-threaded cloud process exited with SIGSEGV
+during shutdown. All nine retries completed. The shutdown cause remains
+unresolved. Accepted launches had zero monitored physical reads, writes and
+UDP errors. These checks cover the measured processes, not all host activity.
 
-These intervals include preparation. The application uses publisher loans
-and Buffer helpers. With ordinary publication the fresh fine-grid ratios
-were 3.38× and 1.78×. After traffic, the optimized fine-grid median and p95
-were 2.59 and 3.07 ms versus 2.51 and 2.91 ms with native direct loans,
-5.86 and 7.37 ms with Zenoh SHM, 7.47 and 8.40 ms with Zenoh and 11.05
-and 13.37 ms with Cyclone DDS.
+## Matched follow-ups
 
-For one-hop steady delivery, compare standalone CIE with the Original
-(coupled) Agnocast client using bundled CIE. Take each payload configuration
-once and exclude the first ten frames per launch. Across all 16 cases the
-median of median ratios was 0.59× and the median of p95 ratios was 0.77×.
-Excluding the three ordinary CPU Image rows gives 0.54× and 0.70×.
-Twelve of these 13 cases met both targets. The 4 MiB shared Image at 10 Hz
-missed p95 at 1.33×. The private CPU Image at that rate took 5.41× and
-5.22×. In the separate 1 MiB cloud fixture at 50 Hz, time to a readable
-view with a publisher loan was 1.18× and 0.85× with CIE, 1.28× and 1.28×
-single-threaded. These results include executor and waiting behavior.
+The public tables use one source for each workload and control. The Lane
+publisher loaded the generated storage visitor for both Pilot 6 executors.
+The PointCloud2 probe required a real loan, explicit capacity reservation,
+shared ownership on reception and identical payload addresses from frame
+one. Each ordinary callback reused its own private verification vector.
+The external recorder copied into independently owned memory, wrote MCAP,
+and replayed every message for validation. The separate ROS bag trial
+uses the standard command-line recorder.
 
-## Coverage and exclusions
+All 56 Lane and 192 component blocks passed, including qualification and
+warmup. The component measurements cover 128 groups of three layouts and
+128 verified recordings. Each launch sends 60 frames. Steady statistics
+exclude the first ten. In each frame, take the latest reader timestamp
+before computing the launch median and p95. In component rows, `ready`
+ends at readable access, `copy` at the private copy, and `end` after byte
+verification and any recorder write call. No metric establishes disk durability.
 
-Run `python3 -B qualification/performance/matched/check.py --updated` from
-the checkout root. It verifies the [attempts](attempts.jsonl), recomputes
-[summary.csv](summary.csv) from [launches.csv](launches.csv) and checks
-the ratio arithmetic. Raw frames and the host installation remain external.
-
-All 148 configurations qualified. Of 1,323 launches, 1,314 passed on
-the first pass. The first recovery pass recovered all nine remaining
-measurements. Four attempts hit the application memory guard and a further
-[three launches](deferred.json) waited for requalification after the same
-guard fired. A Zenoh SHM crop run exceeded the paired loopback traffic
-limit. A process in the Cyclone DDS single-threaded cloud run exited with
-SIGSEGV during shutdown. Its cause remains unresolved. The retry supplies
-a timing sample but does not erase that failure.
-
-Accepted workloads reported zero physical reads, writes and UDP errors.
-The checks cover monitored processes. Other host activity was possible.
+The Original Agnocast client uses its bundled CIE with a 50 ms timeout in
+the payload suite. The original PointCloud2 components use 1 ms to support
+a 50 Hz ROS timer. The experimental [payload](../../benchmark/native_wait/receiver.patch)
+and [component](../../benchmark/native_wait/component.patch) receivers start at
+50 ms and shorten waits to 1 ms during recent traffic. In a single-threaded
+container hosting the publishing timer, the receiver keeps the 1 ms limit.
+That comparison cannot isolate adaptation. Independent recorder and
+separate-process readers can still adapt. The application runs compare with
+direct construction in split native loans and have no adaptive control.

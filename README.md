@@ -15,14 +15,14 @@ safety qualification. It is unaffiliated with the upstream ROS and Autoware
 projects. The branch starts at AWF Agnocast 3.0.0. The first two merges
 import the pinned Lyrical repositories with their histories.
 
-**Evaluation status.** The reconstructed checkout passed a [clean overlay
-build and launch rehearsal](EVALUATION.md#fresh-installation-rehearsal).
-The [updated benchmark](qualification/performance/updated/README.md) replaced
-the RMW library in the retained overlays. Optimized three-LiDAR pipelines
-reached a readable combined cloud within 1.20× native median and p95.
-Single-threaded 1 MiB cloud delivery at 50 Hz took 1.28× native median.
-The previous candidate passed the [eight-hour endurance test](qualification/endurance/README.md).
-The updated candidate requires its own run.
+**Performance and readiness.** On one laptop, all five optimized three-LiDAR
+comparisons were within 1.20× of the split Agnocast client at both median
+and p95. Individual deliveries varied with the executor, message ownership
+and receiver wait policy. For example, separate-process PointCloud2 delivery
+to one reader at 10 Hz with CIE took 1.52× the Original Agnocast median
+and 1.90× its p95. Read the [evaluation](EVALUATION.md) for the matched
+controls and [installation rehearsal](EVALUATION.md#fresh-installation-rehearsal).
+The current candidate still needs its own eight-hour endurance run.
 
 ## Where to start
 

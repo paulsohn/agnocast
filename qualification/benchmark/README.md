@@ -20,8 +20,8 @@ layer that answers your question. Each build includes the preceding layers. Each
 | replay with `--full-road` | Adds fine and coarse clustering, tracking, gyro odometry, stop filtering and MCAP readback | Additional ROS packages and more RAM |
 
 **Reading results needs no ROS installation.** The first command verifies
-the archived runners and recalculates the published aggregates. The second
-prints the original comparison CSV. Local runs write to a new directory.
+the runner archives and recalculates the published aggregates. The second
+prints the current comparison CSV. Local runs write to a new directory.
 They never replace the published results.
 
 ```bash
@@ -397,23 +397,27 @@ The generated scripts preserve the original discovery settings. The
 earlier payload and recording measurements used the default receive size.
 Account for this difference when comparing against the archived results.
 
-### Cloud executor comparisons
+### Component and Lane measurements
 
-The guarded replay adds 48 launches to the archive. For each of six rounds,
-both pilots run single-threaded at 10 and 50 Hz with a shared view alone
-and with a publisher loan plus shared view. Each new case runs next to
-its CIE counterpart. The order reverses each round. All native cloud
-containers use `get_next_timeout_ms:=1` for the publisher and reader,
-including bundled CIE. The original archive only set this for single-threaded
-native at 50 Hz. A shorter timeout can increase idle wakeups. It is a
-comparison setting, not a deployment recommendation.
+The [published tables](../performance/README.md) use the focused runs for
+PointCloud2 components and PathWithLaneId. The full schedule alone cannot
+reproduce those rows. See the [measurement boundaries](../performance/updated/README.md)
+for loan, view, recorder and executor checks.
 
-The plain ROS reader receives private CPU storage. The native publisher
-always loans its cloud. Compare the loan plus view case for equivalent
-payload sharing. The probe timestamps readiness and then copies into a
-fresh vector for byte verification on every frame. That allocation can
-influence the next delivery through heap trimming. The plain single-threaded
-timings include this interaction. They do not isolate executor dispatch.
+With the retained lab, set `LAB` to its root and `MSG` to the source directory
+for autoware_internal_planning_msgs 1.16.0. Start with fresh build destinations.
+The [focused runner](native_wait/run-affected) requires the same quiet host
+and driver as the campaign. It runs diagnostic controls as well as the
+published configurations.
+
+```bash
+cd qualification/benchmark/native_wait
+bash build "$LAB" ../../../build/wait
+bash build-audit "$LAB" ../../../build/audit "$MSG"
+bash build "$LAB" ../../../build/component-wait component
+bash build-cloud "$LAB" ../../../build/reserved-cloud adopted
+systemd-inhibit --what=idle:sleep ./run-affected "$LAB" ../../../build/focused
+```
 
 ### What a passing campaign establishes
 

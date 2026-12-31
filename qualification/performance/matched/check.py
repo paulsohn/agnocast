@@ -50,14 +50,15 @@ for r in records:
         accepted.add(i)
 require(len(qualified) == len(selected) == 148, "qualification")
 require(len(accepted) == len(jobs) == 1323, "coverage")
+archive = HERE / "history" if args.updated else HERE
 with TemporaryDirectory() as tmp:
     dest = Path(tmp) / "summary.csv"
     summarize(HERE / "launches.csv", dest, extended=True)
-    require(dest.read_text() == (HERE / "summary.csv").read_text(), "summary mismatch")
+    require(dest.read_text() == (archive / "summary.csv").read_text(), "summary mismatch")
 
-with (HERE / "summary.csv").open() as stream:
+with (archive / "summary.csv").open() as stream:
     table = {tuple(r[:6]): r[6:] for r in list(csv.reader(stream))[1:]}
-with (HERE / "pilot6-native-latency.csv").open() as stream:
+with (archive / "pilot6-native-latency.csv").open() as stream:
     ratios = list(csv.reader(stream))[1:]
 require(len(ratios) == 660, "ratio count")
 for row in ratios:

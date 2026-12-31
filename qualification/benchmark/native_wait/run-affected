@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Use the retained, checksum-verified installations and the rebuilt fixtures.
+set -euo pipefail
+cd "$(dirname "$(realpath "$0")")"
+lab=$(realpath -e "${1:?Pilot 6 lab required}")
+out=$(realpath -m "${2:?new output directory required}")
+test ! -e "$out"
+mkdir "$out"
+python3 -Bu lane.py "$lab" "$out/lane" --time
+python3 -B lane_report.py "$out/lane" "$out/lane/report"
+python3 -Bu adopted.py "$lab" "$out/cloud" cie-50 single-50 cie-10 single-10
+python3 -B adopted_report.py "$out/cloud"

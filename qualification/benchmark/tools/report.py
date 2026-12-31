@@ -41,7 +41,7 @@ def local(folder):
 
 
 def report(folder, published):
-    writer = csv.writer(sys.stdout)
+    writer = csv.writer(sys.stdout, lineterminator='\n')
     if folder is None:
         with published.open() as stream:
             data = list(csv.reader(stream))

@@ -1,34 +1,41 @@
-# Check the reported timings
+# Pilot 6 performance data
 
-The [December 31 candidate](updated/README.md) and the
-[December 30 baseline](matched/README.md) share the same launch schedule.
-Run `python3 -B qualification/performance/matched/check.py --updated`
-for the candidate or omit `--updated` for the baseline.
-
-See [benchmark sources and launch files](../benchmark/README.md) for the pinned Autoware
-revisions, source reconstruction, launch files and measurement code.
-
-From the checkout root, use Python 3 with its standard library.
+Read the [assessment](../../EVALUATION.md), [measurements by stack](combined.csv)
+or [paired ratios against Agnocast](updated/pilot6-native-latency.csv).
+The [measurement notes](updated/README.md) explain the controls and coverage.
+From the repository root, check the published tables with Python 3, without ROS.
 
 ```bash
-python3 qualification/performance/check.py
+./qualification/benchmark/benchmark check
+./qualification/benchmark/benchmark report > /tmp/pilot6.csv
 ```
 
-The check recomputes [the summary](combined.csv) from the retained
-[non-road](nonroad-launches.csv) and [road](road-launches.csv) launch
-statistics. It checks the [attempt log](road-attempts.jsonl) for retries,
-source reads and UDP errors. It cannot validate raw frames or repeat
-Autoware execution. The original builds and recording are external.
+The check validates the archived runs separately, then [rebuilds the public
+tables](publish.py) from the retained statistics. It cannot repeat execution
+or verify individual raw frames. See [benchmark sources](../benchmark/README.md)
+for the build inputs and launch procedure.
 
-Each case is one section, round, stack, workload, application configuration
-and start condition. Several cases can run in one container. Each metric
-has its own row. Times with the suffix `_us` are microseconds. CPU seconds
-cover a complete launch. The summary takes the median across rounds of
-each statistic independently. Do not add percentiles. A blank first value
-means the fixture did not report it.
+## Read a row
 
-See [the evaluation](../../EVALUATION.md) for the application choices,
-warmup periods and limitations. In payload tables, `coupled` means the
-Original Agnocast client, `native` its split counterpart, `route` Pilot 6
-with standalone CIE, and `events` Pilot 6 with EventsCBGExecutor. The
-`old` prefix identifies the corresponding Pilot 5 run.
+Match the campaign, workload, start condition, stack, variant and metric.
+Values ending in `_us` are microseconds. Take the median across launches
+of each statistic independently. A blank first value means that statistic
+is unavailable in this table. The two latency ratios divide Pilot 6 by the
+native control for that same run. Lower is faster. The `exceeds_1.20` field
+lists the statistics above the engineering target.
+
+| Campaign | What it contributes |
+|---|---|
+| full | Application, motion, recording, other graph workloads, Image controls and payloads except Lane |
+| lane | PathWithLaneId with generated storage inspection, six rounds |
+| waiting | Additional payload comparisons against adaptive native, eight rounds |
+| components | Reserved PointCloud2 loans and shared views, four rounds |
+
+In payload rows, `route` means Pilot 6 with standalone CIE and `events`
+means Pilot 6 with EventsCBGExecutor. Elsewhere `p6` identifies Pilot 6.
+`coupled` is the Original (coupled) Agnocast client, `native` is the split
+client, and `adaptive` is an experimental build of the original client.
+The adaptive control changes receiver waiting. Compare each row with its
+listed control. Do not divide values from different campaigns or average
+the two controls together. Image rows marked cross-fixture are contextual
+references and are excluded from the one-hop assessment.

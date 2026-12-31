@@ -1,0 +1,100 @@
+--- a/src/agnocast_single_threaded_executor.cpp
++++ b/src/agnocast_single_threaded_executor.cpp
+@@ -1,3 +1,8 @@
++#include <chrono>
++#include <cstdio>
++#include <cstdlib>
++#include <string_view>
++
+ #include "agnocast/agnocast_single_threaded_executor.hpp"
+ 
+ #include "agnocast/agnocast.hpp"
+@@ -5,6 +10,44 @@
+ #include "sys/epoll.h"
+ 
+ #include <unordered_map>
++
++namespace
++{
++struct ArrivalWindow
++{
++  using Clock = std::chrono::steady_clock;
++  using Time = Clock::time_point;
++  using Duration = Clock::duration;
++  Time last{}, end{};
++  Duration period{};
++
++  void observe(Time now)
++  {
++    using namespace std::chrono_literals;
++    const auto elapsed = now - last;
++    last = now;
++    if (elapsed > 250ms || elapsed < 1ms) {
++      period = Duration{};
++      end = now;
++      return;
++    }
++    // Reset on a rate change. Filter modest jitter over recent arrivals.
++    if (elapsed < period / 2 || elapsed > period * 2)
++      period = elapsed;
++    else
++      period += (elapsed - period) / 4;
++    end = now + period + 4ms;
++  }
++
++  Time next(Time now) const
++  {
++    using namespace std::chrono_literals;
++    if (now >= end) return Time::max();
++    return std::min(end, now + 1ms);
++  }
++};
++
++}  // namespace
+ 
+ namespace agnocast
+ {
+@@ -56,6 +99,15 @@
+     return;
+   }
+ 
++  // Experimental receiver only. Each bundled CIE child keeps its own arrival history.
++  const char * setting = std::getenv("BENCH_RECEIVER_WAIT");
++  const std::string_view mode = setting ? setting : "default";
++  const bool adaptive = mode == "adaptive";
++  const bool fixed = mode == "fixed";
++  ArrivalWindow window;
++  size_t short_waits = 0;
++  size_t arrivals = 0;
++
+   while (rclcpp::ok(this->context_) && spinning.load()) {
+     if (epoll_update_tracker_.take_update_request()) {
+       prepare_epoll();
+@@ -63,8 +115,15 @@
+     }
+ 
+     agnocast::AgnocastExecutable agnocast_executable;
+-    if (get_next_agnocast_executable(
+-          agnocast_executable, next_exec_timeout_ms_ /*timed-blocking*/)) {
++    const bool recent = adaptive && ArrivalWindow::Clock::now() < window.end;
++    const bool shorten = (fixed || recent) && (next_exec_timeout_ms_ < 0 || next_exec_timeout_ms_ > 1);
++    short_waits += shorten;
++    const int timeout = shorten ? 1 : next_exec_timeout_ms_;
++    if (get_next_agnocast_executable(agnocast_executable, timeout)) {
++      ++arrivals;
++      if (adaptive) {
++        window.observe(ArrivalWindow::Clock::now());
++      }
+       execute_agnocast_executable(agnocast_executable);
+     }
+ 
+@@ -72,6 +131,9 @@
+     if (get_next_executable(any_executable, std::chrono::nanoseconds(0) /*non-blocking*/)) {
+       execute_any_executable(any_executable);
+     }
++  }
++  if (setting && arrivals) {
++    std::fprintf(stderr, "wait-policy %s %d %zu %zu\n", setting, next_exec_timeout_ms_, arrivals, short_waits);
+   }
+ }
+ 

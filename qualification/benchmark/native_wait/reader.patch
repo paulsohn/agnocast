@@ -1,0 +1,55 @@
+--- probe.cpp
++++ probe.cpp
+@@ -7,6 +7,7 @@
+ #include <agnocast/agnocast.hpp>
+ #else
+ #include <agnocast_buffer/agnocast_buffer.hpp>
++#include <agnocast_buffer/reserve.hpp>
+ #endif
+ 
+ #include <unistd.h>
+@@ -84,6 +85,9 @@
+     field.count = 16;
+     msg->fields = {field};
+     msg->row_step = bytes;
++#ifndef NATIVE
++    if (loan && !agnocast_buffer::try_reserve(msg->data, bytes)) throw std::bad_alloc();
++#endif
+     msg->data.resize(bytes);
+     auto * storage = msg->data.data();
+     for (size_t i = 0; i < bytes; ++i) storage[i] = static_cast<uint8_t>(seq_ + i);
+@@ -161,12 +165,17 @@
+ #else
+     const auto backend = msg.data.get_backend_type();
+     auto owner = agnocast_buffer::try_share(msg.data);
++    if (std::getenv("VIEW") && !from_ipc && !owner) throw std::runtime_error("missing owner");
+     const auto * data = owner ? owner->data() : msg.data.data();
+     const auto size = msg.data.size();
+ #endif
+     if (size != bytes) throw std::runtime_error("incorrect payload size");
+     const auto ready = ns();
+-    std::vector<uint8_t> copy(data, data + size);
++    // A synchronous reader may reuse private storage after validation.
++    // The recorder transfers its copy to rosbag and needs independent storage.
++    std::vector<uint8_t> fresh;
++    auto & copy = writer_ || !reuse_ ? fresh : scratch_;
++    copy.assign(data, data + size);
+     const auto copied = ns();
+     if (copy.size() != bytes || msg.header.frame_id != "lidar" || msg.row_step != bytes)
+       throw std::runtime_error("invalid cloud");
+@@ -189,12 +198,14 @@
+     const auto finished = ns();
+     log_ << seq << ',' << getpid() << ',' << reinterpret_cast<uintptr_t>(&msg) << ','
+          << reinterpret_cast<uintptr_t>(data) << ',' << backend << ',' << begin << ',' << ready
+-         << ',' << copied << ',' << get_node_options().use_intra_process_comms() << ',' << from_ipc
++         << ',' << copied << ',' << get_node_options().use_intra_process_comms() << ',' << from_ipc << ',' << finished
+          << std::endl;
+   }
+ 
+   std::ofstream log_;
+   rclcpp::CallbackGroup::SharedPtr group_;
++  const bool reuse_ = std::getenv("REUSE_COPY") != nullptr;
++  std::vector<uint8_t> scratch_;
+   std::unique_ptr<rosbag2_cpp::Writer> writer_;
+ #ifdef NATIVE
+   agnocast::Subscription<Cloud>::SharedPtr sub_;

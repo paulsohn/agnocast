@@ -1,0 +1,72 @@
+--- a/src/node/agnocast_only_single_threaded_executor.cpp
++++ b/src/node/agnocast_only_single_threaded_executor.cpp
+@@ -4,0 +5,5 @@
++#include <chrono>
++#include <cstdio>
++#include <cstdlib>
++#include <string_view>
++
+@@ -23,0 +29,38 @@
++namespace
++{
++struct ArrivalWindow
++{
++  using Clock = std::chrono::steady_clock;
++  using Time = Clock::time_point;
++  using Duration = Clock::duration;
++  Time last{}, end{};
++  Duration period{};
++
++  void observe(Time now)
++  {
++    using namespace std::chrono_literals;
++    const auto elapsed = now - last;
++    last = now;
++    if (elapsed > 250ms || elapsed < 1ms) {
++      period = Duration{};
++      end = now;
++      return;
++    }
++    // Reset on a rate change. Filter modest jitter over recent arrivals.
++    if (elapsed < period / 2 || elapsed > period * 2)
++      period = elapsed;
++    else
++      period += (elapsed - period) / 4;
++    end = now + period + 4ms;
++  }
++
++  Time next(Time now) const
++  {
++    using namespace std::chrono_literals;
++    if (now >= end) return Time::max();
++    return std::min(end, now + 1ms);
++  }
++};
++
++}  // namespace
++
+@@ -35,0 +79,9 @@
++  // Experimental receiver only. Each bundled CIE child keeps its own arrival history.
++  const char * setting = std::getenv("BENCH_RECEIVER_WAIT");
++  const std::string_view mode = setting ? setting : "default";
++  const bool adaptive = mode == "adaptive";
++  const bool fixed = mode == "fixed";
++  ArrivalWindow window;
++  size_t short_waits = 0;
++  size_t arrivals = 0;
++
+@@ -45 +97,9 @@
+-    if (get_next_agnocast_executable(agnocast_executable, next_exec_timeout_ms_)) {
++    const bool recent = adaptive && ArrivalWindow::Clock::now() < window.end;
++    const bool shorten = (fixed || recent) && (next_exec_timeout_ms_ < 0 || next_exec_timeout_ms_ > 1);
++    short_waits += shorten;
++    const int timeout = shorten ? 1 : next_exec_timeout_ms_;
++    if (get_next_agnocast_executable(agnocast_executable, timeout)) {
++      ++arrivals;
++      if (adaptive) {
++        window.observe(ArrivalWindow::Clock::now());
++      }
+@@ -47,0 +108,3 @@
++  }
++  if (setting && arrivals) {
++    std::fprintf(stderr, "wait-policy %s %d %zu %zu\n", setting, next_exec_timeout_ms_, arrivals, short_waits);

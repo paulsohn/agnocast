@@ -61,7 +61,7 @@ class CampaignTest(unittest.TestCase):
                             next(f)
                         out.writelines(f)
             campaign.summarize(src, dst)
-            with (perf / 'combined.csv').open() as f, dst.open() as other:
+            with (perf / 'history/combined.csv').open() as f, dst.open() as other:
                 next(f)
                 next(other)
                 self.assertEqual(sorted(row[1:] for row in csv.reader(f)), sorted(csv.reader(other)))

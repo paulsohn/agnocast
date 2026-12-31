@@ -1,0 +1,38 @@
+#!/bin/bash
+# Compile the real interface package's companion and an isolated repair fixture.
+set -eo pipefail
+here=$(dirname "$(realpath "$0")")
+lab=$(realpath -e "$1")
+out=$(realpath -m "$2")
+source_dir=$(realpath -e "$3")
+pkg=autoware_internal_planning_msgs
+ws=$lab/full6/suite/split/ws/install
+mkdir "$out" "$out/src" "$out/payload"
+cp -r "$source_dir"/{msg,srv,CMakeLists.txt,package.xml} "$out/src/"
+cmp "$out/src/package.xml" "$ws/$pkg/share/$pkg/package.xml"
+for f in "$out/src"/{msg/*.msg,srv/*.srv};do cmp "$f" "$ws/$pkg/share/$pkg/${f#"$out/src/"}";done
+cp "$here"/../payload/{sample.cpp,CMakeLists.txt,controls.cpp} "$out/payload/"
+patch -d "$out/payload" -p1 < "$here/repair.patch"
+root=$(cat "$lab/matched-dispatch/rootfs")
+docker run --rm --network none --memory 3g --memory-swap 3g --cpus 1.5 \
+  --user "$(id -u):$(id -g)" -e CC=clang-21 -e CXX=clang++-21 -e HOME=/tmp \
+  -e CMAKE_BUILD_PARALLEL_LEVEL=1 -e MAKEFLAGS=-j1 \
+  -v "$root/usr:/usr:ro" -v "$root/etc/alternatives:/etc/alternatives:ro" \
+  -v "$root/etc/ld.so.cache:/etc/ld.so.cache:ro" -v "$root/opt/ros/lyrical:/opt/ros/lyrical:ro" \
+  -v "$(realpath "$lab/full6/suite/split/ws/install"):/ws/install:ro" \
+  -v "$out:/diag" -w /diag --entrypoint bash "$(cat "$lab/full6/suite/image")" -c '
+    set -e
+    source /opt/ros/lyrical/setup.bash
+    source /ws/install/local_setup.bash
+    nice -n 15 colcon build --paths src --cmake-target autoware_internal_planning_msgs__rosidl_storage_cpp --executor sequential \
+      --cmake-args -DCMAKE_CXX_STANDARD=17 -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS=--gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/15 \
+      -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DBUILD_TESTING=OFF
+    colcon build --paths payload --cmake-target ros_lane --executor sequential \
+      --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_ROS_PROBES=ON -DCMAKE_CXX_FLAGS=--gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/15 \
+      -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DBUILD_TESTING=OFF'
+base=$out/build/$pkg
+for f in "$base/rosidl_generator_cpp/$pkg/msg/detail/"*__struct.hpp;do
+  cmp "$f" "$ws/$pkg/include/$pkg/$pkg/msg/detail/${f##*/}"
+done
+cmp "$base/rosidl_generator_type_description/$pkg/msg/PathWithLaneId.json" "$ws/$pkg/share/$pkg/msg/PathWithLaneId.json"
+nm -D "$base/lib${pkg}__rosidl_storage_cpp.so" | grep ' T rosidl_storage_v3__PathWithLaneId$'
