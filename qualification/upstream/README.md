@@ -142,9 +142,15 @@ is test-only.
 
 ## Check source identity
 
-The [manifest](source-trees.txt) maps the package trees from experimental
-commit `4c03599bdee52f64e3143d13cd1c1e69556f284b` to this layout. From a
-full Git checkout, compare the committed files with those tree IDs.
+The [manifest](source-trees.txt) records the kernel-backed Pilot 6 sources
+at benchmark commit `3780a283f304bdd023e0cdb4b94aa19aef132565`.
+The original reconstruction at `0a7508c67` matched the experimental tree
+`4c03599bdee52f64e3143d13cd1c1e69556f284b`. Of the 26 recorded entries,
+only `src/rmw_agnocast` changed between reconstruction and measurement.
+
+From a full checkout of the pilot branch, compare the committed files with
+the measured tree IDs. The separate iceoryx2 experiment changes the transport
+and cannot use this check to claim source identity with Pilot 6.
 
 ```bash
 bash qualification/upstream/verify-source.bash

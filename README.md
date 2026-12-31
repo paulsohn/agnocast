@@ -35,6 +35,7 @@ wakeups. See [how reception and waiting differ](ARCHITECTURE.md#who-receives-the
 
 | Goal | First step |
 |---|---|
+| Decide whether the pilot fits your project | [Reviewer FAQ and limitations](FAQ.md) |
 | Understand how a message travels | [Follow a sample](ARCHITECTURE.md#follow-a-sample) from the publisher to the callback. |
 | Compare latency with both Agnocast clients | [Median and p95 by workload, middleware and process layout](EVALUATION.md#fine-grid-results) |
 | Inspect the benchmark implementation | [Reconstruct the application patches and launch files](qualification/benchmark/README.md). |
@@ -94,6 +95,16 @@ the rate, warmup, missing samples and timestamp boundaries. Distinguish
 first readable access from completion of a private copy.
 
 ## Source layout and provenance
+
+Use the [pilot tutorial](TUTORIAL.md) for installation. The inherited
+`docs/` and `scripts/` describe the original Agnocast project. Package
+maintainer fields preserve upstream attribution. Direct pilot feedback
+to [this fork](CONTRIBUTING.md).
+
+See the [repository license](LICENSE), the licenses in [rcl](vendor/rcl/LICENSE)
+and [rclcpp](vendor/rclcpp/LICENSE), and individual source notices.
+For example, the [kernel module entry point](agnocast_kmod/agnocast_main.c)
+carries its own SPDX expression.
 
 [Review the upstream differences](qualification/upstream/README.md) to generate the patches, see why each change exists and check what would happen without it.
 
