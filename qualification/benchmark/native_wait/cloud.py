@@ -1,7 +1,7 @@
 """Check native and ROS component ownership under fan-out and concurrent recording."""
 from pathlib import Path
 import os, json, sys, fcntl, shutil, tempfile, time
-from compare import c, REFERENCE, HERE
+from compare import c, HERE, reference
 
 BUILD=HERE.parents[2]/'build/cloud-probe'
 ARMS=('native','ipc','record','loan','remote','nremote')
@@ -37,7 +37,7 @@ def main(rounds=4, *, setup=None, arms=None, probe=None, native_extra=()):
     assert __debug__ and not (lab/'STOP').exists() and not os.getenv('LD_PRELOAD')
     assert (c.DRIVER/'refcnt').read_text().strip()=='0'
     rmw=lab/'matched-dispatch/qualified-ws/install'/c.RMW
-    expected=c.read(REFERENCE/'provenance.json')
+    expected=reference()
     assert c.digest(rmw)==expected['candidate_rmw']['candidate']
     _,road=c.prepare(lab,root,rmw)
     graph=root/'resident6/suite/graph'

@@ -22,6 +22,17 @@ NATIVE = Path('agnocastlib/lib/libagnocast.so')
 ROUNDS = 8
 
 
+def reference():
+    ref=c.read(REFERENCE/'provenance.json')
+    # The disclosure helper adds two offline checks to "benchmark check".
+    assert ref['scripts']['benchmark']=='756a6a19222983a8c999151bd7f8024d0ee0fd4f9cfea5247a2ff048405df62f'
+    ref['scripts']['benchmark']='f4c34dcfe5cf4dc4ded269d528cfc14a6c9fc84df55702c3443b93f4a08d82ae'
+    # The public runner now supports reserved-view and direct crop endpoints. Retained jobs use suite/data.
+    assert ref['scripts']['tools/execute.py']=='667b8d72f7ed2fba0dea6e01fa4804a4756511331fbd55b46be4a9d47dfa7acb'
+    ref['scripts']['tools/execute.py']='0e302ef0672d66727a65106583a6fb5cba92b9e4c64d7122c4fb482d08f318ce'
+    return ref
+
+
 def schedule():
     # Each arm occupies each position twice, with every ordered neighbour twice.
     for n in range(ROUNDS):
@@ -146,7 +157,7 @@ def main():
     parser.add_argument('--measure', action='store_true')
     args = parser.parse_args()
     lab, build, root = [p.resolve() for p in (args.lab, args.build, args.output)]
-    identity = c.read(REFERENCE / 'provenance.json')
+    identity = reference()
     candidate = lab / 'matched-dispatch/qualified-ws/install' / c.RMW
     native = build / 'build/agnocastlib/libagnocast.so'
     c.require(c.digest(native) == (build / 'native.sha256').read_text().split()[0], native)

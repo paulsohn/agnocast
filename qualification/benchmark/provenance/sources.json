@@ -2,7 +2,8 @@
  "B": {
   "fixture/edge/CMakeLists.txt": "bf9f9aa563737c5845023ca930ec8b3b53aca7ea12fab518abfef7ff643a4ef3",
   "fixture/edge/edge.cpp": "fe9d4d493a94f4c0b8658659bc2db94447df336ca5f812b12df2fddfc3289d96",
-  "fixture/universe_crop_benchmark/CMakeLists.txt": "9a3b76d069a2584edd4945b22657241c7194c64e3cc67c1d597769624c9b9e06",
+  "fixture/universe_crop_benchmark/CMakeLists.txt": "a7e58754e17537fe19223d1ba2ba011b472816d586c6949d71ac84d26a65bb35",
+  "fixture/universe_crop_benchmark/endpoint.cpp": "9137824989469a35d361cb074809d5b358ef89c489fffc2cbfe18008da72cac8",
   "fixture/universe_sync_benchmark/CMakeLists.txt": "17cd4d92eec5c8bfab1ffa8c43ba1521b3f79a9cdcf4344fc20003bc244699b2",
   "sensing/autoware_pointcloud_preprocessor/include/autoware/pointcloud_preprocessor/cloud_bytes.hpp": "13d8cf3da6a2f4131558775f0d5a5f755f102eb28bda7610f4c87b72b72a0d34",
   "sensing/autoware_pointcloud_preprocessor/include/autoware/pointcloud_preprocessor/cloud_subscription.hpp": "57440f5050c9053125620039fbd051782785577f6b4a320f7db5b53b839bc35f",

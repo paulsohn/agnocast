@@ -23,8 +23,14 @@ UDP errors. These checks cover the measured processes, not all host activity.
 
 ## Matched follow-ups
 
-The public tables use one source for each workload and control. The Lane
-publisher loaded the generated storage visitor for both Pilot 6 executors.
+Each published ratio uses paired launches from one campaign.
+The [shared Image rerun](../../benchmark/native_wait/adopted-results/image/README.md)
+paired both native controls with both Pilot 6 executors. The assessment
+uses `reserved-view`. The automatic `view` rows show the effect of omitting
+the hint. The private CPU cases keep their original measurements.
+
+The Lane publisher
+loaded the generated storage visitor for both Pilot 6 executors.
 The PointCloud2 probe required a real loan, explicit capacity reservation,
 shared ownership on reception and identical payload addresses from frame
 one. Each ordinary callback reused its own private verification vector.
@@ -47,5 +53,9 @@ and [component](../../benchmark/native_wait/component.patch) receivers start at
 50 ms and shorten waits to 1 ms during recent traffic. In a single-threaded
 container hosting the publishing timer, the receiver keeps the 1 ms limit.
 That comparison cannot isolate adaptation. Independent recorder and
-separate-process readers can still adapt. The application runs compare with
-direct construction in split native loans and have no adaptive control.
+separate-process readers can still adapt. The full application campaign used the split native client with direct
+construction. The [application follow-up](../../benchmark/native_wait/focused-results/README.md)
+adds a split adaptive control. The [January 1 crop rerun](../../benchmark/native_wait/adopted-results/crop/README.md)
+replaces earlier Pilot 6 baseline graph and B crop timings with measurements
+of both endpoints and the filter using the intended shared path. Other
+application variants remain separate controls.

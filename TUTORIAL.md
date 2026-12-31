@@ -173,6 +173,21 @@ out of the search path. Ordinary ROS nodes need neither `agnocastlib`
 nor the Callback Isolated Executor (CIE). See [the split build](qualification/README.md#shared-transport)
 for the other client of this transport.
 
+### Do I need to switch executors?
+
+Keep your existing executor for the first run. The examples work without
+CIE. For latency comparisons we primarily used standalone CIE with one
+subscription per mutually exclusive group. The middleware can acquire
+a message directly while waiting for that subscription. It also requests
+short timed waits during recent traffic. You may see more wakeups even
+when there are no additional messages. Neither behavior requires CPU
+affinity settings or an application API change.
+
+EventsCBGExecutor receives notifications through the subscription worker.
+Expect different latency and CPU usage. Compare your own workload before
+changing executors. See the [waiting policy](ARCHITECTURE.md#why-wake-before-a-message-arrives)
+and [one-hop results](EVALUATION.md#one-hop-delivery).
+
 ## 3. Prepare the runtime
 
 Build the hook in the same environment as the ROS application. For Docker,

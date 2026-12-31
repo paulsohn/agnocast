@@ -150,8 +150,11 @@ def payload(job, prefix, tmp, env, start, wait, finished):
     exe = prefix / 'benchmark_payload/bin' / name
     if job['frames'] == 12:
         env['SHORT'] = '1'
-    if job['variant'] == 'view':
+    reserved = job['variant'] == 'reserved-view'
+    if reserved or job['variant'] == 'view':
         env['PAYLOAD_VIEW'] = '1'
+    if reserved:
+        env['BENCH_IMAGE_RESERVE'] = '1'
     peers = [start([exe, str(i), '1', str(SIZES[kind]), hz, env['RMW_IMPLEMENTATION']], env)
              for i in (1, 0)]
     finished.update(peers)
@@ -164,7 +167,7 @@ def payload(job, prefix, tmp, env, start, wait, finished):
         begin, pub = tx[1:3]
         end = rx[0]
         require(begin <= pub <= end, 'Invalid probe timestamps')
-        if native or (i and job['variant'] == 'view'):
+        if native or reserved or (i and job['variant'] == 'view'):
             require(tx[6] == rx[5], 'Shared storage identity check failed')
         values['prepare'].append(pub - begin)
         values['delivery'].append(end - pub)
@@ -207,6 +210,7 @@ def application(job, prefix, tmp, env, start, wait, finished):
             cmd.extend(['--standalone-cie', prefix / 'universe_crop_benchmark/lib/universe_crop_benchmark/crop_standalone_cie'])
         if view:
             env['CROP_VIEW'] = '1'
+            env['BENCH_CROP_DIRECT'] = '1'
             cmd.append('--host-view')
         if case.startswith('branched'):
             cmd.append('--branched')

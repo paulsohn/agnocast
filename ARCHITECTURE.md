@@ -99,31 +99,57 @@ the explicit request. A retained frame keeps that entire allocation. The [loan e
 explain the budget. This optimization must remain optional for correctness.
 It provides no direct GPU memory transport.
 
-### Why keep a worker if the executor can poll?
+### Who receives the sample?
 
-An executor busy with a long callback may not return to its wait set for
-some time. Independent acquisition allows the reader to apply history and
-queue policy during that interval. It costs a thread per ordinary reader
-and can add a scheduling handoff.
+A subscription worker can receive messages while an executor is busy in a
+callback. That lets the reader enforce history and queue limits independently
+of executor progress. Pilot 6 also lets a waiting executor help. These are
+two ways into the same queue.
 
-For an eligible single subscription, a blocking
-[`rmw_wait`](src/rmw_agnocast/src/wait.cpp) can also acquire a ready
-sample. It tries the receive and callback registration locks without
-blocking. If another receiver owns admission, the waiter can sleep on a
-queue signal. Both paths use the same admission logic.
+**Direct acquisition** avoids a scheduling handoff. When a blocking
+[`rmw_wait`](src/rmw_agnocast/src/wait.cpp) has one eligible subscription
+and nothing is already ready, it can monitor the transport descriptors
+alongside the worker. Whichever thread claims a sample first admits it
+through the same [reader](src/rmw_agnocast/src/reader.cpp). If the worker
+already owns admission, the waiter can sleep on a queue signal. A successful
+receive leaves the sample queued for a later `rmw_take` or loaned take.
+Waiting never grants the application a loan or runs its subscription callback.
 
-A wait set learns from successive ready subscriptions on this competing
-path. For intervals of 1–250 ms it requests polls of up to 1 ms for one
-estimated interval plus 4 ms. This can increase wakeups during traffic.
-After silence it resumes blocking until an event or the caller’s deadline.
-An internal poll timeout only triggers a readiness check. The result can
-be reused while holding the context lock. After unlocking to poll, the
-executor must check again before returning or sleeping. See the
-[bounded wait model](qualification/loans/README.md#competing-waits).
+Eligibility depends on the wait set, not the executor name. Other entities
+such as guards can share the wait. Readers with deadline or admission-loss
+tracking stay on the worker path. Registering an
+[arrival callback](src/rmw_agnocast/src/rmw.cpp) also selects worker-only
+delivery for the rest of the reader's lifetime. This allows EventsCBGExecutor
+to receive notifications even when no thread calls `rmw_wait`. The separate
+experimental `AGNOCAST_RMW_POLL_TOPIC` mode starts a selected reader without
+its usual worker. It is outside the default behavior described here.
 
-The experimental
-`AGNOCAST_RMW_POLL_TOPIC` path instead starts a selected reader without its
-usual worker. Registering an arrival notification can still start one.
+### Why wake before a message arrives?
+
+**Adaptive waiting** is a separate latency and power tradeoff. Direct
+acquisition works with an ordinary blocking wait. Pilot 6 additionally
+requests short timed waits during recent traffic on the competing path.
+Each wait set estimates the period from successive observations of ready
+subscriptions. Intervals outside 1–250 ms reset the estimate. Otherwise it
+requests waits of up to 1 ms for one estimated period plus 4 ms. An incoming
+event can wake the thread immediately. After silence the waiter resumes
+ordinary blocking.
+
+A short internal timeout triggers a readiness check, never an early timeout
+reported to the caller. The caller's deadline takes precedence. A readiness
+result may be reused under the context lock and must be checked again after
+unlocking to poll. The [bounded model](qualification/loans/README.md#competing-waits)
+checks the handoff, progress and timeout rules under its stated assumptions.
+It does not prove timing or energy behavior.
+
+These intervals are pilot tuning choices, not ROS requirements. Repeated
+wakeups can reduce time spent in deep CPU idle states and can cost CPU time
+and energy, especially with many active wait sets. Pilot 6 enables the
+policy by default on eligible waits and exposes no runtime selector.
+For upstream review, evaluate acquisition independently and consider a
+selectable waiting policy after measuring energy and scaling on target hardware.
+No change to the [ROS wait contract](https://github.com/ros2/rmw/blob/lyrical/rmw/include/rmw/rmw.h#L2561-L2636)
+is proposed.
 
 ## What guided the design
 

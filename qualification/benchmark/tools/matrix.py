@@ -57,6 +57,8 @@ def plan(args):
                 choices = ['default']
                 if stack == PILOT and 'image' in case:
                     choices.append('view')
+                    if case.startswith('image-'):
+                        choices.append('reserved-view')
             elif stack in NATIVE:
                 choices = ['native' if stack == 'split' else 'graph-native']
             for variant in choices:

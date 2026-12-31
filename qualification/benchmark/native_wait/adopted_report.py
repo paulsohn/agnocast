@@ -9,8 +9,10 @@ from adopted import ARMS, c
 from cloud_report import summary, write
 
 
-def check(folder, hashes):
+def check(folder, hashes, aliases=None):
     trial, arm = folder.name.split('-')
+    if aliases:
+        arm = aliases.get(arm, arm)
     mode = folder.parent.name
     cfg = c.read(folder / 'cloud/config.json')
     assert cfg['executor'] == mode.split('-')[0]
@@ -70,6 +72,13 @@ def check(folder, hashes):
                 assert int(r['end_ns']) >= int(r['copy_ns']) >= ready(r)
         entry = dict(mode=mode,trial=trial,arm=arm,layout=layout,hz=round(hz,3),
                      arrivals=arrivals,shortened=shortened)
+        if len(rows)>1:
+            # Rank the earliest callback on each frame before taking quantiles.
+            first=[(min(ready(r[i]) for r in rows)-ready(s))/1000 for i,s in enumerate(src)]
+            entry.update(first_reader=median(first[10:]),
+                         first_reader_p95=round(quantiles(first[10:],n=100,method='inclusive')[94],4))
+        else:
+            entry.update(first_reader='',first_reader_p95='')
         for key in ('ready','copy','end'):
             times = [(max(int(r[i][key + '_ns']) for r in rows)-ready(s))/1000 for i,s in enumerate(src)]
             entry[key+'_first'] = times[0]

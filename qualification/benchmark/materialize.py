@@ -15,7 +15,7 @@ PORTABLE = ['portable-processing']
 LOANS = PORTABLE + ['publisher-loans']
 BUFFER = LOANS + ['buffer-aware']
 LAYERS = {
-    'U': [], 'P': PORTABLE, 'L': LOANS, 'B': BUFFER,
+    'U': [], 'P': PORTABLE, 'L': LOANS, 'B': BUFFER + ['crop-endpoints'],
     'R': LOANS + ['reservation-only'], 'V': LOANS + ['views-only'],
     'motion': BUFFER + ['motion-stimulus'],
     'native': [], 'graph': [], 'graph-native': [],

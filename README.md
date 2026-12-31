@@ -19,10 +19,17 @@ import the pinned Lyrical repositories with their histories.
 comparisons were within 1.20× of the split Agnocast client at both median
 and p95. Individual deliveries varied with the executor, message ownership
 and receiver wait policy. For example, separate-process PointCloud2 delivery
-to one reader at 10 Hz with CIE took 1.52× the Original Agnocast median
+to one reader at 10 Hz with standalone Callback Isolated Executor (CIE) took 1.52× the Original Agnocast median
 and 1.90× its p95. Read the [evaluation](EVALUATION.md) for the matched
 controls and [installation rehearsal](EVALUATION.md#fresh-installation-rehearsal).
-The current candidate still needs its own eight-hour endurance run.
+The eight-hour [endurance check](qualification/endurance/README.md) for
+this candidate is pending.
+
+**Executor choice.** Keep your existing executor for initial migration.
+Standalone CIE is the primary performance
+reference. Pilot 6 can reduce handoffs during a blocking wait and also
+uses short timed waits during recent traffic. The latter costs extra
+wakeups. See [how reception and waiting differ](ARCHITECTURE.md#who-receives-the-sample).
 
 ## Where to start
 

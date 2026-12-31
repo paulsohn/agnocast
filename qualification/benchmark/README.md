@@ -200,8 +200,25 @@ using Cyclone DDS, including the native clients. Check
 The helper leaves host settings unchanged. Large images can overflow the
 default UDP receive queue even when every frame eventually arrives.
 
-The default middleware smoke uses 12 messages per case. The extra Pilot
-Image case checks storage identity after the first frame. The 4 MiB smoke
+The default middleware smoke uses 12 messages per case. For 4 MiB Images
+on Pilot 6, `default` uses a private CPU buffer, `view` requests a shared
+view and `reserved-view` also calls `try_reserve` before resizing the
+publisher loan. The last variant requires identical payload addresses
+from the first frame. The automatic view checks identity from frame two.
+Other middleware and the 64 KiB control keep their existing configurations.
+
+To compare the shared variants after building the middleware layer, run
+
+```bash
+./benchmark run --layer middleware --middleware coupled,rmw_agnocast \
+  --cases image-10,image-50 --rounds 6 --output "$HOME/image-comparison" --dry-run
+```
+
+Remove `--dry-run` for timing with the usual workspace and driver options.
+The [retained comparison](native_wait/adopted-results/image/README.md)
+also includes EventsCBGExecutor and adaptive native.
+
+The 4 MiB smoke
 uses 10 Hz because a 50 Hz Cyclone DDS delivery check intermittently failed
 in a four-vCPU guest. The timing matrix retains both rates.
 Use `--hook /absolute/path/to/libagnocast_heaphook.so` to override the
@@ -577,7 +594,7 @@ Universe and extracts just `sensing/autoware_pointcloud_preprocessor`.
 | U | Universe + common patch + [fixture](fixture) | Baseline crop and synchronizer, ordinary ROS publication |
 | P | U + [P](patches/portable-processing.patch) | Reuse output storage, combine into the caller's output and transform owned points in place. Loan branches are compiled out with constant false predicates. |
 | L | P + [L](patches/publisher-loans.patch) | Use standard publisher loans when available at the road source, crop and synchronizer. Keep ordinary CPU access. |
-| B | L + [B](patches/buffer-aware.patch) | Request capacity with `try_reserve`, select read-only Agnocast views on supported subscriptions and use `try_share`. Other middleware uses the CPU path. |
+| B | L + [B](patches/buffer-aware.patch) + [crop endpoints](patches/crop-endpoints.patch) | Request capacity with `try_reserve`, select read-only Agnocast views on supported subscriptions and use `try_share`. Other middleware uses the CPU path. |
 | R or V | L + [R](patches/reservation-only.patch) or [V](patches/views-only.patch) | Optional diagnostic controls for reservation alone or views alone |
 | graph | U + [historical fixture](graph) | Earlier ROS graph with its own view adapters and handoff |
 | graph-native | graph with native crop and sync wiring | Original (coupled) and split native graph controls |
@@ -593,13 +610,35 @@ experimental control. Its numbers are separate from the apps comparison.
 The [component build commands](compile) used C++20, Clang 21 and Release.
 The lab mounted the selected preprocessor sources as `/reference`, the
 Autoware source collection as `/aw` and fixture packages as `/ws/src`.
-Only the crop and sync **libraries** and road edge were rebuilt per ROS
+In the original campaign only the crop and sync **libraries** and road edge were rebuilt per ROS
 application variant. Registered executables and the synthetic crop endpoint
 came from the existing overlay. The historical package manifests can still
 mention Buffer even when the measured component does not include it.
 See the [variant generator](runner/campaign/variant.py) for the original
 compile-time switches. These are benchmark controls, not recommended
 application conditionals.
+
+## Reproduce the optimized crop path
+
+Use the application layer after building the B and native overlays.
+Rebuild B if it predates the [endpoint patch](patches/crop-endpoints.patch).
+From this directory, preview the schedule, then omit `--dry-run` to execute.
+
+```bash
+./benchmark run --layer application --variants B --middleware split,rmw_agnocast \
+  --cases crop-10,crop-50,branched-10,branched-50 --rounds 6 \
+  --output /tmp/crop-comparison --dry-run
+```
+
+In B with Pilot 6 the source borrows a publisher loan, requests the known
+byte capacity and fills it directly. Each filter reads a shared view and
+constructs its output in a loan. Both the final reader and the branch tap
+request a shared view. The source fails if a loan or reservation is
+unavailable and the readers fail if the view is missing. Other RMWs keep
+their standard publication and CPU access. The native client already uses
+its own loan API. The [focused comparison](native_wait/adopted-results/crop/README.md)
+also includes an experimental adaptive client, diagnostic address checks
+and partial optimizations. Those require the retained campaign environment.
 
 ## Launch and measurement code
 

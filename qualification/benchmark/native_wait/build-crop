@@ -1,0 +1,44 @@
+#!/bin/bash
+set -eo pipefail
+here=$(dirname "$(realpath "$0")")
+lab=$(realpath -e "$1")
+out=$(realpath -m "$2")
+test "$(awk '/MemAvailable/ {print $2}' /proc/meminfo)" -gt 9000000
+mkdir "$out" "$out/fixture"
+cp -r "$here/../fixture/universe_crop_benchmark" "$out/fixture/"
+patch -d "$out" -p1 < "$here/../patches/crop-endpoints.patch"
+src="$out/fixture/universe_crop_benchmark"
+cp -r "$here"/../../../src/agnocast_buffer/include "$src/"
+cp "$here/crop_check.cpp" "$src/"
+cat > "$src/CMakeLists.txt" <<'CMAKE'
+cmake_minimum_required(VERSION 3.16)
+project(universe_crop_benchmark)
+foreach(pkg IN ITEMS ament_cmake rclcpp rclcpp_components sensor_msgs agnocastlib autoware_agnocast_wrapper agnocast_buffer)
+  find_package(${pkg} REQUIRED)
+endforeach()
+add_library(universe_endpoint SHARED endpoint.cpp)
+target_include_directories(universe_endpoint BEFORE PRIVATE include ${autoware_agnocast_wrapper_INCLUDE_DIRS})
+target_link_libraries(universe_endpoint ${rclcpp_TARGETS} ${rclcpp_components_TARGETS}
+  ${sensor_msgs_TARGETS} ${agnocastlib_TARGETS} ${autoware_agnocast_wrapper_LIBRARIES} agnocast_buffer::agnocast_buffer)
+target_compile_features(universe_endpoint PRIVATE cxx_std_20)
+add_library(crop_check SHARED crop_check.cpp)
+target_include_directories(crop_check BEFORE PRIVATE include)
+target_link_libraries(crop_check ${rclcpp_TARGETS} ${sensor_msgs_TARGETS} agnocast_buffer::agnocast_buffer dl)
+target_compile_features(crop_check PRIVATE cxx_std_20)
+add_dependencies(universe_endpoint crop_check)
+ament_package()
+CMAKE
+root=$(cat "$lab/matched-dispatch/rootfs")
+docker run --rm --network none --memory 3g --memory-swap 3g --cpus 1.5 \
+  --user "$(id -u):$(id -g)" -e ENABLE_AGNOCAST=0 -e CC=clang-21 -e CXX=clang++-21 -e HOME=/tmp \
+  -e CMAKE_BUILD_PARALLEL_LEVEL=1 -e MAKEFLAGS=-j1 \
+  -v "$root/usr:/usr:ro" -v "$root/etc/alternatives:/etc/alternatives:ro" \
+  -v "$root/etc/ld.so.cache:/etc/ld.so.cache:ro" -v "$root/opt/ros/lyrical:/opt/ros/lyrical:ro" \
+  -v "$(realpath "$lab/resident6/suite/graph/p5/ws/install"):/ws/install:ro" \
+  -v "$out:/diag" -w /diag --entrypoint bash "$(cat "$lab/full6/suite/image")" -c '
+    set -e
+    source /opt/ros/lyrical/setup.bash
+    source /ws/install/local_setup.bash
+    colcon build --paths fixture/universe_crop_benchmark --cmake-target universe_endpoint --executor sequential \
+      --cmake-args -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS=--gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/15 \
+      -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DBUILD_TESTING=OFF'

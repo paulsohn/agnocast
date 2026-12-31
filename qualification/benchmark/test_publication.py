@@ -46,6 +46,12 @@ class PublicationTest(unittest.TestCase):
             payload = [r for r in pairs if r['section']=='payload' and r['stack']=='route'
                        and r['metric']=='delivery_steady_us' and r['native_stack']==control
                        and not r['case'].startswith('image-')]
+            views = [(r['case'], r['variant']) for r in payload if r['campaign']=='image']
+            self.assertCountEqual(views, [(f'imageView-4194304-{hz}', variant)
+                                          for hz in (10, 50) for variant in ('reserved-view', 'view')])
+            # One representative per workload in the assessment. Keep both in the CSV.
+            payload = [r for r in payload if r['variant'] != 'view']
+            self.assertEqual(len({r['case'] for r in payload}), 13)
             self.assertEqual(len(payload), 13)
             self.assertEqual(sum(r['exceeds_1.20']=='neither' for r in payload), hits)
             cloud = [r for r in pairs if r['campaign']=='components'

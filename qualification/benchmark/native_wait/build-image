@@ -1,0 +1,24 @@
+#!/bin/bash
+set -eo pipefail
+here=$(dirname "$(realpath "$0")")
+lab=$(realpath -e "$1")
+out=$(realpath -m "$2")
+mkdir "$out" "$out/payload"
+cp "$here"/../payload/{sample.cpp,CMakeLists.txt,controls.cpp} "$out/payload/"
+cp -r "$here"/../../../src/agnocast_buffer/include "$out/payload/"
+echo 'target_include_directories(ros_image BEFORE PRIVATE include)' >> "$out/payload/CMakeLists.txt"
+grep -q try_reserve "$out/payload/controls.cpp"
+root=$(cat "$lab/matched-dispatch/rootfs")
+docker run --rm --network none --memory 3g --memory-swap 3g --cpus 1.5 \
+  --user "$(id -u):$(id -g)" -e CC=clang-21 -e CXX=clang++-21 -e HOME=/tmp \
+  -e CMAKE_BUILD_PARALLEL_LEVEL=1 -e MAKEFLAGS=-j1 \
+  -v "$root/usr:/usr:ro" -v "$root/etc/alternatives:/etc/alternatives:ro" \
+  -v "$root/etc/ld.so.cache:/etc/ld.so.cache:ro" -v "$root/opt/ros/lyrical:/opt/ros/lyrical:ro" \
+  -v "$(realpath "$lab/full6/suite/split/ws/install"):/ws/install:ro" \
+  -v "$out:/diag" -w /diag --entrypoint bash "$(cat "$lab/full6/suite/image")" -c '
+    set -e
+    source /opt/ros/lyrical/setup.bash
+    source /ws/install/local_setup.bash
+    colcon build --paths payload --cmake-target ros_image --executor sequential \
+      --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_ROS_PROBES=ON -DCMAKE_CXX_FLAGS=--gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/15 \
+      -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DBUILD_TESTING=OFF'

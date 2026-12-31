@@ -58,11 +58,21 @@ void verify(const T & m, int i, int size) {
 }
 #else
 #include <sensor_msgs/msg/image.hpp>
+#ifndef NATIVE
+#include <agnocast_buffer/reserve.hpp>
+#endif
 #include <agnocast_buffer/agnocast_buffer.hpp>
 using T = sensor_msgs::msg::Image;
 void fill(T & m, int i, int size) {
   m.header.stamp.sec=i; m.width=m.step=std::min(size,4096); m.height=size/m.width;
-  m.encoding="mono8"; m.data.resize(size);
+  m.encoding="mono8";
+#ifndef NATIVE
+  // Fail the reserved benchmark if the publisher cannot honor the size hint.
+  if (std::getenv("BENCH_IMAGE_RESERVE")) {
+    require(agnocast_buffer::try_reserve(m.data, size));
+  }
+#endif
+  m.data.resize(size);
   std::fill(m.data.begin(),m.data.end(),i);
 }
 void verify(const T & m, int i, int size) {

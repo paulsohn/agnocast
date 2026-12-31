@@ -4,8 +4,7 @@ On this laptop, five optimized three-LiDAR workloads took **1.01–1.07×
 native median and 1.02–1.17× native p95** from input preparation to a
 readable combined cloud. That result depends on the application using
 publisher loans and shared views. Individual messages and multiple readers
-show a wider range. The current candidate still needs its eight-hour
-endurance run.
+show a wider range. The eight-hour endurance result for this candidate is pending.
 
 [All measurements by stack](qualification/performance/combined.csv) ·
 [Paired native ratios](qualification/performance/updated/pilot6-native-latency.csv) ·
@@ -15,6 +14,18 @@ Each pair below gives median / p95. A ratio divides Pilot 6 latency by
 the corresponding Agnocast latency in the same run. Lower is faster.
 The 1.20× reference is an engineering target. These measurements come
 from one Linux laptop running ROS 2 Lyrical.
+
+## Interpreting executor results
+
+Standalone CIE is our primary performance reference for Pilot 6. It uses
+ordinary ROS wait sets. A waiting thread can help receive an eligible
+message, and Pilot 6 also shortens internal waits during recent traffic.
+The [two mechanisms](ARCHITECTURE.md#who-receives-the-sample) serve different
+purposes. The first can avoid a thread handoff. The second trades wakeups
+for latency. The adaptive native comparisons change the native wait policy
+while keeping Pilot 6 fixed. They do not isolate the cost of the RMW interface
+or establish a power benefit. The tables include EventsCBGExecutor where
+measured. Experimental executor modifications are excluded.
 
 ## Fine-grid results
 
@@ -52,6 +63,50 @@ loans and intra-process rows have three rounds. Other rows have six.
 | Fine grid | 1.03× / 1.17× | 1.03× / 1.06× |
 | Motion compensation | 1.02× / 1.15× | 1.01× / 1.02× |
 
+In a [three-round follow-up](qualification/benchmark/native_wait/focused-results/README.md)
+with experimental adaptive waiting in the split native client, those five
+readable-cloud comparisons ranged from **0.98–1.07× median and 1.00–1.18×
+p95**. Each comparison uses the same 120 groups. These results include
+source preparation and filter work. For fresh fine-grid replay, starting
+after preparation raises the p95 ratio from 1.18× to 1.26×. The 1.20×
+target therefore depends on which interval is measured.
+
+### Would `point_cloud_view` change the comparison?
+
+In a separate three-LiDAR test we adapted only the XYZIRC path from
+[Universe PR #13810](https://github.com/autowarefoundation/autoware_universe/pull/13810).
+We used [`point_cloud_view`](https://github.com/autowarefoundation/point_cloud_view/tree/b1df727b51f0f03fa54c0fc52ea1045eab8b2495)
+to validate the layout and append matching rows directly. Pilot 6 read
+the Agnocast Buffer through a test-specific read-only adapter. At 10 and
+20 Hz, Pilot 6 median latency fell 3.4% and 6.6% respectively, while
+the split native median rose 3.4% and 1.9%. Both changes narrowed the
+gap. Always projecting into an intermediate cloud slowed both stacks.
+Each result uses six launches with 11 complete sets each. The main
+benchmark retains the original application.
+
+## Synthetic crop graphs
+
+The source fills a 512 KiB cloud before starting the clock. The straight
+graph filters once. The branched graph adds a second filter and a reader
+of the intermediate output. Times end at the final reader. These results
+include filtering, so they describe application latency. Each row uses
+six rotations and frames 11–60, with both split native clients in the
+same rotation.
+
+| Main output | Pilot 6 µs | vs split native | vs adaptive split native |
+|---|---:|---:|---:|
+| Straight 10 Hz | 304.81 / 532.99 | 0.87× / 0.94× | 1.11× / 1.07× |
+| Straight 50 Hz | 276.91 / 524.69 | 0.88× / 0.97× | 1.08× / 1.09× |
+| Branched 10 Hz | 523.14 / 868.42 | 0.91× / 0.95× | 1.08× / 1.06× |
+| Branched 50 Hz | 462.29 / 837.15 | 0.84× / 0.92× | 1.07× / 1.10× |
+
+The [ownership audit](qualification/benchmark/native_wait/adopted-results/crop/README.md)
+verified shared payloads at every edge. The first ten frames did not
+exhaust startup effects. Frames 11–13 were the slowest retained frames
+in all 24 optimized Pilot 6 launches and all 48 split native launches.
+Using frames 21–60 instead gave 1.06–1.12× median and 1.03–1.19× p95
+against adaptive split native. This later window is a sensitivity check.
+
 ## One-hop delivery
 
 Steady delivery starts at publication and ends at callback access.
@@ -59,17 +114,24 @@ Each launch excludes the first ten of 60 frames. Pilot 6 used standalone
 Callback Isolated Executor (CIE). The Original (coupled) Agnocast client
 used bundled CIE. The experimental adaptive build shortens its wait after
 recent traffic. The two columns use separately paired runs except for
-Lane, where both controls ran in the same rotation.
+Lane and shared Images, where both controls ran in the same rotation.
 
 | Message | vs Original Agnocast | vs adaptive native |
 |---|---:|---:|
 | Path, 512 poses, 50 Hz | 0.54× / 0.68× | 1.28× / 1.29× |
 | PathWithLaneId, 128 entries, 50 Hz | 0.50× / 0.53× | 1.16× / 1.04× |
 | PathWithLaneId, 512 entries, 50 Hz | 0.56× / 0.67× | 1.24× / 1.31× |
-| Shared Image, 4 MiB, 10 Hz | 1.06× / 1.33× | 1.32× / 1.41× |
+| Reserved shared Image, 4 MiB, 10 Hz | 0.86× / 1.25× | 1.30× / 1.51× |
+| Reserved shared Image, 4 MiB, 50 Hz | 0.68× / 1.07× | 1.18× / 1.71× |
 | Private CPU Image, 4 MiB, 10 Hz | 5.41× / 5.22× | 6.89× / 5.64× |
 
-Across 13 configurations using shared Image views where available,
+With a known Image size, calling `try_reserve` before resizing the loan
+preserved payload identity on the first frame in all 12 CIE launches.
+Median first delivery across both rates fell from 2.63 ms to 159 µs.
+The hint did not consistently improve steady delivery.
+[Image controls and first-frame checks](qualification/benchmark/native_wait/adopted-results/image/README.md)
+
+Across 13 configurations using reserved shared Image views where available,
 **12 met both targets against original native and two against adaptive
 native**. The median across the 13 median / p95 ratios was 0.54× / 0.69×
 and 1.24× / 1.31× respectively. This selection excludes three CPU Image
@@ -98,6 +160,12 @@ can run the first reader's verification work before starting the second.
 | Single 10 Hz, one local | 43.39 / 74.59 | 1.60× / 1.84× | 1.53× / 1.76× |
 | Single 50 Hz, two local | 326.34 / 383.12 | 0.96× / 1.00× | 0.96× / 0.97× |
 | Single 50 Hz, one separate | 21.86 / 33.02 | 1.01× / 0.54× | 1.02× / 0.48× |
+
+With two separate CIE readers at 50 Hz, even the earliest reader took
+23.45 / 35.66 µs versus 17.70 / 22.64 µs for adaptive native. Both readers
+had finished private copies at 67.11 / 96.09 µs versus 59.95 / 82.46 µs.
+The delay is already visible before waiting for the second reader.
+[Per-launch timings](qualification/benchmark/native_wait/adopted-results/cloud/completion.csv)
 
 Across 24 layouts, rates and executors, four medians and six p95s exceeded
 1.50× original native. Five medians and seven p95s exceeded 1.50× with the

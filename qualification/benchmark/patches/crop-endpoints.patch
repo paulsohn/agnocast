@@ -1,0 +1,138 @@
+--- a/fixture/universe_crop_benchmark/endpoint.cpp
++++ b/fixture/universe_crop_benchmark/endpoint.cpp
+@@ -8,6 +8,8 @@
+ #include "buffer_io.hpp"
+ #endif
+ 
++#include <agnocast_buffer/agnocast_buffer.hpp>
++#include <agnocast_buffer/reserve.hpp>
+ #include <array>
+ #include <chrono>
+ #include <cstdio>
+@@ -45,12 +47,17 @@
+       throw std::runtime_error("explicit buffer case requires UNIVERSE_BUFFER_MATRIX");
+ #endif
+     if (std::string(std::getenv("BENCH_ROLE")) == "pub") {
+-      pub_ = create_publisher<Cloud>("input", rclcpp::SensorDataQoS());
++      if (direct_) {
++        source_ = get_rclcpp_node()->create_publisher<Cloud>("input", rclcpp::SensorDataQoS());
++        if (!source_->can_loan_messages()) throw std::runtime_error("expected publisher loan");
++      } else {
++        pub_ = create_publisher<Cloud>("input", rclcpp::SensorDataQoS());
++      }
+       const auto period = declare_parameter<int>("period_ms", 100);
+       if (period <= 0) throw std::invalid_argument("period_ms must be positive");
+       timer_ = create_wall_timer(std::chrono::milliseconds(period), [this, period] {
+         const char * path = std::getenv("BENCH_GAP_STAMPS");
+-        if (!path || frame_ == frames || !pub_->get_subscription_count()) return send();
++        if (!path || frame_ == frames || !matched()) return send();
+         auto due = std::chrono::steady_clock::now();
+         const bool long_first = std::getenv("BENCH_LONG_FIRST") != nullptr;
+         std::array<int64_t, frames> stamps{};
+@@ -73,6 +80,13 @@
+     } else {
+       csv_.open(std::getenv("BENCH_CSV"));
+       if (!csv_) throw std::runtime_error("could not open sample log");
++      if (direct_) {
++        rclcpp::SubscriptionOptions options;
++        options.acceptable_buffer_backends = agnocast_buffer::backend;
++        sink_ = get_rclcpp_node()->create_subscription<Cloud>(
++          "output", rclcpp::SensorDataQoS(), [this](const Cloud & msg) { receive(msg); }, options);
++        return;
++      }
+ #ifdef UNIVERSE_BUFFER_MATRIX
+       if (explicit_subscription()) {
+         rclcpp::SubscriptionOptions options;
+@@ -88,6 +102,10 @@
+   }
+ 
+ private:
++  bool matched() const {
++    return direct_ ? source_->get_subscription_count() : pub_->get_subscription_count();
++  }
++
+   void send() {
+     if (lifecycle_limit_) {
+       unsigned limit = 0;
+@@ -95,7 +113,7 @@
+     } else if (frame_ >= frames) {
+       return;
+     }
+-    if (!pub_->get_subscription_count()) return;
++    if (!matched()) return;
+     if (native_counts_) {
+       const std::string suffix = "/_rmw_agnocast_v2/sensor_msgs/msg/PointCloud2/host_cloud/";
+       std::fprintf(stderr, "routes seq=%u input_be=%u input_rel=%u output_be=%u\n", frame_,
+@@ -103,7 +121,20 @@
+         agnocast::get_subscription_count_core("/input" + suffix + "reliable"),
+         agnocast::get_publisher_count_core("/output" + suffix + "best_effort"));
+     }
+-    auto msg = ALLOCATE_OUTPUT_MESSAGE_UNIQUE(pub_);
++    if (direct_) {
++      auto loan = source_->borrow_loaned_message();
++      fill(&loan.get());
++      source_->publish(std::move(loan));
++    } else {
++      auto msg = ALLOCATE_OUTPUT_MESSAGE_UNIQUE(pub_);
++      fill(&*msg);
++      pub_->publish(std::move(msg));
++    }
++    if (++frame_ == frames)
++      std::fprintf(stderr, "source_rate_hz=%.2f\n", (frames - 1) * 1e9 / (last_stamp_ns_ - first_stamp_ns_));
++  }
++
++  void fill(Cloud * msg) {
+     msg->header.frame_id = "base_link";
+     msg->width = points;
+     msg->height = 1;
+@@ -123,6 +154,7 @@
+ #ifdef UNIVERSE_BUFFER_MATRIX
+     resize_point_payload(msg->data, msg->row_step);
+ #else
++    if (direct_ && !agnocast_buffer::try_reserve(msg->data, msg->row_step)) throw std::bad_alloc();
+     msg->data.resize(msg->row_step);
+ #endif
+     for (unsigned i = 0; i < points; ++i) {
+@@ -137,19 +169,13 @@
+     last_stamp_ns_ = stamp.nanoseconds();
+     if (frame_ == 0) first_stamp_ns_ = stamp.nanoseconds();
+     if (trace_stamps_) std::fprintf(stderr, "sent %u %ld\n", frame_, long(last_stamp_ns_));
+-    pub_->publish(std::move(msg));
+-    if (++frame_ == frames)
+-      std::fprintf(stderr, "source_rate_hz=%.2f\n", (frames - 1) * 1e9 / (stamp.nanoseconds() - first_stamp_ns_));
+   }
+ 
+   void receive(const Cloud &msg) {
++    const auto owner = agnocast_buffer::try_share(msg.data);
++    if (direct_ && !owner) throw std::runtime_error("missing shared crop output");
++    const auto & data = owner ? *owner : static_cast<const std::vector<uint8_t> &>(msg.data);
+     const auto latency = (now() - rclcpp::Time(msg.header.stamp)).nanoseconds();
+-#ifdef UNIVERSE_BUFFER_MATRIX
+-    InputBytes view(msg.data);
+-    const auto data = view.bytes;
+-#else
+-    const std::vector<uint8_t> & data = msg.data;
+-#endif
+     const unsigned stride = raw_reader_ ? 1 : 2;
+     if (latency <= 0 || msg.header.frame_id != "base_link" || msg.width != points / stride ||
+       msg.point_step != sizeof(Point) || msg.height != 1 || msg.fields.size() != 6 ||
+@@ -172,6 +198,9 @@
+   int64_t last_stamp_ns_ = 0;
+   int64_t first_stamp_ns_ = 0;
+   unsigned frame_ = 0;
++  const bool direct_ = std::getenv("BENCH_CROP_DIRECT") != nullptr;
++  rclcpp::Publisher<Cloud>::SharedPtr source_;
++  rclcpp::Subscription<Cloud>::SharedPtr sink_;
+   AUTOWARE_PUBLISHER_PTR(Cloud) pub_;
+   AUTOWARE_SUBSCRIPTION_PTR(Cloud) sub_;
+   AUTOWARE_TIMER_PTR timer_;
+--- a/fixture/universe_crop_benchmark/CMakeLists.txt
++++ b/fixture/universe_crop_benchmark/CMakeLists.txt
+@@ -41,6 +41,7 @@
+   install(TARGETS native_crop_container DESTINATION lib/${PROJECT_NAME})
+ endif()
+ add_library(universe_endpoint SHARED endpoint.cpp)
++target_link_libraries(universe_endpoint agnocast_buffer::agnocast_buffer)
+ target_link_libraries(universe_endpoint ${rclcpp_TARGETS} ${rclcpp_components_TARGETS}
+   ${sensor_msgs_TARGETS} ${agnocastlib_TARGETS} ${autoware_agnocast_wrapper_LIBRARIES})
+ target_include_directories(universe_endpoint PRIVATE ${autoware_agnocast_wrapper_INCLUDE_DIRS})

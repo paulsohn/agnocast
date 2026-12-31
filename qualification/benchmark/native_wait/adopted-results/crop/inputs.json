@@ -1,0 +1,58 @@
+{
+  "native": {
+    "/ws/install/universe_crop_benchmark/lib/libuniverse_endpoint.so": "fc733abfd1539efabbf0ee4125d1357b5b3c68d7b9b606ff0b8ee3a1590e14dc",
+    "/ws/install/agnocast_transport/lib/libagnocast.so": "a9fc6c78feb989a853b2d13bea53efda3677a5fa211117395ba1d156e4c7e5b8",
+    "/ws/install/rcl/lib/librcl.so": "c9b9fa5cb80d1736e6725bb0ed0bc6e982466259d365e96544a230b939d7d82c",
+    "/ws/install/rclcpp/lib/librclcpp.so": "d1129d367ab683e6669ad24dbbc5cad6c3cbe1974f7c8affa674da9dca45c35f",
+    "/ws/install/agnocastlib/lib/libagnocast_heaphook.so": "2f3238e076266a3e498373fbf8ad1fcea10fd03c49fb31c27d20c3a32bc343e8",
+    "/ws/install/universe_crop_benchmark/lib/libuniverse_crop.so": "7ecec6042eccdfcb4b29c4e6de71348cdb890b68e037e4b47abb7fc9eb1b79de",
+    "/ws/install/agnocastlib/lib/libagnocast_client.so": "3312c231d7481f369cd9ddfa03e7bf576bf0c606d658ced7496e49717504e41e",
+    "runtime": "3312c231d7481f369cd9ddfa03e7bf576bf0c606d658ced7496e49717504e41e"
+  },
+  "pilot": {
+    "/ws/install/agnocastlib/lib/libagnocast_heaphook.so": "2f3238e076266a3e498373fbf8ad1fcea10fd03c49fb31c27d20c3a32bc343e8",
+    "/ws/install/rcl/lib/librcl.so": "c9b9fa5cb80d1736e6725bb0ed0bc6e982466259d365e96544a230b939d7d82c",
+    "/ws/install/agnocast_transport/lib/libagnocast.so": "a9fc6c78feb989a853b2d13bea53efda3677a5fa211117395ba1d156e4c7e5b8",
+    "/ws/install/universe_crop_benchmark/lib/libuniverse_crop.so": "05aa2c0245e59ac70b81be820624cb53b0a4801ec3a1191deef4c1d63e9ca794",
+    "/ws/install/universe_crop_benchmark/lib/libuniverse_endpoint.so": "4204c2c7b2e14f4736c11a77e16ff184d3bd412cd6f1b703eabd30f1416c01b7",
+    "/ws/install/rclcpp/lib/librclcpp.so": "d1129d367ab683e6669ad24dbbc5cad6c3cbe1974f7c8affa674da9dca45c35f",
+    "runtime": "ee46d8ae6b3958d0277949fadc5d11bc71d2b88260ef429efa5ea977ef0fe1ed"
+  },
+  "direct": {
+    "/ws/install/universe_crop_benchmark/lib/libuniverse_crop.so": "aed44e697a13683099b42d0abe4ff1f546599edc1192aba10f37e5653735bd61",
+    "/ws/install/rcl/lib/librcl.so": "c9b9fa5cb80d1736e6725bb0ed0bc6e982466259d365e96544a230b939d7d82c",
+    "/ws/install/rclcpp/lib/librclcpp.so": "d1129d367ab683e6669ad24dbbc5cad6c3cbe1974f7c8affa674da9dca45c35f",
+    "/ws/install/agnocastlib/lib/libagnocast_heaphook.so": "2f3238e076266a3e498373fbf8ad1fcea10fd03c49fb31c27d20c3a32bc343e8",
+    "/ws/install/universe_crop_benchmark/lib/libuniverse_endpoint.so": "5c596740dd4fcaf5f4ce26038e6140a5ea91500c26daa865f050be16a7b1ee3b",
+    "/ws/install/agnocast_transport/lib/libagnocast.so": "a9fc6c78feb989a853b2d13bea53efda3677a5fa211117395ba1d156e4c7e5b8",
+    "runtime": "ee46d8ae6b3958d0277949fadc5d11bc71d2b88260ef429efa5ea977ef0fe1ed"
+  },
+  "endpoints": {
+    "/ws/install/agnocastlib/lib/libagnocast_heaphook.so": "2f3238e076266a3e498373fbf8ad1fcea10fd03c49fb31c27d20c3a32bc343e8",
+    "/ws/install/rcl/lib/librcl.so": "c9b9fa5cb80d1736e6725bb0ed0bc6e982466259d365e96544a230b939d7d82c",
+    "/ws/install/universe_crop_benchmark/lib/libuniverse_endpoint.so": "5c596740dd4fcaf5f4ce26038e6140a5ea91500c26daa865f050be16a7b1ee3b",
+    "/ws/install/universe_crop_benchmark/lib/libuniverse_crop.so": "05aa2c0245e59ac70b81be820624cb53b0a4801ec3a1191deef4c1d63e9ca794",
+    "/ws/install/agnocast_transport/lib/libagnocast.so": "a9fc6c78feb989a853b2d13bea53efda3677a5fa211117395ba1d156e4c7e5b8",
+    "/ws/install/rclcpp/lib/librclcpp.so": "d1129d367ab683e6669ad24dbbc5cad6c3cbe1974f7c8affa674da9dca45c35f",
+    "runtime": "ee46d8ae6b3958d0277949fadc5d11bc71d2b88260ef429efa5ea977ef0fe1ed"
+  },
+  "filter": {
+    "/ws/install/rcl/lib/librcl.so": "c9b9fa5cb80d1736e6725bb0ed0bc6e982466259d365e96544a230b939d7d82c",
+    "/ws/install/universe_crop_benchmark/lib/libuniverse_endpoint.so": "4204c2c7b2e14f4736c11a77e16ff184d3bd412cd6f1b703eabd30f1416c01b7",
+    "/ws/install/agnocast_transport/lib/libagnocast.so": "a9fc6c78feb989a853b2d13bea53efda3677a5fa211117395ba1d156e4c7e5b8",
+    "/ws/install/agnocastlib/lib/libagnocast_heaphook.so": "2f3238e076266a3e498373fbf8ad1fcea10fd03c49fb31c27d20c3a32bc343e8",
+    "/ws/install/rclcpp/lib/librclcpp.so": "d1129d367ab683e6669ad24dbbc5cad6c3cbe1974f7c8affa674da9dca45c35f",
+    "/ws/install/universe_crop_benchmark/lib/libuniverse_crop.so": "aed44e697a13683099b42d0abe4ff1f546599edc1192aba10f37e5653735bd61",
+    "runtime": "ee46d8ae6b3958d0277949fadc5d11bc71d2b88260ef429efa5ea977ef0fe1ed"
+  },
+  "adaptive": {
+    "/ws/install/agnocastlib/lib/libagnocast_heaphook.so": "2f3238e076266a3e498373fbf8ad1fcea10fd03c49fb31c27d20c3a32bc343e8",
+    "/ws/install/rclcpp/lib/librclcpp.so": "d1129d367ab683e6669ad24dbbc5cad6c3cbe1974f7c8affa674da9dca45c35f",
+    "/ws/install/universe_crop_benchmark/lib/libuniverse_crop.so": "7ecec6042eccdfcb4b29c4e6de71348cdb890b68e037e4b47abb7fc9eb1b79de",
+    "/ws/install/agnocast_transport/lib/libagnocast.so": "a9fc6c78feb989a853b2d13bea53efda3677a5fa211117395ba1d156e4c7e5b8",
+    "/ws/install/universe_crop_benchmark/lib/libuniverse_endpoint.so": "fc733abfd1539efabbf0ee4125d1357b5b3c68d7b9b606ff0b8ee3a1590e14dc",
+    "/ws/install/rcl/lib/librcl.so": "c9b9fa5cb80d1736e6725bb0ed0bc6e982466259d365e96544a230b939d7d82c",
+    "/ws/install/agnocastlib/lib/libagnocast_client.so": "7cce2afc37b9044cb61c3bf09ca58dee2fb6eca075911c9d5384661360cbce26",
+    "runtime": "7cce2afc37b9044cb61c3bf09ca58dee2fb6eca075911c9d5384661360cbce26"
+  }
+}
