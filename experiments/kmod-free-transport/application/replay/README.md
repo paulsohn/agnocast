@@ -13,6 +13,8 @@ has four balanced blocks on the same laptop. We divided medians of the
 four run-level statistics. CPU compares total launch CPU seconds with
 the current kernel control. A ratio below one favors the adapter.
 
+| Workload | Metric | Earlier median / p95 | After fix median / p95 | CPU ratio after fix |
+| --- | --- | ---: | ---: | ---: |
 | crop-branched-50 | -tap | 0.877 / 0.556 | 0.884 / 0.533 | 0.995 |
 | crop-branched-50 | delivery | 0.899 / 0.577 | 0.855 / 0.567 | 0.995 |
 | crop-straight-50 | delivery | 0.910 / 0.660 | 0.920 / 0.592 | 1.014 |

@@ -4,7 +4,27 @@ Can the original Agnocast client and rmw_agnocast keep their application
 APIs, message layouts and loan lifetimes on a host without /dev/agnocast?
 The original baseline was febdb4fcf. ROS integration uses 3780a283f. Keep the heap hook, TLSF, ROSIDL,
 rcl and rclcpp fixed. No privileged setup or mandatory daemon. This is a
-feasibility study. No release designation or performance result is implied.
+feasibility study. The [latest application results](application/replay/README.md) compare
+the two builds after the durable replay fixes. For setup, start with the
+[connection adapter](#reproduce) and then [build the ROS overlay](#reproduce-the-integration-checks).
+
+### Finding the measured revisions
+
+The reports preserve the original experiment commit IDs. The same changes
+were replayed on the disclosure branch. To locate a measured revision after
+the replay, search this branch’s history by the unique commit subject below.
+The transport and middleware sources were compared at each step.
+
+| Recorded ID | Commit subject |
+| --- | --- |
+| `b46ac446b` | feat(transport): negotiate per-reader history and multiplex independent iceoryx2 writers |
+| `d078f5b26` | feat(transport): multiplex iceoryx2 sessions and wake discovery on writer startup |
+| `7d652066c` | perf(transport): reclaim released iceoryx2 payloads without scanning history |
+| `e14661653` | perf(transport): let RMW readers consume iceoryx2 notifications directly |
+| `ebfa80192` | perf(transport): return iceoryx2 slots inline and reclaim on publication |
+| `52f98902c` | perf(transport): broadcast publication readiness once per iceoryx2 writer |
+| `b07c5aafd` | fix(transport): synchronize local endpoints and first RPC replies in the iceoryx2 experiment |
+| `f7ecbac6c` | fix(transport): coordinate late joins and merge durable iceoryx2 histories |
 
 ## Driver responsibilities
 

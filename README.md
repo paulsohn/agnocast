@@ -1,4 +1,28 @@
-# rmw_agnocast for ROS 2 Lyrical
+# Experimental iceoryx2 transport for rmw_agnocast
+
+Can two ROS processes share Agnocast messages without installing a custom
+kernel module? This branch tests that idea on top of Pilot 6. The experimental
+build keeps the Agnocast heap hook and maps each writer’s pool at the same
+address in readers. It uses iceoryx2 connections to send descriptors and
+track returns. The ROS middleware identifier remains `rmw_agnocast`.
+
+Start with the [experimental setup](experiments/kmod-free-transport/README.md#reproduce-the-integration-checks)
+and [limitations](experiments/kmod-free-transport/README.md#limits).
+Use isolated Linux processes with private IPC and network namespaces.
+Selecting the adapter requires a build with `AGNOCAST_IOX_ARCHIVE`.
+The default build and the Pilot 6 tutorial below still use the kernel driver.
+
+**[Focused comparison](experiments/kmod-free-transport/application/replay/README.md).**
+Across four blocks on one laptop, complete three-LiDAR sets at 10 and 20 Hz
+took 0.56–0.59× the kernel-backed median and 0.69–0.73× its p95.
+With a slow consumer the gain disappeared. On two road replays, tracker
+p95 changed by about 1% and the first cloud took 6–7 ms longer.
+The adapter passed a separate 15-minute local endurance test.
+Pilot 6’s eight-hour check covers only the kernel-backed build.
+
+---
+
+## Pilot 6 with the kernel driver
 
 A perception pipeline can pass a multi-megabyte image through several processes on one computer. Copying the pixels at every step costs time and memory bandwidth. Even placing a C++ message in shared memory can leave its variable-length data in memory only the publisher can read.
 
