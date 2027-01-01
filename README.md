@@ -4,7 +4,7 @@ A perception pipeline can pass a multi-megabyte image through several processes 
 
 [Agnocast](https://github.com/autowarefoundation/agnocast) is an Autoware Foundation project that lets processes on one Linux host share ROS messages, including dynamically allocated data. The [Agnocast design paper](https://arxiv.org/abs/2506.16882) explains how shared allocation and lifetime tracking let multiple readers use the same data.
 
-This project makes Agnocast 3.0.0 available through ROS 2’s middleware interface (RMW). This is the Pilot 6 candidate. You can build ordinary C++ nodes against the supplied ROS overlay, keep your executor and select `rmw_agnocast` at launch. The pilot also includes a refactored Agnocast C++ client using the same transport. Neither client depends on the other.
+This project makes Agnocast 3.0.0 available through ROS 2’s middleware interface (RMW). This is Pilot 6. You can build ordinary C++ nodes against the supplied ROS overlay, keep your executor and select `rmw_agnocast` at launch. The pilot also includes a refactored Agnocast C++ client using the same transport. Neither client depends on the other.
 
 **What changes for your application?** Local communication uses shared memory by default. Ordinary subscriptions still receive private data. To read shared image bytes directly, opt into the Agnocast Buffer view and keep the data read-only. Other eligible C++ messages can use ROS loans. Both paths can still copy.
 
@@ -22,8 +22,8 @@ and receiver wait policy. For example, separate-process PointCloud2 delivery
 to one reader at 10 Hz with standalone Callback Isolated Executor (CIE) took 1.52× the Original Agnocast median
 and 1.90× its p95. Read the [evaluation](EVALUATION.md) for the matched
 controls and [installation rehearsal](EVALUATION.md#fresh-installation-rehearsal).
-The eight-hour [endurance check](qualification/endurance/README.md) for
-this candidate is pending.
+The kernel-backed build passed an [eight-hour endurance test](EVALUATION.md#eight-hour-endurance-test)
+in a single VM, including peer crashes and restarts.
 
 **Executor choice.** Keep your existing executor for initial migration.
 Standalone CIE is the primary performance

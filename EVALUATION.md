@@ -4,7 +4,7 @@ On this laptop, five optimized three-LiDAR workloads took **1.01–1.07×
 native median and 1.02–1.17× native p95** from input preparation to a
 readable combined cloud. That result depends on the application using
 publisher loans and shared views. Individual messages and multiple readers
-show a wider range. The eight-hour endurance result for this candidate is pending.
+show a wider range. The kernel-backed build passed the [eight-hour endurance test](#eight-hour-endurance-test).
 
 [All measurements by stack](qualification/performance/combined.csv) ·
 [Paired native ratios](qualification/performance/updated/pilot6-native-latency.csv) ·
@@ -175,13 +175,26 @@ kept its 1 ms wait limit when servicing the publisher timer, so that local
 comparison does not isolate adaptation. Four rotations per configuration
 give limited precision for tail differences.
 
+## Eight-hour endurance test
+
+On 1 January 2027 the kernel-backed Pilot 6 build from `3780a283f` passed
+the [endurance procedure](qualification/endurance/README.md) in one KVM guest.
+The test used the same inputs as its one-minute rehearsal. The installed
+source trees match those in the disclosure checkout. See the
+[source checks](qualification/upstream/README.md) and the
+[final event](qualification/endurance/pilot6-summary.json).
+
+The continuous reader received all 573,388 messages sent during 28,801 seconds.
+Alongside that stream, the test completed 480 rounds of peer replacement and
+gateway checks, deliberately killed 960 peer processes and counted 73,467
+recorded messages. The harness reported no errors. The delivery count covers
+the continuous stream only. This run tests local recovery under the exercised
+workload and says nothing about physical network failures.
+
 ## Fresh installation rehearsal
 
-The following checks establish the installation procedure on a prior
-checkout. They do not qualify the current candidate for endurance.
-
-On 30 December 2026, the [tutorial](TUTORIAL.md) overlay built from a clean
-archive of `0a7508c67`. All 14 packages finished in Release mode with
+On 1 January 2027, the [tutorial](TUTORIAL.md) overlay built from a clean
+archive of `447544c09`. All 14 packages finished in Release mode with
 Clang 21. The five package prefixes resolved to the new install tree and
 `librmw_agnocast.so` had no missing dependencies. This used an existing
 Ubuntu 26.04.1 Lyrical environment in Docker. OS installation and dependency
@@ -189,8 +202,7 @@ provisioning were outside this rehearsal.
 
 Two disposable KVM guests ran the new overlay with a separately built
 driver (`EC5AE9753A89A370697274E`) and the checksum-verified Resolute
-heap hook from option B. The first driver link failed with a missing
-`agnocast_main.o`. Repeating the same build succeeded without source changes.
+heap hook from option B.
 
 - The [smoke test](qualification/environment/vm/smoke.bash) verified
   deferred history, example message delivery and a parameter service call.

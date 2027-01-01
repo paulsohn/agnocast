@@ -1,0 +1,13 @@
+{
+  "event": "summary",
+  "seconds": 28801.28,
+  "status": "passed",
+  "errors": [],
+  "sent": 573388,
+  "received": 573388,
+  "churn": 268637,
+  "recorded": 73467,
+  "rounds": 480,
+  "crashes": 960,
+  "routes": 480
+}
